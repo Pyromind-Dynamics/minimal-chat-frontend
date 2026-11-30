@@ -9,6 +9,7 @@ export interface LineageRun {
   status: GraphRunStatus;
   created_at: string;
   source_batch_id: string | null;
+  source_tracer_resource_id?: string | null;
   archive_status: string;
 }
 
@@ -43,6 +44,7 @@ export interface LineageRunDetail {
   training_config_version?: string | null;
   observation_reports?: Record<string, Pick<ObservationReportDetails, 'metrics' | 'files' | 'summaries' | 'issues' | 'checks'>>;
   sample_batch?: SampleBatchReceipt | null;
+  tracer_batch?: {batch_index: number; status: string; released_at?: string | null} | null;
   run: LineageRun;
   nodes: {
     node_id: string;

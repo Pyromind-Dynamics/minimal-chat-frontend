@@ -10,12 +10,12 @@ const moduleIcons: Record<Module['id'], ReactNode> = {
   eval: <path d="m2 5 1.5 1.5L6 3M8 5h10M2 11h4M8 11h10M2 16h4M8 16h10" />,
 };
 
-export function ModuleRow({ module, status, expanded, toggle, metric, children }: {
-  module: Module; status?: string; expanded: boolean; toggle: () => void; metric: ReactNode; children: ReactNode;
+export function ModuleRow({ module, status, statusTone, expanded, toggle, metric, children }: {
+  module: Module; status?: string; statusTone?: string; expanded: boolean; toggle: () => void; metric: ReactNode; children: ReactNode;
 }) {
   const id = useId();
   const label = status === 'needs_input' ? 'waiting' : status;
-  const tone = label === 'waiting' ? 'warning' : observationStatusTone(label ?? '');
+  const tone = statusTone ?? (label === 'waiting' ? 'warning' : observationStatusTone(label ?? ''));
   return <section className="rsi-overview-item">
     <button type="button" aria-expanded={expanded} aria-controls={id} onClick={toggle}>
       <span className="rsi-overview-module">

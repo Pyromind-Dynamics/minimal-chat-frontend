@@ -26,6 +26,9 @@ export interface ProjectRuntimeSlot {
   active_release_id?: string | null;
   batch_execution_available?: boolean;
   serving_inference?: (RuntimeResource & {model_uri?: string | null}) | null;
+  serving_inference_create?: ServingInferenceCreateConfig | null;
+  serving_inference_submission_pending?: boolean;
+  tracer_submission_pending?: boolean;
   tracer?: (RuntimeResource & {
     target_inference_resource_id?: string | null;
     custom_runtime_script_path?: string | null;
@@ -40,16 +43,18 @@ export interface ProjectRuntimeSlot {
   error?: string | null;
 }
 
+interface ServingInferenceCreateConfig {
+  model_path: string;
+  model_name: string;
+  gpu_card: string;
+  gpu_count: number;
+  max_model_len: number;
+  framework: string;
+}
+
 export interface RuntimeSlotSetup {
   serving_inference_id?: string | null;
-  serving_inference_create?: {
-    model_path: string;
-    model_name: string;
-    gpu_card: string;
-    gpu_count: number;
-    max_model_len: number;
-    framework: string;
-  } | null;
+  serving_inference_create?: ServingInferenceCreateConfig | null;
   tracer: {
     origin_model: string;
     training_model: string;
@@ -61,6 +66,22 @@ export interface RuntimeSlotSetup {
     execution_mode: 'manual';
   };
   attach_existing_tracer_id?: string;
+}
+
+export interface TracerObservationStatus {
+  status: 'available' | 'unavailable' | 'not_bound';
+  resource_id: string | null;
+  checked_at: string | null;
+  buffer: {
+    held?: number | null;
+    capacity?: number | null;
+    collected?: number | null;
+    batch_size?: number | null;
+    ready_count?: number | null;
+    inflight_count?: number | null;
+    current_batch_index?: number | null;
+    batch_mode?: boolean | null;
+  } | null;
 }
 
 export interface RuntimeResourceProposal {
@@ -100,9 +121,10 @@ function resourcesUrl(projectId: string, suffix: string): string {
   return `${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(projectId)}/${suffix}`;
 }
 
-async function readResource<T>(url: string, options: RequestOptions): Promise<T> {
+async function readResource<T>(url: string, options: RequestOptions, signal?: AbortSignal): Promise<T> {
   try {
-    return await productRequest<T>(url, {signal: AbortSignal.timeout(READ_TIMEOUT_MS)}, options);
+    const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
+    return await productRequest<T>(url, {signal: signal ? AbortSignal.any([signal, timeout]) : timeout}, options);
   } catch (error) {
     if (error instanceof DOMException && error.name === 'TimeoutError') {
       throw new Error('读取超时，请重新读取。');
@@ -111,13 +133,17 @@ async function readResource<T>(url: string, options: RequestOptions): Promise<T>
   }
 }
 
-export async function getRuntimeSlot(projectId: string, options: RequestOptions): Promise<ProjectRuntimeSlot | null> {
+export async function getRuntimeSlot(projectId: string, options: RequestOptions, signal?: AbortSignal): Promise<ProjectRuntimeSlot | null> {
   try {
-    return await readResource<ProjectRuntimeSlot>(resourcesUrl(projectId, 'runtime-slot'), options);
+    return await readResource<ProjectRuntimeSlot>(resourcesUrl(projectId, 'runtime-slot'), options, signal);
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Request failed: 404 RuntimeSlot not found:')) return null;
     throw error;
   }
+}
+
+export function getTracerObservationStatus(projectId: string, options: RequestOptions, signal?: AbortSignal) {
+  return readResource<TracerObservationStatus>(resourcesUrl(projectId, 'observations/tracer-status'), options, signal);
 }
 
 export function ensureRuntimeSlot(projectId: string, setup: RuntimeSlotSetup, options: RequestOptions) {

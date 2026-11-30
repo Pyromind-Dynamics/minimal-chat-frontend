@@ -89,6 +89,7 @@ export interface DeploymentTarget { resource_id: string; model_uri: string; endp
 export interface DeploymentRecord {
   deployment_id: string;
   project_id: string;
+  request?: {rollback_deployment_id?: string | null};
   candidate_id: string | null;
   model_uri: string;
   previous: DeploymentTarget;
@@ -101,11 +102,12 @@ export interface DeploymentRecord {
   updated_at: string;
 }
 
-function request<T>(projectId: string, suffix: string, options: RequestOptions, body?: object, method?: string) {
+function request<T>(projectId: string, suffix: string, options: RequestOptions, body?: object, method?: string, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(body ? 90_000 : 20_000);
   return productRequest<T>(`${BACKEND_URL}/api/echomind/projects/${encodeURIComponent(projectId)}/${suffix}`, {
     method: method ?? (body ? 'POST' : 'GET'),
     body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(body ? 90_000 : 20_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   }, options);
 }
 
@@ -126,7 +128,8 @@ export const refreshStorageBinding = (id: string, options: RequestOptions) =>
 export const batchSchedule = (id: string, options: RequestOptions) => request<BatchScheduleState>(id, 'batch-schedule', options);
 export const saveBatchSchedule = (id: string, config: BatchScheduleConfig, options: RequestOptions) =>
   request<BatchScheduleState>(id, 'batch-schedule', options, config, 'PUT');
-export const deploymentHistory = (id: string, options: RequestOptions) => request<DeploymentRecord[]>(id, 'deployments', options);
+export const deploymentHistory = (id: string, options: RequestOptions, signal?: AbortSignal) =>
+  request<DeploymentRecord[]>(id, 'deployments', options, undefined, undefined, signal);
 export const startDeployment = (id: string, target: {candidate_id: string} | {rollback_deployment_id: string}, requestId: string, options: RequestOptions) =>
   request<DeploymentRecord>(id, 'deployments', options, {request_id: requestId, ...target});
 export const advanceDeployment = (id: string, deploymentId: string, options: RequestOptions) =>

@@ -49,6 +49,13 @@
 .rsi-module-body > .observation-card { padding: 0; border: 0; border-radius: 0; background: transparent; }
 .rsi-module-body .observation-card + .observation-card { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--rsi-line); }
 .rsi-module-body .observation-section-title { margin: 0 0 8px; font-weight: 600; }
+.rsi-resource-progress { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; align-items: center; margin-bottom: 10px; }
+.rsi-resource-progress meter { grid-column: 1 / -1; width: 100%; height: 10px; accent-color: var(--rsi-accent); }
+.rsi-resource-progress meter::-webkit-meter-optimum-value { background: var(--rsi-accent); }
+.rsi-resource-progress meter.rsi-resource-meter--full::-webkit-meter-optimum-value { background: #b45309; }
+.rsi-resource-progress meter::-moz-meter-bar { background: var(--rsi-accent); }
+.rsi-resource-progress meter.rsi-resource-meter--full::-moz-meter-bar { background: #b45309; }
+.rsi-resource-warning { margin-bottom: 8px; color: #92400e; font-weight: 600; }
 .rsi-module-body .observation-metrics { display: block; }
 .rsi-module-body .observation-empty, .rsi-detail-help { padding: 8px 0; color: var(--rsi-muted); text-align: left; }
 .observation-report-retry { padding: 4px 8px; border-radius: 5px; color: var(--rsi-accent); background: #f4f0fc; }

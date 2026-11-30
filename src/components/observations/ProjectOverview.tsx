@@ -82,7 +82,7 @@ export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { 
       </div></>}
     </header>
     {open && (lineage.view === 'flywheel' ?
-      <FlywheelLineagePanel key={`${props.projectId}:${lineage.selectedId ?? 'pending'}`} projectId={props.projectId} client={props.client} options={props.options} lineage={lineage} /> :
+      <FlywheelLineagePanel key={props.projectId} projectId={props.projectId} client={props.client} options={props.options} lineage={lineage} visible={!hidden && !inert} /> :
       <ProjectObservationContent key={props.projectId} {...props} />)}
   </aside>;
 }

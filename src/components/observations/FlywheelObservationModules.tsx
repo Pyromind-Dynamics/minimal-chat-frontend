@@ -5,10 +5,12 @@ import type { LineageAttempt, LineageRunDetail } from '../../projectLineage';
 import type { PanelConfig, RunBinding } from '../../observationsContract';
 import { formatMetric, observationHeadlineMetric } from '../../observationsPresentation';
 import { useObservationReport } from '../../hooks/useProjectObservations';
+import type { FlywheelResourceObservations } from '../../hooks/useFlywheelResourceObservations';
 import { ModuleGrid, ModuleRow } from './ModuleGrid';
 import { DatasetResultPanel } from './DatasetResultPanel';
 import { ReportMetrics } from './ReportMetrics';
 import { TrainingMetricPanel } from './TrainingMetricPanel';
+import { InferenceObservationRow, TracerObservationRow } from './FlywheelResourceRows';
 
 type RoundNode = LineageRunDetail['nodes'][number];
 type RoundReport = NonNullable<LineageRunDetail['observation_reports']>[string];
@@ -67,11 +69,19 @@ function RoundTraining({node, panel, detail, ...scope}: RequestScope & {node: Ro
   </>;
 }
 
-export function FlywheelObservationModules({detail, evaluationReport, ...scope}: RequestScope & {detail: LineageRunDetail; evaluationReport?: ReactNode}) {
-  const {run} = detail;
+export function FlywheelObservationModules({detail, evaluationReport, resources, ...scope}: RequestScope & {
+  detail: LineageRunDetail | null;
+  evaluationReport?: ReactNode;
+  resources: FlywheelResourceObservations;
+}) {
   return <ModuleGrid>{(module, expanded, toggle) => {
+    if (module.id === 'tracer') return <TracerObservationRow key={module.id} {...{module, expanded, toggle, detail, resources}} />;
+    if (module.id === 'inference') return <InferenceObservationRow key={module.id} {...{module, expanded, toggle, detail, resources}} />;
+    if (!detail) return <ModuleRow key={module.id} module={module} expanded={expanded} toggle={toggle} metric={<strong>—</strong>}>
+      <p className="rsi-detail-help">等待轮次记录。</p>
+    </ModuleRow>;
+    const {run} = detail;
     const nodes = detail.nodes.filter(node => (node.node_type === 'evaluator' ? 'eval' : node.node_type) === module.stageType);
-    const tracerBatch = module.id === 'tracer' && run.source_batch_id;
     const sample = module.id === 'dataset' ? detail.sample_batch : null;
     const metric = nodes.length === 1 ? observationHeadlineMetric(module.stageType, detail.observation_reports?.[nodes[0].node_id]?.metrics) : undefined;
     const tasks = nodes.flatMap(node => node.attempts.flatMap(attempt => attempt.task_ids));
@@ -83,13 +93,12 @@ export function FlywheelObservationModules({detail, evaluationReport, ...scope}:
     else if (module.id === 'train' && count) keyMetric = <strong>{count} {count === 1 ? 'run' : 'runs'}</strong>;
     else if (module.id === 'dataset' && nodes.length) keyMetric = <strong>{nodes.length} {nodes.length === 1 ? 'node' : 'nodes'}</strong>;
     return <ModuleRow key={module.id} module={module} expanded={expanded} toggle={toggle}
-      status={stageStatus(nodes) ?? (tracerBatch ? 'completed' : undefined)} metric={keyMetric}>
-      {tracerBatch && <p className="break-all">已封批 · {tracerBatch}</p>}
+      status={stageStatus(nodes)} metric={keyMetric}>
       {sample && <p className="break-all">采集 {sample.limit} 条 · 从第 {sample.offset + 1} 组开始 · {sample.source_path}</p>}
-      {!nodes.length && !tracerBatch && <p className="rsi-detail-help">本轮没有 {module.label} 记录。</p>}
+      {!nodes.length && <p className="rsi-detail-help">本轮没有 {module.label} 记录。</p>}
       {nodes.map(node => {
         const report = detail.observation_reports?.[node.node_id];
-        return <section key={node.node_id} className="observation-card">
+        return <section key={`${run.run_id}:${node.node_id}`} className="observation-card">
           {nodes.length > 1 && <h4>{node.title ?? node.node_id}</h4>}
           {module.id === 'dataset' && <DatasetFiles {...scope} node={node} report={report} graphRunId={run.run_id} />}
           {module.id === 'train' && <RoundTraining {...scope} node={node} detail={detail} panel={detail.training_panels?.find(p => p.project_node_id === node.node_id)} />}
