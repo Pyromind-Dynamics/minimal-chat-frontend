@@ -115,7 +115,7 @@ test('current stage workspace displays blocked artifact delivery without old con
       }},
       experiment_executions: [{...run, stage_id: 'init', task_id: 'bench', task_name: '基线评测',
         plan_sequence: 3, report_required: true, state: 'succeeded', report_state: 'ready'}],
-      timeline: [{kind: 'notice', task_id: 'project-continue:project:explain'}],
+      timeline: [{kind: 'notice', task_id: 'project-continue:2:project:explain'}],
     }}));
     assert.match(baseline, /repeat\(2, 360px\)/);
     assert.match(baseline, /基线评测 · 已交付报告/);

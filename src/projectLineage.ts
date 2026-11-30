@@ -1,4 +1,5 @@
-import type { GraphRunStatus, StageRun } from './echomindRuntime';
+import type { ObservationReportDetails, PanelConfig } from './observationsContract';
+import type { GraphRunStatus, SampleBatchReceipt, StageRun } from './echomindRuntime';
 
 export interface LineageRun {
   run_id: string;
@@ -32,12 +33,16 @@ export interface LineageAttempt {
   status: StageRun['status'];
   task_ids: string[];
   inputs: string[];
-  tasks?: {task_run_id: string; task_id?: string | null; prepared_status: string; prepared_path: string}[];
+  tasks?: {task_run_id: string; task_id?: string | null; status?: string; prepared_status: string; prepared_path: string}[];
   input_bindings?: {port: string; kind: string; producer_node_id?: string; producer_stage_run_id?: string; producer_port?: string; uri?: string}[];
   outputs: LineageAsset[];
 }
 
 export interface LineageRunDetail {
+  training_panels?: PanelConfig[];
+  training_config_version?: string | null;
+  observation_reports?: Record<string, Pick<ObservationReportDetails, 'metrics' | 'files' | 'summaries' | 'issues' | 'checks'>>;
+  sample_batch?: SampleBatchReceipt | null;
   run: LineageRun;
   nodes: {
     node_id: string;

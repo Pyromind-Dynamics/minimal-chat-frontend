@@ -2,6 +2,16 @@ import type { MetricConfig, MetricPoint, ObservationNode, ObservationOverview, S
 import type { ExperimentExecution } from './experimentExecutions.ts';
 import type { ConversationSnapshot } from './types.ts';
 
+export const observationModules = [
+  { id: 'baseline', label: 'Baseline', stageType: 'init' },
+  { id: 'tracer', label: 'Tracer', stageType: 'tracer' },
+  { id: 'dataset', label: 'Dataset', stageType: 'dataset' },
+  { id: 'train', label: 'Train', stageType: 'train' },
+  { id: 'inference', label: 'Inference', stageType: 'inference' },
+  { id: 'eval', label: 'Evaluation', stageType: 'eval' },
+] as const;
+export type ObservationModule = typeof observationModules[number];
+
 export function observationMessage(value: string | null | undefined): string {
   return value?.trim().replace(/[。．.]+$/u, '') ?? '';
 }

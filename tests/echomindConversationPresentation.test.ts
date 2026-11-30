@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { groupEchoMindTurns, mainAgentEvents, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../src/echomindConversationPresentation.ts';
+import { groupEchoMindTurns, isImmediateMessage, mainAgentEvents, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../src/echomindConversationPresentation.ts';
 import { snapshotToChatEvents } from '../src/productSnapshot.ts';
 import { projectTimelineEvents } from '../src/productMessages.ts';
 import { summarizeToolActivity } from '../src/toolActivityPresentation.ts';
@@ -217,6 +217,41 @@ test('Main Agent project activity groups related calls and keeps live work separ
   ]);
 });
 
+test('Main Agent orders repair messages and tools alongside immediate messages and project replies', () => {
+  const command_id = 'main-immediate:review';
+  const immediateId = 'immediate:' + command_id;
+  const manager = snapshot([
+    { ...message('prepare', 1, 'user', 'prepare'), turn_id: 'prepare' },
+    { ...operation('prepare-read', 2, 'prepare'), turn_id: 'prepare' },
+    { ...message('project-reply', 3, 'assistant', 'project'), project_reply: '完成' },
+    { ...message('repair-request', 4, 'user', 'consolidation'), turn_id: 'consolidation' },
+    { ...operation('repair-read', 5, 'consolidation'), turn_id: 'consolidation' },
+    { ...message('repair-progress', 6, 'assistant', 'consolidation'), turn_id: 'consolidation' },
+    { ...message(immediateId, 7, 'user', 'consolidation'), command_id, status: 'streaming' },
+    { ...message('repair-reply', 8, 'assistant', 'consolidation'), project_reply: '完成' },
+  ]);
+  const events = snapshotToChatEvents(manager);
+  const messages = publicChatEvents(events.filter(event => !isImmediateMessage(event) &&
+    (event.kind !== 'MessageEvent' || !event.project_reply)));
+  const tools = visibleExecutionEvents(events).filter(event => event.kind === 'ActionEvent' || event.kind === 'ObservationEvent');
+  const split = splitPreparationTools(messages, tools);
+  const entries = mainAgentProjectEntries(events, split.project, mainAgentMessages(events, 'consolidation', 'running'),
+    {messages, tools: split.preparation});
+  assert.deepEqual(entries.map(entry => entry.kind === 'reply' ? entry.message.id
+    : entry.kind === 'conversation' ? {
+      messages: entry.events.flatMap(event => event.kind === 'MessageEvent' ? [event.id] : []),
+      actions: entry.tools.flatMap(event => event.kind === 'ActionEvent' ? [event.id] : []),
+    } : entry.id), [
+    { messages: ['prepare'], actions: ['prepare-read'] },
+    'project-reply',
+    { messages: ['repair-request', 'repair-progress'], actions: ['repair-read'] },
+    immediateId,
+    'repair-reply',
+  ]);
+  const immediate = entries.at(-2);
+  assert.ok(immediate?.kind === 'reply' && immediate.message.awaiting_main_agent);
+});
+
 test('late notices follow chat arrival order and keep execution details with the original turn', () => {
   const chat = snapshot([
     { ...message('task', 1, 'user', 'a'), turn_id: 'a' },
@@ -287,6 +322,17 @@ test('a queued requirement has a status before it has any execution events', () 
   const { turns } = group(chat, execution);
   assert.equal(turns[0].progress[0].status, '排队中');
   assert.deepEqual(turns[0].execution, []);
+});
+
+test('a queued project retry shows its planned task name in conversation progress', () => {
+  const taskId = 'project-continue:2:p:train';
+  const chat = snapshot([message('user', 1, 'user', 'shared-chat-run'), receipt(taskId, 2)]);
+  const project = {project_id: 'p', plan: {stages: [], tasks: [{id: 'train', name: 'LoRA 训练'}]}} as ConversationSnapshot['project'];
+  const execution = snapshot([], {project, experiment_queue: [{task_id: taskId, kind: 'project_continue'}]});
+  const {turns} = group(chat, execution);
+  assert.equal(turns[0].progress[0].id, taskId);
+  assert.equal(turns[0].progress[0].title, 'LoRA 训练');
+  assert.equal(turns[0].progress[0].status, '排队中');
 });
 
 test('server turn ownership joins delayed events without a readable run ID or tool receipt', () => {

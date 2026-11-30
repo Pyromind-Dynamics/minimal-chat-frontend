@@ -115,6 +115,12 @@ test('workbench client exposes conversation, project, publication, and graph-run
       project_node_id: 'stage/id', report_version_id: 'report/id', include_task_source: 'true',
     });
     fetch.mock.resetCalls();
+    await client.observationReport('project/id', {project_node_id: 'dataset', graph_run_id: 'round/a'}, {});
+    await client.trainingSeries('project/id', {project_node_id: 'train', graph_run_id: 'round/a', run_id: 'task-run'}, {});
+    const queries = fetch.mock.calls.map(call => Object.fromEntries(new URL(String(call.arguments[0]), 'http://localhost').searchParams));
+    assert.deepEqual(queries, [{project_node_id: 'dataset', graph_run_id: 'round/a'},
+      {project_node_id: 'train', graph_run_id: 'round/a', run_id: 'task-run', limit: '1000'}]);
+    fetch.mock.resetCalls();
     const reviewed = {expected_contract_sha256: 'sha256:reviewed', validation_project_id: 'recipe'};
     await client.startDebugGraphRun('original', 'round-1', {data: '/workspace/data'}, reviewed, {});
     await client.publishProject('original', {}, reviewed);

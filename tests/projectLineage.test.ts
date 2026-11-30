@@ -23,7 +23,7 @@ test('history renders the frozen node IDs and every attempt, with individual pre
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
     server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   try {
-    const {FlywheelRunEvidence} = await server.ssrLoadModule('/src/components/FlywheelLineagePanel.tsx');
+    const {FlywheelLineagePanel, FlywheelRunEvidence} = await server.ssrLoadModule('/src/components/FlywheelLineagePanel.tsx');
     const first = {stage_run_id: 'stage-a', attempt: 1, status: 'failed' as const, inputs: ['raw-a'], task_ids: ['former-job'], outputs: []};
     const detail: LineageRunDetail = {run, nodes: [
       {node_id: 'train-a', node_type: 'train', attempts: [first, {...first, attempt: 2, stage_run_id: 'stage-b',
@@ -35,5 +35,20 @@ test('history renders the frozen node IDs and every attempt, with individual pre
       assert.ok(html.includes(value), value);
     }
     assert.doesNotMatch(html, /<img|<iframe/);
+    const evaluator = {node_id: 'score', node_type: 'evaluator', attempts: [{...first, status: 'succeeded'}]};
+    const panel = (status: string) => renderToStaticMarkup(createElement(FlywheelLineagePanel, {
+      projectId: 'project', client: {}, options: {}, lineage: {runs: [run], pin: run.run_id, detail: {
+        ...detail, nodes: [evaluator], report_status: status,
+        observation_reports: status === 'ready' ? {score: {files: [], metrics: [{label: 'accuracy', unit: 'ratio', value: 0.84}]}} : {},
+      }},
+    }));
+    const ready = panel('ready');
+    assert.equal((ready.match(/class="rsi-overview-item"/g) ?? []).length, 6);
+    assert.match(ready, /历史轮次/);
+    assert.match(ready, /Evaluation.*completed.*84%.*accuracy/);
+    assert.match(ready, /<details[^>]*><summary[^>]*>本轮血缘与归档/);
+    assert.doesNotMatch(ready, /重试登记|<iframe|<img/);
+    assert.match(panel('invalid'), /Evaluation.*completed.*报告无效/);
+
   } finally { await server.close(); }
 });

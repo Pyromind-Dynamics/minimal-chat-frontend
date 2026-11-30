@@ -3,7 +3,8 @@ import test from 'node:test';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
-import {latestGraphConsolidationJob, type ConsolidationJob, type ConsolidationState} from '../src/echomindRuntime.ts';
+import {latestGraphConsolidationJob, type ConsolidationJob, type ConsolidationReview, type ConsolidationState} from '../src/echomindRuntime.ts';
+import {repairPlatformTasks, repairStage} from '../src/consolidationProgress.ts';
 
 function state(): ConsolidationState {
   const job = (id: string, plan: number, created: string): ConsolidationJob => ({
@@ -29,6 +30,22 @@ test('consolidation progress selects the newest job within the current plan', ()
   assert.equal(latestGraphConsolidationJob({...snapshot, plan_sequence: 3}), null);
 });
 
+test('a repair owns its submitted tasks and callback continuations, independently of other runs', () => {
+  const command = 'consolidation-' + '1'.repeat(64) + '-eval-a1';
+  const tasks = [
+    {task_id: '75', run_id: 'other-run', status: 'running'},
+    {task_id: '76', run_id: command, status: 'succeeded'},
+    {task_id: '77', run_id: 'callback:76:succeeded:next', status: 'running'},
+    {task_id: '78', run_id: 'callback:78:succeeded:cycle', status: 'running'},
+  ];
+  assert.deepEqual(repairPlatformTasks(tasks, command).map(task => task.task_id), ['76', '77']);
+  assert.deepEqual(repairPlatformTasks(tasks, null), []);
+  const job = state().jobs.current;
+  assert.equal(repairStage({...job, blockers: [{stage: 'dataset', code: 'old', message: 'old'}]}, null), undefined);
+  assert.equal(repairStage({...job, repair_command_id: command}, null), 'eval');
+  assert.equal(repairStage({...job, status: 'ready', repair_command_id: command}, null), undefined);
+});
+
 test('progress distinguishes stage delivery from execution checks and offers resume', async () => {
   const server = await createServer({
     define: {'window.location.host': JSON.stringify('localhost:5173')},
@@ -47,6 +64,46 @@ test('progress distinguishes stage delivery from execution checks and offers res
     const waiting = renderToStaticMarkup(createElement(ConsolidationProgress, {state: running, disabled: false, onControl: () => {}}));
     assert.match(waiting, /等待外部任务或产物/);
     assert.match(waiting, /暂停固化任务/);
+    const review: ConsolidationReview = {
+      context: {evidence_sha256: 'digest', base_model: '/base', validation_dataset: '/val',
+        evidence: {dataset: {task_id: '71', definition_sha256: 'dataset'}, train: {task_id: '72', definition_sha256: 'train'},
+          eval: {task_id: '73', definition_sha256: 'eval'}}},
+      proposal_path: '/recipe', proposal_sha256: null, draft: null, issue: null,
+      stages: [{stage: 'dataset', status: 'ready', verification: 'replayed', verification_task_ids: ['70', '74']},
+        {stage: 'train', status: 'ready', verification: 'static'}, {stage: 'eval', status: 'blocked'}],
+      blockers: [{stage: 'eval', code: 'recipe', message: '缺少输入映射\n缺少评分脚本'}],
+    };
+    const command = 'consolidation-' + '1'.repeat(64) + '-eval-a1';
+    const repair = {stage: 'eval', command_id: command, status: 'working', message: '完成后会重新校验。'};
+    const fallback = (overrides = {}) => renderToStaticMarkup(createElement(ConsolidationProgress, {
+      state: null, disabled: false, onControl: () => {}, review, repair, externalTasks: [
+        {task_id: '75', run_id: 'unrelated', status: 'pending'},
+        {task_id: '76', run_id: command, status: 'succeeded'},
+        {task_id: '77', run_id: 'callback:76:succeeded:next', status: 'running'},
+      ], ...overrides,
+    })).replaceAll('<!-- -->', '');
+    const replaying = fallback();
+    assert.match(replaying, /Eval · 等待平台回调/);
+    assert.match(replaying, /Dataset · 已用新批次回放验证.*研发任务 71.*回放已核验 · 70、74/s);
+    assert.match(replaying, /Train · 已通过静态校验/);
+    assert.match(replaying, /aria-current="step"[^>]*><strong>Eval · 待补齐/);
+    assert.match(replaying, /平台任务 76 · 成功.*平台任务 77 · 执行中.*缺少输入映射\n缺少评分脚本/s);
+    assert.doesNotMatch(replaying, /平台任务 75|暂停固化任务|执行方案已发布/);
+    assert.match(fallback({repair: {...repair, status: 'needs_input'}}), /等待用户确认/);
+    assert.match(fallback({repair: {...repair, command_id: ''}}), /Eval · 等待当前会话/);
+    const ready = fallback({state: {...running, jobs: {current: {...running.jobs.current, status: 'ready'}}},
+      repair: null, review: {...review, stages: [...review.stages!.slice(0, 2), {stage: 'eval', status: 'ready', verification: 'static'}],
+        blockers: []}, canApply: true});
+    assert.match(ready, /校验通过，可采用执行方案/);
+    assert.doesNotMatch(ready, /aria-current="step"|等待平台回调|待补齐|已发布/);
+    for (const status of ['ready', 'blocked']) {
+      const starting = fallback({state: {...running, jobs: {current: {...running.jobs.current, status, review, repair_command_id: command}}},
+        requestLabel: '正在核对新任务', canApply: true});
+      assert.match(starting, /正在核对新任务/);
+      assert.doesNotMatch(starting, /已通过静态校验|校验通过，可采用|缺少评分脚本|研发任务 71|平台任务 77|继续固化任务/);
+    }
+    const graphIssue = fallback({repair: null, review: {...review, blockers: [], issue: '执行图缺少必需连接'}});
+    assert.match(graphIssue, /需要处理阻塞项.*role="alert"[^>]*>执行图缺少必需连接/s);
   } finally {
     await server.close();
   }

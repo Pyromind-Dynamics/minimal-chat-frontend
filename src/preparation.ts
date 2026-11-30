@@ -69,11 +69,15 @@ const platformQueueNames: Readonly<Record<string, string>> = {
   environment_processing_aggregate: '环境结果汇总',
 };
 
+export function projectContinuationTaskId(command: string | null | undefined, projectId: string): string | undefined {
+  const parts = command?.match(/^project-continue:(?:[1-9]\d*:)?([^:]+):(.+)$/);
+  return parts && parts[1] === projectId ? parts[2] : undefined;
+}
+
 export function projectExecutionQueue(snapshot: ConversationSnapshot): { id: string; name: string }[] {
   const project = snapshot.project;
   if (!project) return [];
   const names = new Map(project.plan.tasks?.map(task => [task.id, task.name]));
-  const nextTaskPrefix = `project-continue:${project.project_id}:`;
   const queued = new Map<string, string>();
 
   // The runtime dispatches approved continuation tasks before other local work.
@@ -87,11 +91,11 @@ export function projectExecutionQueue(snapshot: ConversationSnapshot): { id: str
           queued.set(task.task_id, names.get(snapshot.preparation?.entry_task?.request_id ?? '') ?? '启动项目');
         }
         break;
-      case 'project_continue':
-        if (task.task_id.startsWith(nextTaskPrefix)) {
-          queued.set(task.task_id, names.get(task.task_id.slice(nextTaskPrefix.length)) ?? '继续执行项目');
-        }
+      case 'project_continue': {
+        const taskId = projectContinuationTaskId(task.task_id, project.project_id);
+        if (taskId) queued.set(task.task_id, names.get(taskId) ?? '继续执行项目');
         break;
+      }
       case 'requirement': {
         const firstLine = task.instruction?.trim().split(/\r?\n/, 1)[0]?.trim();
         queued.set(task.task_id, firstLine && firstLine !== task.task_id ? firstLine : '处理项目需求');

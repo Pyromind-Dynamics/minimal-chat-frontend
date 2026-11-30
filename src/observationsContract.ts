@@ -73,6 +73,7 @@ export interface ObservationReportIssue {
   code: 'invalid_metric' | 'invalid_count' | 'invalid_file' | 'invalid_check' | 'truncated' | 'unreadable_report' | 'invalid_report';
 }
 export interface ObservationReportDetails {
+  graph_run_id?: string;
   project_id: string; project_node_id: string; report_version_ids: string[];
   metrics: NonNullable<StageAnalysis['result']>['metrics'];
   files: ObservationDatasetFile[];
@@ -81,6 +82,7 @@ export interface ObservationReportDetails {
   issues?: ObservationReportIssue[];
 }
 export interface ObservationReportQuery {
+  graph_run_id?: string;
   project_node_id: string; analysis_job_id?: string; report_version_id?: string;
 }
 export interface MetricPoint {
@@ -88,6 +90,7 @@ export interface MetricPoint {
   log_step: number; training_step: number | null; epoch?: number | null; time: number | null;
 }
 export interface SeriesPage {
+  graph_run_id?: string;
   project_id: string; project_node_id: string; run_id: string; config_version: string;
   points: MetricPoint[]; next_cursor: string | null; truncated: boolean; gap: boolean;
   observation_status: ObservationStatus; analysis_status: 'not_requested';
@@ -95,5 +98,6 @@ export interface SeriesPage {
   ignored_keys?: string[];
 }
 export interface SeriesQuery {
+  graph_run_id?: string;
   project_node_id: string; run_id: string; keys?: string[]; cursor?: string; limit?: number;
 }

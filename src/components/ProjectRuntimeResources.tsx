@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { RequestOptions } from '../api';
-import type { PublishedGraph } from '../echomindRuntime';
+import type { GraphRun, PublishedGraph } from '../echomindRuntime';
 import { ProjectStorageBinding } from './ProjectStorageBinding';
-import { DemoImageCollection } from './DemoImageCollection';
+import { BatchSampleCollection } from './BatchSampleCollection';
 import {
   applyRuntimeResourceProposal,
   checkRuntimeSlotHealth,
   collectionSimulationActive,
   collectionSimulationStatus,
-  demoCollectionSelection,
+  batchSampleSourcePath,
   ensureRuntimeSlot,
   getCollectionSimulation,
   getImageCollectionConfig,
@@ -18,7 +18,8 @@ import {
   listCollectionSimulations,
   resumeCollectionSimulation,
   setTracerAdminKey,
-  startCollectionSimulation,
+  startBatchSampleRun,
+  type BatchSampleSelection,
   type CollectionSimulation,
   type ProjectRuntimeSlot,
   type RuntimeResourceHealth,
@@ -45,17 +46,9 @@ function formText(data: FormData, name: string): string {
   return String(data.get(name) ?? '').trim();
 }
 
-export interface CollectionState {
-  simulation: CollectionSimulation | null;
-  canRunBatch: boolean;
-  demoSeed: CollectionSimulation | null;
-  lastDemo: CollectionSimulation | null;
-  batchSize: number;
-}
-
 export function ProjectRuntimeResources({
   projectId, requestOptions, published, stagingReleaseId, canRunCollectionBatch = false, graphRunActive = false,
-  onGraphRunStarted, onResourcesReady, onCollectionChanged, submittedCollection, onRequestResourceProposal, managerWorkbenchHref, resourceProposalDisabled = false,
+  onGraphRunStarted, onResourcesReady, onCollectionChanged, onSamplingChanged, onRequestResourceProposal, managerWorkbenchHref, resourceProposalDisabled = false,
 }: {
   projectId: string;
   requestOptions: RequestOptions;
@@ -63,10 +56,10 @@ export function ProjectRuntimeResources({
   stagingReleaseId?: string | null;
   canRunCollectionBatch?: boolean;
   graphRunActive?: boolean;
-  onGraphRunStarted?: (id: string) => void;
+  onGraphRunStarted?: (id: string, run?: GraphRun) => void;
   onResourcesReady?: (id: string | null) => void;
-  onCollectionChanged?: (state: CollectionState) => void;
-  submittedCollection?: CollectionSimulation | null;
+  onCollectionChanged?: (simulation: CollectionSimulation | null) => void;
+  onSamplingChanged?: (pending: boolean) => void;
   onRequestResourceProposal?: (text: string) => Promise<boolean>;
   managerWorkbenchHref?: string;
   resourceProposalDisabled?: boolean;
@@ -75,7 +68,7 @@ export function ProjectRuntimeResources({
   const releaseId = publishedReleaseId ?? stagingReleaseId;
   const [slot, setSlot] = useState<ProjectRuntimeSlot | null>(null);
   const [simulation, setSimulation] = useState<CollectionSimulation | null>(null);
-  const [lastDemo, setLastDemo] = useState<CollectionSimulation | null>(null);
+  const [submittedRun, setSubmittedRun] = useState<GraphRun | null>(null);
   const [demoSeed, setDemoSeed] = useState<CollectionSimulation | null>(null);
   const [imageDirectory, setImageDirectory] = useState<string | null>(null);
   const [proposal, setProposal] = useState<RuntimeResourceProposal | null>(null);
@@ -88,7 +81,8 @@ export function ProjectRuntimeResources({
   const [collectionError, setCollectionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<'setup' | 'health' | 'admin' | 'collection' | null>(null);
   const [reload, setReload] = useState(0);
-  const collectionRequest = useRef<{id: string; input: string} | null>(null);
+  const generation = useRef(0);
+  useEffect(() => () => { generation.current += 1; }, [projectId, releaseId]);
   const reportedRun = useRef<string | null>(null);
 
   const matchesRelease = slot?.active_release_id === releaseId;
@@ -100,11 +94,10 @@ export function ProjectRuntimeResources({
   const batchSize = slot?.tracer?.buffer_config.batch_size ?? demoSeed?.requested_samples ?? 10;
   const platformBatchTrigger = isPlatformTracerScript(projectId, slot?.tracer?.custom_runtime_script_path);
   const batchExecutionAvailable = canRunCollectionBatch && slot?.batch_execution_available === true;
-  const validationBinding = published?.nodes.find(node => node.type === 'evaluator')?.inputs.validation_dataset?.binding;
-  const evalDataset = validationBinding?.kind === 'literal' && typeof validationBinding.value === 'string' ? validationBinding.value : undefined;
-  const batchValidation = published?.nodes.find(node => node.type === 'dataset')?.config.batch_validation_source;
-  const active = simulation ? collectionSimulationActive(simulation) : false;
-  const previousImageCollection = demoCollectionSelection(simulation) ? simulation : lastDemo;
+  const seedRoot = demoSeed?.source?.image_root.replace(/\/+$/, '');
+  const tracerDirectory = imageDirectory ?? (seedRoot ? (seedRoot.endsWith('/images') ? seedRoot : seedRoot + '/images') : undefined);
+  const defaultSourcePath = batchSampleSourcePath(published) || tracerDirectory || '';
+  const active = !!simulation && collectionSimulationActive(simulation) && !(simulation.manual_start && simulation.status === 'pending');
   const activeSimulationId = publishedReleaseId && active ? simulation?.simulation_id : undefined;
   const newRunId = simulation?.graph_run_ids[0];
 
@@ -113,15 +106,8 @@ export function ProjectRuntimeResources({
   }, [onResourcesReady, readyForPublication, releaseId]);
 
   useEffect(() => {
-    onCollectionChanged?.({
-      simulation: publishedReleaseId ? simulation : null, canRunBatch: ready && batchExecutionAvailable,
-      demoSeed: publishedReleaseId && !imageDirectory ? demoSeed : null, lastDemo, batchSize,
-    });
-  }, [onCollectionChanged, publishedReleaseId, simulation, ready, batchExecutionAvailable, demoSeed, imageDirectory, lastDemo, batchSize]);
-
-  useEffect(() => {
-    if (submittedCollection) setSimulation(submittedCollection);
-  }, [submittedCollection]);
+    onCollectionChanged?.(publishedReleaseId ? simulation : null);
+  }, [onCollectionChanged, publishedReleaseId, simulation]);
 
   useEffect(() => {
     if (!releaseId) return;
@@ -142,7 +128,6 @@ export function ProjectRuntimeResources({
     const collections = !publishedReleaseId ? Promise.resolve() : listCollectionSimulations(projectId, requestOptions).then(items => {
       if (!disposed) {
         setSimulation(items[0] ?? null);
-        setLastDemo(items.find(item => demoCollectionSelection(item)) ?? null);
         setDemoSeed(items.find(item => item.manual_start && item.auto_start_graph_run) ?? null);
       }
     }).catch(error => { if (!disposed) setCollectionError(messageOf(error)); });
@@ -342,36 +327,22 @@ export function ProjectRuntimeResources({
     }
   }
 
-  async function collect(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const submitter = (event.nativeEvent as SubmitEvent).submitter;
-    const runBatch = batchExecutionAvailable && submitter?.getAttribute('value') === 'run';
-    const sampleUri = formText(data, 'sample_uri');
-    const validationUri = formText(data, 'validation_uri');
-    const limit = platformBatchTrigger ? batchSize : Number(formText(data, 'sample_count'));
-    if (runBatch && (!validationUri || validationUri === sampleUri || limit < 2)) {
-      setCollectionError('运行一轮需要不同的训练和验证 JSONL，采集至少 2 条。');
-      return;
-    }
-    if (runBatch && !platformBatchTrigger && limit >= batchSize) {
-      setCollectionError('运行一轮的采集条数需要小于 Tracer 的每批样本数，便于在写完标准答案后手动封批。');
-      return;
-    }
-    const source = {train_uri: sampleUri, val_uri: validationUri || sampleUri, image_root: formText(data, 'image_root')};
-    setBusy('collection');
+  async function collect(selection: BatchSampleSelection, requestId: string) {
+    const epoch = generation.current;
     setCollectionError(null);
+    const tracer = tracerDirectory && ready && batchExecutionAvailable ? {directory: tracerDirectory, batchSize} : undefined;
     try {
-      const input = JSON.stringify({source, limit, runBatch});
-      if (collectionRequest.current?.input !== input) {
-        collectionRequest.current = {id: crypto.randomUUID(), input};
+      const result = await startBatchSampleRun(projectId, requestId, selection, requestOptions, tracer, () => onSamplingChanged?.(true));
+      if (generation.current !== epoch) return;
+      if ('run_id' in result) {
+        setSubmittedRun(result);
+        onGraphRunStarted?.(result.run_id, result);
+      } else {
+        setSubmittedRun(null);
+        setSimulation(result);
       }
-      setSimulation(await startCollectionSimulation(projectId, collectionRequest.current.id, source, limit, runBatch, requestOptions));
-      collectionRequest.current = null;
-    } catch (error) {
-      setCollectionError(messageOf(error));
     } finally {
-      setBusy(null);
+      if (generation.current === epoch) onSamplingChanged?.(false);
     }
   }
 
@@ -466,28 +437,9 @@ export function ProjectRuntimeResources({
           {simulation.error && <p className="break-words text-amber-800">{simulation.error}</p>}
           {ready && simulation.status === 'paused' && <button type="button" className={buttonClass} disabled={busy !== null || (simulation.auto_start_graph_run && !batchExecutionAvailable)} onClick={() => void resumeCollection()}>继续本次采集</button>}
         </div>}
-        {ready && imageDirectory && <DemoImageCollection key={`${imageDirectory}:${previousImageCollection?.simulation_id ?? ''}:${previousImageCollection?.status === 'succeeded'}`}
-          projectId={projectId} imageDirectory={imageDirectory} fixedDirectory previous={previousImageCollection} batchSize={batchSize} datasetLabels
-          validationSource={batchValidation === 'fixed' ? 'fixed' : 'none'} evalDataset={evalDataset} requestOptions={requestOptions}
-          disabled={loading || busy !== null || active || graphRunActive || !platformBatchTrigger || !batchExecutionAvailable}
-          onStarted={value => { setSimulation(value); setLastDemo(value); }} />}
-        {ready && !loading && !imageDirectory && !demoSeed && <form onSubmit={event => void collect(event)} className="mt-2 space-y-2">
-          <p className="text-xs text-slate-600">使用含样本 ID、提示词、图片路径和标准答案的 Storage JSONL。采集后封存一批。</p>
-          {platformBatchTrigger && batchExecutionAvailable && <p className="text-xs text-slate-600">运行一轮需至少 {Math.ceil(batchSize / 2)} 条训练样本和 {Math.floor(batchSize / 2)} 条验证样本，样本 ID 不可重复。</p>}
-          <fieldset disabled={loading || busy !== null || active} className="grid gap-2 sm:grid-cols-2">
-            <ResourceField name="sample_uri" label={batchExecutionAvailable ? '训练样本 JSONL 路径' : '采样 JSONL 路径'} required maxLength={4000} />
-            {batchExecutionAvailable && <ResourceField name="validation_uri" label="验证样本 JSONL 路径（运行一轮时必填）" maxLength={4000} />}
-            <ResourceField name="image_root" label="图片根目录" required maxLength={4000} />
-            {platformBatchTrigger
-              ? <ResourceField name="sample_count" label="采集条数" type="number" readOnly value={batchSize} />
-              : <ResourceField key={batchExecutionAvailable ? 'with-admin' : 'seal-only'} name="sample_count" label="采集条数" type="number" min={1} max={Math.min(batchSize, 100)} required defaultValue={Math.min(10, Math.max(1, batchSize - (batchExecutionAvailable ? 1 : 0)))} />}
-          </fieldset>
-          <div className="flex flex-wrap gap-2">
-            <button type="submit" className={buttonClass} disabled={loading || busy !== null || active}>{busy === 'collection' ? '正在提交…' : '采集并封存一批'}</button>
-            {batchExecutionAvailable && <button type="submit" value="run" className={`${buttonClass} border-blue-700 bg-blue-700 text-white`} disabled={loading || busy !== null || active}>采集并运行一轮</button>}
-          </div>
-        </form>}
-        {!ready && <p className="mt-2 text-xs text-slate-500">当前发布版本的 Inference 和 Tracer 就绪后，可发起采集验收。</p>}
+        {submittedRun && <p role="status" className="mt-2 break-words text-xs text-slate-600">已提交第 {submittedRun.round_no} 轮 · {submittedRun.run_id}</p>}
+        <BatchSampleCollection sourcePath={defaultSourcePath} batchSize={batchSize}
+          disabled={loading || busy !== null || !canRunCollectionBatch || active || graphRunActive} onStart={collect} />
       </div>}
     </>}
   </section>;

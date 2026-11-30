@@ -26,7 +26,9 @@ test('the project queue follows local dispatch priority and scopes pending platf
       {task_id: 'req-01', kind: 'requirement', instruction: '核对划分比例\n保留完整明细'},
       {task_id: 'project-start:p', kind: 'project_start'},
       {task_id: 'project-continue:p:train', kind: 'project_continue'},
+      {task_id: 'project-continue:2:p:train', kind: 'project_continue'},
       {task_id: 'project-continue:other:train', kind: 'project_continue'},
+      {task_id: 'project-continue:2:other:train', kind: 'project_continue'},
       {task_id: 'chat-message:question', kind: 'chat_message'},
     ],
     external_tasks: [
@@ -40,6 +42,7 @@ test('the project queue follows local dispatch priority and scopes pending platf
   } as ConversationSnapshot;
   assert.deepEqual(projectExecutionQueue(queued), [
     {id: 'project-continue:p:train', name: 'LoRA 训练'},
+    {id: 'project-continue:2:p:train', name: 'LoRA 训练'},
     {id: 'req-01', name: '核对划分比例'},
     {id: 'project-start:p', name: '基线评测'},
     {id: 'studio-queue', name: 'LoRA 训练'},

@@ -14,7 +14,7 @@ test('resource setup passes an Inference job ID and collection can seal without 
     else Reflect.deleteProperty(globalThis, 'localStorage');
   });
   try {
-    const {applyRuntimeResourceProposal, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript} = await server.ssrLoadModule('/src/echomindResources.ts');
+    const {applyRuntimeResourceProposal, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript, startBatchSampleRun, batchSampleSourcePath} = await server.ssrLoadModule('/src/echomindResources.ts');
     const projectId = '6742edad-2fd1-419e-9e6c-979847463fe2';
     const scriptPath = `/app/trigger/echomind-project-${projectId}-${'a'.repeat(64)}.sh`;
     assert.equal(isPlatformTracerScript(projectId, scriptPath), true);
@@ -50,6 +50,25 @@ test('resource setup passes an Inference job ID and collection can seal without 
       path: '/api/echomind/projects/project/collection-simulations',
       body: {request_id: 'check-2', source: roundSource, limit: 10, rounds: 1, splits: ['train', 'val'], auto_start_graph_run: true},
     }]);
+    const directory = '/workspace/collection/images';
+    const release = {nodes: [{type: 'dataset', inputs: {source_batch: {binding: {kind: 'run_input', name: 'raw'}}},
+      config: {runtime_input_defaults: {raw: directory, source_batch: '/workspace/wrong'}}}]};
+    assert.equal(batchSampleSourcePath(release), directory);
+    assert.equal(batchSampleSourcePath({nodes: []}), '');
+    const tracerRoute = {directory, batchSize: 5};
+    for (const [path, limit, legacy] of [[directory + '/', 5, true], [directory + '/next', 5, false], [directory, 3, false]] as const) {
+      const selection = {source_path: path, limit, offset: 10};
+      let sampling = false;
+      const submission = startBatchSampleRun('project', 'click-id', selection, {}, tracerRoute, () => { sampling = true; });
+      assert.equal(sampling, !legacy);
+      await submission;
+      const [url, request] = fetch.mock.calls.at(-1)!.arguments;
+      assert.equal(new URL(url, 'http://localhost').pathname, '/api/echomind/projects/project/' + (legacy ? 'demo-collection' : 'batch-sample-runs'));
+      assert.deepEqual(JSON.parse(request.body), legacy ? {request_id: 'click-id', image_directory: directory, limit, offset: 10}
+        : {request_id: 'click-id', ...selection});
+    }
+    await startBatchSampleRun('project', 'new-project', {source_path: directory, limit: 5, offset: 0}, {});
+    assert.match(String(fetch.mock.calls.at(-1)!.arguments[0]), /batch-sample-runs$/);
     assert.equal(collectionSimulationActive(result), false);
     assert.equal(collectionSimulationStatus(result), '批次已封存');
     assert.equal(collectionSimulationActive({...result, completed_rounds: 0}), true);

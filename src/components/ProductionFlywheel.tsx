@@ -7,6 +7,7 @@ import {
   stageRunStatusLabel,
   type GraphRun,
   type GraphRunDetail,
+  type SampleBatchReceipt,
   type StageRun,
 } from '../echomindRuntime';
 import { collectionSimulationStatus, type CollectionSimulation } from '../echomindResources';
@@ -34,13 +35,22 @@ interface Step {
   taskIds?: string[];
 }
 
-function collectionStep(run: GraphRun | undefined, simulation: CollectionSimulation | null): Step {
+function collectionStep(
+  run: GraphRun | undefined, simulation: CollectionSimulation | null,
+  receipt: SampleBatchReceipt | null | undefined, sampling: boolean,
+): Step {
+  if (!run && sampling) return {title: '轨迹采集', label: '正在采集', tone: 'active', current: true};
+  if (run && receipt) return {
+    title: '轨迹采集', label: '采集完成', tone: 'complete',
+    message: `${receipt.limit}/${receipt.limit} 条 · 从第 ${receipt.offset + 1} 组开始`,
+  };
   const source = run?.inputs.tracer_batch;
   const fromTracer = isRecord(source) && typeof source.batch_id === 'string' && source.batch_id.trim()
     && typeof source.resource_id === 'string' && source.resource_id.trim() ? source.batch_id : undefined;
   const batchId = run?.source_batch_id
     || fromTracer;
   if (run) {
+    if (run.request_id?.startsWith('batch-sample:')) return {title: '轨迹采集', label: '待确认采集记录', tone: 'idle'};
     return batchId || (run.trigger === 'tracer_batch' && run.source_tracer_resource_id)
       ? { title: '轨迹采集', label: '已封批', tone: 'complete', message: batchId }
       : { title: '轨迹采集', label: '使用运行输入', tone: 'idle' };
@@ -165,7 +175,8 @@ function FlywheelProgress({ run, simulation, processing, hasDetails, detailError
   </div>;
 }
 
-export function ProductionFlywheel({ run, detail, lineageDetail, detailError, simulation, onOpenRun, actions, report, children }: {
+export function ProductionFlywheel({ run, detail, lineageDetail, detailError, simulation, sampling = false, onOpenRun, actions, report, children }: {
+  sampling?: boolean;
   run?: GraphRun;
   detail?: GraphRunDetail;
   lineageDetail?: LineageRunDetail;
@@ -195,7 +206,9 @@ export function ProductionFlywheel({ run, detail, lineageDetail, detailError, si
     const stage = latest.find(item => run?.current_stage_ids.includes(item.run_id)) ?? latest[0];
     return stageStep(title, stage, run, verifyingStageId);
   });
-  const steps = [collectionStep(run, simulation), ...processing, resultStep(run, processing)];
+  const sampleBatch = (detail?.run.run_id === run?.run_id ? detail?.sample_batch : undefined)
+    ?? (lineageDetail?.run.run_id === run?.run_id ? lineageDetail?.sample_batch : undefined);
+  const steps = [collectionStep(run, simulation, sampleBatch, sampling), ...processing, resultStep(run, processing)];
   return <section aria-label="生产飞轮" className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 xl:col-span-full">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div>
@@ -223,6 +236,7 @@ export function ProductionFlywheel({ run, detail, lineageDetail, detailError, si
         {step.message && <p className="mt-1 break-words text-[11px]">{step.message}</p>}
       </li>)}
     </ol>
+    {sampling && !run && <progress aria-label="轨迹采集进度" className="mt-3 h-1.5 w-28 accent-blue-600" />}
     <FlywheelProgress run={run} hasDetails={!!(detail || lineageDetail)} detailError={detailError} simulation={simulation} processing={processing} />
     {run?.failure?.message && !steps.some(step => step.message === run.failure?.message) && <p
       className="mt-3 break-words rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"

@@ -1,5 +1,6 @@
 import type { ChatEvent, ConversationSnapshot, MessageEvent } from './types';
 import { executionProgressLabel, type ExperimentExecution } from './experimentExecutions.ts';
+import { projectContinuationTaskId } from './preparation.ts';
 import { observationsFor } from './toolActivityPresentation.ts';
 
 export const ECHOMIND_MESSAGE_PLACEHOLDER = '向 EchoMind 描述任务或补充需求…';
@@ -67,17 +68,41 @@ export function mainAgentEvents(events: ChatEvent[]): ChatEvent[] {
       ? { ...event, thought: [] } : event);
 }
 
+type MainAgentConversationEntry = { kind: 'conversation'; id: string; events: ChatEvent[]; tools: ChatEvent[] };
+
 type MainAgentEntry =
   | { kind: 'reply'; message: MessageEvent }
-  | { kind: 'tools'; id: string; run: string; events: ChatEvent[] };
+  | { kind: 'tools'; id: string; run: string; events: ChatEvent[] }
+  | MainAgentConversationEntry;
 
-export function mainAgentProjectEntries(events: ChatEvent[], tools: ChatEvent[], replies: MessageEvent[]): MainAgentEntry[] {
+export function mainAgentProjectEntries(
+  events: ChatEvent[],
+  tools: ChatEvent[],
+  replies: MessageEvent[],
+  preparation?: { messages: ChatEvent[]; tools: ChatEvent[] },
+): MainAgentEntry[] {
   const visibleReplies = new Map(replies.map(message => [message.id, message]));
+  const keyFor = (event: ChatEvent) => 'id' in event && event.id ? event.id : event;
+  const conversationMessages = new Map(preparation?.messages.map(message => [keyFor(message), message]));
+  const turns = new Map<string, MainAgentConversationEntry>();
   const actions = new Map(tools.flatMap(event => event.kind === 'ActionEvent' ? [[event.id, event] as const] : []));
   const observations = observationsFor(tools);
   const entries: MainAgentEntry[] = [];
-  for (const event of events) {
-    if (event.kind === 'MessageEvent') {
+  for (const event of withRecoveredMessages(events)) {
+    const key = keyFor(event);
+    const conversation = conversationMessages.get(key);
+    if (conversation) {
+      let group = entries.at(-1);
+      if (group?.kind !== 'conversation') {
+        group = { kind: 'conversation', id: typeof key === 'string' ? key : `notice:${entries.length}`, events: [], tools: [] };
+        entries.push(group);
+      }
+      group.events.push(conversation);
+      if (conversation.kind === 'MessageEvent' && conversation.llm_message.role === 'user') {
+        const turn = conversation.turn_id ?? conversation.command_id ?? conversation.id;
+        if (!turns.has(turn)) turns.set(turn, group);
+      }
+    } else if (event.kind === 'MessageEvent') {
       const message = visibleReplies.get(event.id);
       if (message) entries.push({ kind: 'reply', message });
     } else if (event.kind === 'ActionEvent') {
@@ -93,6 +118,9 @@ export function mainAgentProjectEntries(events: ChatEvent[], tools: ChatEvent[],
       const observation = observations.get(action.id);
       if (observation) group.events.push(observation);
     }
+  }
+  for (const tool of preparation?.tools ?? []) {
+    if (tool.turn_id) turns.get(tool.turn_id)?.tools.push(tool);
   }
   return entries;
 }
@@ -435,9 +463,8 @@ function taskProgressTitle(taskId: string, project: ConversationSnapshot['projec
   if (taskId.startsWith('requirement:chat:')) return '需求处理';
   if (taskId.startsWith('project-start:')) return '项目启动';
   if (taskId.startsWith('project-continue:')) {
-    const prefix = `project-continue:${project?.project_id}:`;
-    const task = project && taskId.startsWith(prefix)
-      ? project.plan.tasks?.find(item => item.id === taskId.slice(prefix.length)) : undefined;
+    const plannedTaskId = project && projectContinuationTaskId(taskId, project.project_id);
+    const task = project?.plan.tasks?.find(item => item.id === plannedTaskId);
     return task?.name || '后续任务';
   }
   return '任务执行';

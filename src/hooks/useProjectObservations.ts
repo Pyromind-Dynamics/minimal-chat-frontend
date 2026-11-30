@@ -48,10 +48,10 @@ export function useProjectObservations(client: ProductClient, projectId: string,
 }
 
 export function useObservationReport(client: ProductClient, projectId: string, query: ObservationReportQuery, reportIds: string[], options: RequestOptions) {
-  const { project_node_id, analysis_job_id, report_version_id } = query;
+  const { project_node_id, analysis_job_id, report_version_id, graph_run_id } = query;
   const auth = useObservationOptions(options);
-  const identity = reportIds.length || analysis_job_id || report_version_id
-    ? JSON.stringify([projectId, project_node_id, analysis_job_id, report_version_id, reportIds, auth]) : null;
+  const identity = graph_run_id || reportIds.length || analysis_job_id || report_version_id
+    ? JSON.stringify([projectId, project_node_id, analysis_job_id, report_version_id, graph_run_id, reportIds, auth]) : null;
   const [result, setResult] = useState<{ identity: string; report?: ObservationReportDetails; unavailable?: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
@@ -62,9 +62,9 @@ export function useObservationReport(client: ProductClient, projectId: string, q
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function read() {
-      void client.observationReport(projectId, { project_node_id, analysis_job_id, report_version_id }, auth, signal).then(report => {
+      void client.observationReport(projectId, { project_node_id, analysis_job_id, report_version_id, graph_run_id }, auth, signal).then(report => {
         if (signal.aborted) return;
-        if (report.project_id !== projectId || report.project_node_id !== project_node_id ||
+        if (report.project_id !== projectId || report.project_node_id !== project_node_id || (report.graph_run_id ?? undefined) !== graph_run_id ||
           (report_version_id && (report.report_version_ids.length !== 1 || report.report_version_ids[0] !== report_version_id))) {
           setResult({ identity: requestIdentity, unavailable: true });
           return;
@@ -83,7 +83,7 @@ export function useObservationReport(client: ProductClient, projectId: string, q
     }
     read();
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [analysis_job_id, auth, client, identity, project_node_id, projectId, report_version_id, attempt]);
+  }, [analysis_job_id, auth, client, graph_run_id, identity, project_node_id, projectId, report_version_id, attempt]);
   function retry() {
     setResult(null);
     setAttempt(value => value + 1);
@@ -99,9 +99,9 @@ function trainingCache(client: ProductClient) {
   if (!cache) { cache = new Map(); trainingResults.set(client, cache); }
   return cache;
 }
-export function useTrainingObservations(client: ProductClient, projectId: string, nodeId: string, metrics: MetricConfig[], runId: string, configVersion: string, options: RequestOptions, binding?: RunBinding) {
+export function useTrainingObservations(client: ProductClient, projectId: string, nodeId: string, metrics: MetricConfig[], runId: string, configVersion: string, options: RequestOptions, binding?: RunBinding, graphRunId?: string) {
   const auth = useObservationOptions(options);
-  const identity = JSON.stringify([trainingCacheVersion, projectId, nodeId, runId, configVersion, auth, binding?.task_id, binding?.platform_node_id, metrics]);
+  const identity = JSON.stringify([trainingCacheVersion, projectId, graphRunId, nodeId, runId, configVersion, auth, binding?.task_id, binding?.platform_node_id, metrics]);
   const cache = trainingCache(client);
   const cachedResult = () => { const cached = cache.get(identity); return cached && cached.expires > Date.now() ? cached.result : null; };
   const [result, setResult] = useState<TrainingResult | null>(cachedResult);
@@ -115,7 +115,7 @@ export function useTrainingObservations(client: ProductClient, projectId: string
     if (!runId || metrics.length === 0) return;
     let cursor = retained?.page.observation_status === 'available' ? retained.page.next_cursor ?? undefined : undefined;
     const readSeries = (signal: AbortSignal) => client.trainingSeries(
-      projectId, { project_node_id: nodeId, run_id: runId, cursor }, auth, signal,
+      projectId, { project_node_id: nodeId, run_id: runId, graph_run_id: graphRunId, cursor }, auth, signal,
     );
     const poller = startObservationPolling({
       isVisible: () => document.visibilityState !== 'hidden',
@@ -127,7 +127,7 @@ export function useTrainingObservations(client: ProductClient, projectId: string
           cursor = undefined;
           return readSeries(signal);
         });
-        if (page.project_id !== projectId || page.project_node_id !== nodeId || page.run_id !== runId || page.config_version !== configVersion) throw new Error('训练指标归属不一致');
+        if (page.project_id !== projectId || (page.graph_run_id ?? undefined) !== graphRunId || page.project_node_id !== nodeId || page.run_id !== runId || page.config_version !== configVersion) throw new Error('训练指标归属不一致');
         return page;
       },
       onData: page => {
@@ -154,7 +154,7 @@ export function useTrainingObservations(client: ProductClient, projectId: string
       poller.stop();
       document.removeEventListener('visibilitychange', poller.visibilityChanged);
     };
-  }, [client, projectId, nodeId, runId, configVersion, auth, identity, metrics.length, cache]);
+  }, [client, projectId, graphRunId, nodeId, runId, configVersion, auth, identity, metrics.length, cache]);
   useEffect(() => {
     if (runningRef.current === running) return;
     runningRef.current = running;

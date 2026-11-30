@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
+import type { ConversationSnapshot } from '../types';
 import type { ModelEvaluationRecord } from '../echomindOperations';
-import { collectionSimulationActive, demoCollectionSelection, type CollectionSimulation } from '../echomindResources';
+import type { CollectionSimulation } from '../echomindResources';
 import type { ProductClient } from '../productClient';
 import { DebugExecutionAdoption } from './DebugExecutionAdoption';
-import { DemoImageCollection } from './DemoImageCollection';
 import { ExecutionPlanConsolidation } from './ExecutionPlanConsolidation';
 import { ProductionFlywheel } from './ProductionFlywheel';
 import { FlywheelRoundSelect } from './FlywheelLineagePanel';
 import type { ProjectLineage } from '../hooks/useProjectLineage';
 import { ProjectReportViewer } from './ProjectReportViewer';
-import { ProjectRuntimeResources, type CollectionState } from './ProjectRuntimeResources';
+import { ProjectRuntimeResources } from './ProjectRuntimeResources';
 import { ProjectModelOperations } from './ProjectModelOperations';
 import {
   ACTIVE_GRAPH_RUN_STATUSES,
@@ -65,6 +65,7 @@ export function ProjectRuntimeWorkbench({
   onRequestResourceProposal,
   managerWorkbenchHref,
   preferredDebugRunId,
+  externalTasks,
   lineage,
   resourceProposalDisabled = false,
 }: {
@@ -77,6 +78,7 @@ export function ProjectRuntimeWorkbench({
   onRequestResourceProposal?: (text: string) => Promise<boolean>;
   managerWorkbenchHref?: (preferredDebugRunId?: string) => string;
   preferredDebugRunId?: string;
+  externalTasks?: ConversationSnapshot['external_tasks'];
   lineage: ProjectLineage;
   resourceProposalDisabled?: boolean;
 }) {
@@ -101,12 +103,8 @@ export function ProjectRuntimeWorkbench({
     setReportCatalog({reports, error, loading});
   }, []);
   const [runDetails, setRunDetails] = useState<Record<string, RunDetailState>>({});
-  const [collectionState, setCollectionState] = useState<CollectionState | null>(null);
-  const collection = collectionState?.simulation;
-  const previousDemo = demoCollectionSelection(collection) ? collection : collectionState?.lastDemo;
-  const demoSeed = collectionState?.demoSeed;
-  const seedRoot = demoSeed?.source?.image_root.replace(/\/+$/, '');
-  const [submittedCollection, setSubmittedCollection] = useState<CollectionSimulation | null>(null);
+  const [collection, setCollection] = useState<CollectionSimulation | null>(null);
+  const [samplingReleaseId, setSamplingReleaseId] = useState<string | null>(null);
   const [repairProposal, setRepairProposal] = useState<GraphRepairProposal | null>(null);
   const [repairError, setRepairError] = useState<string | null>(null);
   const [repairRefresh, setRepairRefresh] = useState(0);
@@ -143,8 +141,7 @@ export function ProjectRuntimeWorkbench({
   };
   const activeRunId = activeRun?.run_id;
   const productionReleaseId = publication?.publication_mode === 'production' ? publication.release_id : undefined;
-  const datasetConfig = publication?.nodes.find(node => node.type === 'dataset')?.config;
-  const validationSource = datasetConfig?.batch_validation_source;
+  const sampling = !!productionReleaseId && samplingReleaseId === productionReleaseId;
   const productionRun = productionReleaseId ? selectProductionRun(runs, productionReleaseId) : undefined;
   const collectionBeforeRun = collection?.auto_start_graph_run
     && !collection.graph_run_ids.some(id => runs.some(run => run.run_id === id))
@@ -154,12 +151,13 @@ export function ProjectRuntimeWorkbench({
   const historicalRun = productionHistory.find(run => run.run_id === historyRunId);
   const markCollectionPending = lineage?.markCollectionPending;
   useEffect(() => {
-    markCollectionPending?.(!!collectionBeforeRun);
+    markCollectionPending?.(sampling || !!collectionBeforeRun);
     return () => markCollectionPending?.(false);
-  }, [markCollectionPending, collectionBeforeRun]);
+  }, [markCollectionPending, collectionBeforeRun, sampling]);
 
-  const flywheelRun = historyRunId ? historicalRun : collectionBeforeRun ? undefined :
-    (productionHistory.find(run => run.run_id === lineage?.selectedId) ?? productionRun);
+  const currentProductionRun = productionRun && ACTIVE_GRAPH_RUN_STATUSES.has(productionRun.status) ? productionRun
+    : productionHistory.find(run => run.run_id === lineage?.selectedId) ?? productionRun;
+  const flywheelRun = historyRunId ? historicalRun : sampling || collectionBeforeRun ? undefined : currentProductionRun;
   const flywheelDetail = flywheelRun ? runDetails[flywheelRun.run_id] : undefined;
   useEffect(() => setOpenReportId(null), [flywheelRun?.run_id]);
   const sharedEvidence = lineage?.detail?.run.run_id === flywheelRun?.run_id ? lineage?.detail : null;
@@ -187,7 +185,13 @@ export function ProjectRuntimeWorkbench({
     setRunDetails(current => ({ ...current, [runId]: {detail} }));
   }, [client, projectId, requestOptions]);
 
-  const refreshStartedRun = useCallback((runId: string) => {
+  const refreshStartedRun = useCallback((runId: string, started?: GraphRun) => {
+    if (started) {
+      setRuns(current => [started, ...current.filter(run => run.run_id !== runId)]);
+      setSelectedRunId(runId);
+      lineage?.retry();
+      return;
+    }
     if (runs.some(run => run.run_id === runId)) return;
     const epoch = generation.current;
     void client.listGraphRuns(projectId, requestOptions).then(nextRuns => {
@@ -198,7 +202,7 @@ export function ProjectRuntimeWorkbench({
     }).catch(failure => {
       if (generation.current === epoch) setRunHistoryError(messageOf(failure));
     });
-  }, [client, projectId, requestOptions, runs]);
+  }, [client, projectId, requestOptions, runs, lineage]);
 
   const loadProject = useCallback(async (nextProject: FullProjectInfo, epoch = generation.current) => {
     const id = nextProject.project.project_id;
@@ -247,8 +251,8 @@ export function ProjectRuntimeWorkbench({
     setOpenReportId(null);
     setReportCatalog(null);
     setRunDetails({});
-    setCollectionState(null);
-    setSubmittedCollection(null);
+    setCollection(null);
+    setSamplingReleaseId(null);
     void (async () => {
       const project = await client.getProject(projectId, requestOptions);
       if (generation.current === epoch) await loadProject(project, epoch);
@@ -510,7 +514,7 @@ export function ProjectRuntimeWorkbench({
 
       {project && <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">
         {productionReleaseId && <ProductionFlywheel run={flywheelRun} detail={flywheelDetail?.detail}
-          lineageDetail={sharedEvidence ?? undefined} detailError={flywheelDetail?.error ?? lineage.error ?? undefined} simulation={historicalRun ? null : collectionBeforeRun}
+          lineageDetail={sharedEvidence ?? undefined} detailError={flywheelDetail?.error ?? lineage.error ?? undefined} sampling={sampling && !historyRunId} simulation={historyRunId || sampling ? null : collectionBeforeRun}
           actions={<>
             <FlywheelRoundSelect lineage={lineage} />
             {flywheelRun && (reportCandidateId
@@ -521,18 +525,7 @@ export function ProjectRuntimeWorkbench({
           report={reportCandidateId && openReportId === reportCandidateId && <ProjectReportViewer
             readOnly={!!historicalRun} key={reportCandidateId} projectId={projectId} candidateId={reportCandidateId}
             requestOptions={requestOptions} onClose={() => setOpenReportId(null)} />}
-          onOpenRun={() => flywheelRun && openRunRecord(flywheelRun.run_id)}>
-          {!historicalRun && collectionState && demoSeed && seedRoot && <DemoImageCollection key={`${projectId}:${previousDemo?.simulation_id ?? demoSeed.simulation_id}`}
-            projectId={projectId} imageDirectory={seedRoot.endsWith('/images') ? seedRoot : `${seedRoot}/images`} previous={previousDemo} batchSize={collectionState.batchSize} requestOptions={requestOptions}
-            datasetLabels={datasetConfig?.batch_label_source === 'dataset'}
-            validationSource={validationSource === 'fixed' || validationSource === 'none' ? validationSource : 'batch'}
-            disabled={!collectionState.canRunBatch || !!activeRun || !!(collection && collectionSimulationActive(collection)
-              && !(collection.manual_start && collection.status === 'pending' && collection.simulation_id !== submittedCollection?.simulation_id))}
-            onStarted={value => {
-              setCollectionState(current => current && {...current, simulation: value});
-              setSubmittedCollection(value);
-            }} />}
-        </ProductionFlywheel>}
+          onOpenRun={() => flywheelRun && openRunRecord(flywheelRun.run_id)} />}
         {draft && <section aria-label="Runtime Contract" className="min-w-0 rounded-lg border bg-white p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
@@ -556,7 +549,7 @@ export function ProjectRuntimeWorkbench({
           <IssueList title="阻塞项" issues={draft.issues} empty="没有阻塞项" />
           <AssumptionList draft={draft} />
           {project && !isFrozen && <ExecutionPlanConsolidation key={consolidationScope} storageKey={consolidationScope} client={client}
-            projectId={projectId} options={requestOptions} disabled={!!busyAction || !!activeRun}
+            projectId={projectId} options={requestOptions} externalTasks={externalTasks} disabled={!!busyAction || !!activeRun}
             onApply={async nextProject => {
               await loadProject(nextProject);
               await onProjectChanged();
@@ -611,7 +604,10 @@ export function ProjectRuntimeWorkbench({
         <ProjectRuntimeResources key={publication?.release_id ?? resourceReleaseId ?? 'unconfigured'}
           projectId={projectId} requestOptions={requestOptions} published={publication} stagingReleaseId={resourceReleaseId} canRunCollectionBatch graphRunActive={!!activeRun}
           onResourcesReady={setReadyResourceReleaseId} onRequestResourceProposal={onRequestResourceProposal} resourceProposalDisabled={resourceProposalDisabled}
-          onCollectionChanged={setCollectionState} submittedCollection={submittedCollection}
+          onCollectionChanged={setCollection} onSamplingChanged={pending => {
+            if (pending && lineage?.pin) lineage.selectRun('');
+            setSamplingReleaseId(pending ? productionReleaseId ?? null : null);
+          }}
           managerWorkbenchHref={debugRunToAdopt || !loading ? managerWorkbenchHref?.(debugRunToAdopt) : undefined}
           onGraphRunStarted={refreshStartedRun} />
         <ProjectModelOperations key={projectId} projectId={projectId} requestOptions={requestOptions}

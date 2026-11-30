@@ -66,9 +66,9 @@ function MetricChart({ metric, points }: { metric: MetricConfig; points: MetricP
     </>}
   </section>;
 }
-export function TrainingMetricPanel({ client, projectId, panel, binding, configVersion, options }: { client: ProductClient; projectId: string; panel: PanelConfig; binding: RunBinding; configVersion: string; options: RequestOptions }) {
+export function TrainingMetricPanel({ client, projectId, panel, binding, configVersion, options, graphRunId }: { client: ProductClient; projectId: string; panel: PanelConfig; binding: RunBinding; configVersion: string; options: RequestOptions; graphRunId?: string }) {
   const metrics = panel.metrics;
-  const result = useTrainingObservations(client, projectId, panel.project_node_id, metrics, binding.run_id, configVersion, options, binding);
+  const result = useTrainingObservations(client, projectId, panel.project_node_id, metrics, binding.run_id, configVersion, options, binding, graphRunId);
   const points = result?.points ?? [];
   const loading = metrics.length > 0 && !result;
   const status = observationBusinessStatus(binding.business_status);

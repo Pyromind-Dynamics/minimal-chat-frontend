@@ -683,12 +683,14 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     [state.events]);
   const projectMessages = useMemo(() => mainAgentMessages(state.events, state.snapshot?.active_run_id, state.status),
     [state.events, state.snapshot?.active_run_id, state.status]);
-  const mainAgentHistory = useMemo(() => preparationMessages.concat(projectMessages), [preparationMessages, projectMessages]);
   const projectTools = useMemo(() => splitPreparationTools(preparationMessages, conversationExecutionEvents),
     [preparationMessages, conversationExecutionEvents]);
   const projectEntries = useMemo(() => mainAgentProjectEntries(state.events,
-    state.snapshot?.capabilities.read_only ? [] : projectTools.project, projectMessages),
-    [state.events, state.snapshot?.capabilities.read_only, projectTools, projectMessages]);
+    state.snapshot?.capabilities.read_only ? [] : projectTools.project, projectMessages,
+    { messages: preparationMessages, tools: projectTools.preparation }),
+    [state.events, state.snapshot?.capabilities.read_only, projectTools, projectMessages, preparationMessages]);
+  const mainAgentHistory = useMemo(() => projectEntries.flatMap(entry =>
+    entry.kind === 'reply' ? [entry.message] : entry.kind === 'conversation' ? entry.events : []), [projectEntries]);
   const activeRunId = state.status === 'running' ? state.snapshot?.active_run_id : undefined;
   const activeProjectTools = activeRunId && projectEntries.findLast(entry => entry.kind === 'tools' && entry.run === activeRunId);
   const archivedExecution = useMemo(() => {
@@ -897,6 +899,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 client={client}
                 projectId={currentProjectId}
                 projectName={selectedProject?.name ?? managerProject.plan.goal}
+                externalTasks={isManagerProject ? snapshot.external_tasks : undefined}
                 requestOptions={runtimeOptions}
                 lineage={lineage}
                 onClose={() => {
@@ -920,11 +923,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             <section aria-label="Main Agent 消息" className="main-agent-messages mx-4 mb-4 flex max-h-80 shrink-0 flex-col overflow-hidden rounded-lg border bg-white sm:mx-5">
               <h2 className="shrink-0 border-b bg-slate-50 px-4 py-2">Main Agent</h2>
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
-                timeline={preparationMessages.length === 0 && projectEntries.length === 0 && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
-                  {preparationMessages.length > 0 && <EchoMindConversationTimeline
-                    events={preparationMessages} executionEvents={projectTools.preparation} snapshot={state.snapshot}
-                    options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={activeRunId} />}
+                timeline={projectEntries.length === 0 && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
                   {projectEntries.map(entry => {
+                    if (entry.kind === 'conversation') return <EchoMindConversationTimeline key={`conversation:${entry.id}`}
+                      events={entry.events} executionEvents={entry.tools} snapshot={state.snapshot}
+                      options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={activeRunId} />;
                     if (entry.kind === 'reply') return <ChatEventList key={`message:${entry.message.id}`}
                       events={[entry.message]} requestOptions={options} />;
                     const activity = summarizeToolActivity(entry.events);

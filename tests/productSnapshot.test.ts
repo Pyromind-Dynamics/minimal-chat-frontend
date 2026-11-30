@@ -94,7 +94,7 @@ test('only a paused, unanswered interruption of the latest question offers to as
   assert.equal(pausedProjectAction({...snapshot, timeline: [...snapshot.timeline,
     {kind: 'message', role: 'user', item_id: 'new-message', started_seq: 10, content: [], status: 'completed'}]}), undefined);
   const queued = { ...snapshot, automatic_turns_suspended: true, experiment_queue: [{task_id: 'retry', kind: 'requirement'}] };
-  assert.equal(pausedProjectAction(queued), 'resumeQueue');
+  assert.equal(pausedProjectAction(queued), 'reask');
   assert.equal(pausedProjectAction({...queued, timeline: []}), 'resumeQueue');
   assert.equal(pausedProjectAction({...queued, pending_inputs: [{request_id: 'live', questions: []}]}), undefined);
   const cancelled = { ...question, details: { user_input: { status: 'cancelled' } } };

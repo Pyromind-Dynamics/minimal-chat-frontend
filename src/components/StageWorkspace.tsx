@@ -1,21 +1,23 @@
 import { useState } from 'react';
 import type { ConversationSnapshot } from '../types';
 import { executionProgressLabel, type ExperimentExecution } from '../experimentExecutions';
-import { stageOperations } from '../preparation';
+import { projectContinuationTaskId, stageOperations } from '../preparation';
 import { WorkflowStageRow } from './WorkflowPlanPreview';
 
 const BASELINE_ANALYSIS_TITLE = '基线解读与 badcase 归因';
 
 function baselineAnalysisTurnStatus(snapshot: ConversationSnapshot, taskId: string): string | undefined {
-  const command = `project-continue:${snapshot.project?.project_id}:${taskId}`;
-  if (snapshot.experiment_queue?.some(task => task.task_id === command)) return '排队中';
+  const projectId = snapshot.project?.project_id;
+  if (!projectId) return;
+  const matchesTask = (command: string | null | undefined) => projectContinuationTaskId(command, projectId) === taskId;
+  if (snapshot.experiment_queue?.some(task => matchesTask(task.task_id))) return '排队中';
   const activeRunId = snapshot.active_run_id;
   if (snapshot.status === 'running' && activeRunId && (
-    snapshot.task_runs?.[activeRunId]?.task_id === command ||
-    snapshot.timeline.some(item => 'run_id' in item && item.run_id === activeRunId && item.task_id === command)
+    matchesTask(snapshot.task_runs?.[activeRunId]?.task_id) ||
+    snapshot.timeline.some(item => 'run_id' in item && item.run_id === activeRunId && matchesTask(item.task_id))
   )) return '正在分析';
   const latestTask = snapshot.timeline.findLast(item => item.task_id)?.task_id;
-  return snapshot.status === 'paused' && latestTask === command ? '已暂停' : undefined;
+  return snapshot.status === 'paused' && matchesTask(latestTask) ? '已暂停' : undefined;
 }
 
 function statusLabel(run: ExperimentExecution) {

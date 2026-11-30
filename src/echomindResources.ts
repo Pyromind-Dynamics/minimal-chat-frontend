@@ -1,6 +1,7 @@
 import { productRequest, type RequestOptions } from './api';
 import { BACKEND_URL } from './config';
 import { PROJECTS_PATH } from './echomindContract';
+import { isRecord, type GraphRun, type PublishedGraph } from './echomindRuntime';
 
 export interface RuntimeResourceHealth {
   status: 'unknown' | 'healthy' | 'unhealthy';
@@ -93,13 +94,6 @@ export interface CollectionSimulation {
   error?: string | null;
 }
 
-export function demoCollectionSelection(simulation?: CollectionSimulation | null) {
-  const match = /^demo:[0-9a-f-]{36}:(\d+)$/i.exec(simulation?.request_id ?? '');
-  const firstGroup = match ? Number(match[1]) + 1 : undefined;
-  if (!firstGroup || !Number.isSafeInteger(firstGroup) || !simulation?.source?.image_root) return undefined;
-  return {firstGroup, directory: simulation.source.image_root};
-}
-
 const READ_TIMEOUT_MS = 20_000;
 
 function resourcesUrl(projectId: string, suffix: string): string {
@@ -173,6 +167,36 @@ export function startDemoCollection(
 ) {
   return productRequest<CollectionSimulation>(resourcesUrl(projectId, 'demo-collection'), {
     method: 'POST', body: JSON.stringify(request),
+  }, options);
+}
+
+export function batchSampleSourcePath(published: PublishedGraph | null): string {
+  const dataset = published?.nodes.find(node => node.type === 'dataset');
+  const binding = dataset?.inputs.source_batch?.binding;
+  const defaults = dataset?.config.runtime_input_defaults;
+  const source = binding?.kind === 'run_input' && binding.name && isRecord(defaults) ? defaults[binding.name] : undefined;
+  return typeof source === 'string' ? source : '';
+}
+
+export interface BatchSampleSelection {
+  source_path: string;
+  limit: number;
+  offset: number;
+}
+
+export async function startBatchSampleRun(
+  projectId: string, requestId: string, selection: BatchSampleSelection, options: RequestOptions,
+  tracer?: {directory: string; batchSize: number}, onSampling?: () => void,
+): Promise<GraphRun | CollectionSimulation> {
+  if (tracer && selection.limit === tracer.batchSize
+    && selection.source_path.replace(/\/+$/, '') === tracer.directory.replace(/\/+$/, '')) {
+    return startDemoCollection(projectId, {
+      request_id: requestId, image_directory: tracer.directory, offset: selection.offset, limit: selection.limit,
+    }, options);
+  }
+  onSampling?.();
+  return productRequest<GraphRun>(resourcesUrl(projectId, 'batch-sample-runs'), {
+    method: 'POST', body: JSON.stringify({request_id: requestId, ...selection}),
   }, options);
 }
 

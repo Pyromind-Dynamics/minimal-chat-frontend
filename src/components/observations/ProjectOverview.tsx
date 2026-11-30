@@ -1,7 +1,7 @@
 import './ProjectOverview.css';
 import type { ProjectLineage } from '../../hooks/useProjectLineage';
 import { FlywheelLineagePanel } from '../FlywheelLineagePanel';
-import { Fragment, useId, useState, type ReactNode } from 'react';
+import { Fragment, useState } from 'react';
 import type { RequestOptions } from '../../api';
 import type { ObservationNode, ObservationOverview } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
@@ -14,11 +14,13 @@ import {
   observationEvidenceVersion,
   observationHeadlineMetric,
   observationNodeStatus,
-  observationStatusTone,
+  observationModules as modules,
+  type ObservationModule as Module,
   stageReportLinks,
   trainingPanelBindings,
 } from '../../observationsPresentation';
 import { observationSections } from '../../observationForms';
+import { ModuleGrid, ModuleRow } from './ModuleGrid';
 import { ObservationFormSection } from './ObservationFormSection';
 import { StageReportLinks } from './StageReportLinks';
 
@@ -29,28 +31,9 @@ type Props = {
   options: RequestOptions;
   hidden?: boolean;
 };
-const modules = [
-  { id: 'baseline', label: 'Baseline', stageType: 'init' },
-  { id: 'tracer', label: 'Tracer', stageType: 'tracer' },
-  { id: 'dataset', label: 'Dataset', stageType: 'dataset' },
-  { id: 'train', label: 'Train', stageType: 'train' },
-  { id: 'inference', label: 'Inference', stageType: 'inference' },
-  { id: 'eval', label: 'Evaluation', stageType: 'eval' },
-] as const;
-type Module = typeof modules[number];
-
 const stageSubjects: Record<Module['id'], string> = {
   baseline: '基线评估', tracer: 'Tracer', dataset: '数据准备',
   train: '训练', inference: '推理', eval: '评估',
-};
-
-const moduleIcons: Record<Module['id'], ReactNode> = {
-  baseline: <><circle cx="10" cy="10" r="6" /><circle cx="10" cy="10" r="2" /><path d="M10 2v2m0 12v2M2 10h2m12 0h2" /></>,
-  tracer: <path d="M3 3h5v5H3zM12 12h5v5h-5zM8 5h6v7M5 8v6h7" />,
-  dataset: <><ellipse cx="10" cy="4" rx="6" ry="2.5" /><path d="M4 4v11c0 3 12 3 12 0V4M4 9c0 3 12 3 12 0" /></>,
-  train: <path d="M3 3v14h14M5 13l4-5 3 3 5-7" />,
-  inference: <path d="M3 3h14v5H3zM3 12h14v5H3zM5 5h2M5 14h2M13 5h2M13 14h2" />,
-  eval: <path d="m2 5 1.5 1.5L6 3M8 5h10M2 11h4M8 11h10M2 16h4M8 16h10" />,
 };
 
 function projectPhase(stages: ObservationOverview['nodes']): string {
@@ -71,26 +54,6 @@ function moduleStatus(businessStatuses: string[]): string {
       ? 'waiting' : observationBusinessStatus(status));
   if (statuses.length && statuses.every(status => status === 'completed')) return 'completed';
   return ['failed', 'stopped', 'needs_input', 'running', 'waiting'].find(status => statuses.includes(status)) ?? 'pending';
-}
-
-function ModuleRow({ module, status, expanded, toggle, metric, children }: {
-  module: Module; status?: string; expanded: boolean; toggle: () => void; metric: ReactNode; children: ReactNode;
-}) {
-  const id = useId();
-  const label = status === 'needs_input' ? 'waiting' : status;
-  const tone = label === 'waiting' ? 'warning' : observationStatusTone(label ?? '');
-  return <section className="rsi-overview-item">
-    <button type="button" aria-expanded={expanded} aria-controls={id} onClick={toggle}>
-      <span className="rsi-overview-module">
-        <svg className="rsi-preview-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.2" aria-hidden="true">{moduleIcons[module.id]}</svg>
-        <strong>{module.label}</strong>
-        <svg className="rsi-preview-chevron" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 2 4 4-4 4" /></svg>
-      </span>
-      <span className={label ? `rsi-status rsi-status--${tone}` : 'rsi-status'}>{label ?? '—'}</span>
-      <span className="rsi-overview-value">{metric}</span>
-    </button>
-    {expanded && <div id={id} className="rsi-module-body">{children}</div>}
-  </section>;
 }
 
 function RegisteredReportMetric({ client, projectId, options, node }: {
@@ -119,25 +82,17 @@ export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { 
       </div></>}
     </header>
     {open && (lineage.view === 'flywheel' ?
-      <FlywheelLineagePanel key={`${props.projectId}:${lineage.selectedId ?? 'pending'}`} projectId={props.projectId} options={props.options} lineage={lineage} /> :
+      <FlywheelLineagePanel key={`${props.projectId}:${lineage.selectedId ?? 'pending'}`} projectId={props.projectId} client={props.client} options={props.options} lineage={lineage} /> :
       <ProjectObservationContent key={props.projectId} {...props} />)}
   </aside>;
 }
 
 function ProjectObservationContent({ client, projectId, snapshot, options }: Props) {
   const { overview, error, refresh } = useProjectObservations(client, projectId, options, observationEvidenceVersion(snapshot, projectId));
-  const [expanded, setExpanded] = useState<Module['id'][]>([]);
   return <div className="rsi-toolbar project-observations">
     <div className="rsi-phase-row"><span>Project phase</span><strong>{overview ? projectPhase(overview.nodes) : '—'}</strong></div>
-    <div className="rsi-expansion-actions">
-      <button type="button" className="rsi-expand-all" onClick={() => setExpanded(items => items.length ? [] : modules.map(module => module.id))}>
-        {expanded.length ? 'Collapse' : 'Expand'}
-      </button>
-    </div>
-    {error && <p role="alert" className="observation-error">Unable to load project observations</p>}
-    <div className="rsi-module-grid" aria-label="Module overview">
-      <div className="rsi-overview-columns"><span>Module</span><span>Status</span><span>Key metric</span></div>
-      {modules.map(module => {
+    <ModuleGrid notice={error && <p role="alert" className="observation-error">Unable to load project observations</p>}>
+      {(module, expanded, toggle) => {
         const stages = overview?.nodes.filter(stage => stage.type === module.stageType) ?? [];
         const details = stages.map(stage => {
           const status = overview ? observationNodeStatus(overview, stage, snapshot) : stage.business_status;
@@ -167,8 +122,7 @@ function ProjectObservationContent({ client, projectId, snapshot, options }: Pro
           : module.id === 'tracer' || module.id === 'inference' ? `${module.label} 资源接口尚未接入，暂无资源状态`
           : `当前计划没有${stageSubjects[module.id]}阶段`;
         return <ModuleRow key={module.id} module={module} status={status}
-          expanded={expanded.includes(module.id)} metric={keyMetric} toggle={() => setExpanded(items =>
-            items.includes(module.id) ? items.filter(item => item !== module.id) : [...items, module.id])}>
+          expanded={expanded} metric={keyMetric} toggle={toggle}>
           {details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport }) => {
             const panel = overview.config.panels.find(item => item.project_node_id === stage.id);
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
@@ -183,7 +137,7 @@ function ProjectObservationContent({ client, projectId, snapshot, options }: Pro
             </Fragment>;
           }) : <p role="status" className="rsi-detail-help">{emptyMessage}</p>}
         </ModuleRow>;
-      })}
-    </div>
+      }}
+    </ModuleGrid>
   </div>;
 }

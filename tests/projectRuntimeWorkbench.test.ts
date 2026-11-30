@@ -204,40 +204,26 @@ test('production flywheel keeps the active release and shows live and final stag
     const { ProductionFlywheel } = await server.ssrLoadModule('/src/components/ProductionFlywheel.tsx');
     const prepared = {simulation_id: 'reserved', status: 'pending', manual_start: true,
       auto_start_graph_run: true, requested_samples: 5, completed_samples: 0, graph_run_ids: [], batch_ids: []};
-    const { DemoImageCollection } = await server.ssrLoadModule('/src/components/DemoImageCollection.tsx');
-    const renderCollection = (simulation: typeof prepared, disabled = false, datasetLabels = false, validationSource: 'fixed' | 'batch' | 'none' = 'batch', previous?: {request_id: string; status: string; requested_samples?: number; source: {image_root: string}}) => renderToStaticMarkup(createElement(ProductionFlywheel, {
+    const { BatchSampleCollection } = await server.ssrLoadModule('/src/components/BatchSampleCollection.tsx');
+    const renderCollection = (simulation: typeof prepared) => renderToStaticMarkup(createElement(ProductionFlywheel, {
       simulation, onOpenRun: () => {},
-    }, simulation.manual_start && createElement(DemoImageCollection, {
-      projectId: 'demo', imageDirectory: '/workspace/example/images', previous, batchSize: simulation.requested_samples,
-      disabled, datasetLabels, validationSource, requestOptions: {}, onStarted: () => assert.fail('render must not start a simulation'),
-    })));
+    }));
     assert.match(renderCollection(prepared), /等待手动启动/);
     assert.match(renderCollection({...prepared, status: 'feeding', completed_samples: 2}), /已采集 2\/5 条 · 正在采样/);
-    assert.match(renderCollection(prepared), /封批后自动进入 Dataset → Train → Eval/);
-    const rawBatch = renderCollection(prepared, false, true);
-    assert.match(rawBatch, /Dataset 通过平台 DataFlow 预打标/);
-    assert.match(rawBatch, /训练和验证样本按执行方案划分/);
-    const fullBatch = renderCollection(prepared, false, true, 'none');
-    assert.match(fullBatch, /本批 5 组全部用于训练。Eval 使用独立评测集/);
-    assert.doesNotMatch(fullBatch, /训练验证使用固定验证集|按执行方案划分/);
-    assert.doesNotMatch(rawBatch, /由当前 Inference 预标注/);
-    assert.match(renderCollection(prepared, false, true, 'fixed'), /本批 5 组全部用于训练。训练验证使用固定验证集/);
-    const collectedLabels = renderCollection(prepared, false, false, 'fixed');
-    assert.match(collectedLabels, /当前 Inference 预标注/);
-    assert.match(collectedLabels, /本批 5 组全部用于训练。训练验证使用固定验证集/);
-    assert.match(renderCollection(prepared), /采集 5 条并运行一轮/);
-    assert.match(renderCollection({...prepared, requested_samples: 8}), /采集 8 条并运行一轮/);
-    assert.match(renderCollection(prepared), /name="directory"[^>]*value="\/workspace\/example\/images"/);
-    assert.match(renderCollection(prepared), /name="first_group"[^>]*value="1"/);
-    const failedAttempt = {request_id: 'demo:85cb4dd2-8d39-4827-822c-45a2e6f8e146:5', status: 'failed', source: {image_root: '/workspace/other/raw'}};
-    const restored = renderCollection(prepared, false, false, 'batch', failedAttempt);
-    assert.match(restored, /name="first_group"[^>]*value="6"/);
-    assert.match(restored, /name="directory"[^>]*value="\/workspace\/other\/raw"/);
-    const next = renderCollection(prepared, false, true, 'none', {...failedAttempt, status: 'succeeded', requested_samples: 5});
-    assert.match(next, /name="first_group"[^>]*value="11"/);
-    assert.match(renderCollection(prepared), /<input(?=[^>]*name="limit")(?=[^>]*readonly)(?=[^>]*value="5")/i);
-    assert.match(renderCollection(prepared, true), /<button[^>]*disabled[^>]*>采集 5 条/);
-    assert.doesNotMatch(renderCollection({...prepared, manual_start: false}), /并运行一轮/);
+    assert.doesNotMatch(renderCollection(prepared), /<form|采集并运行一轮/);
+    const sampling = renderToStaticMarkup(createElement(ProductionFlywheel, {sampling: true, simulation: null, onOpenRun: () => {}}));
+    assert.match(sampling, /aria-current="step".*轨迹采集.*正在采集/);
+    assert.match(sampling, /<progress(?![^>]*value=)[^>]*aria-label="轨迹采集进度"/);
+    assert.doesNotMatch(sampling, /已采集|采集完成|0\/5/);
+    const form = renderToStaticMarkup(createElement(BatchSampleCollection, {
+      sourcePath: '/workspace/input', batchSize: 5, disabled: false, onStart: () => assert.fail('render must not submit'),
+    }));
+    assert.equal(form.match(/<input /g)?.length, 3);
+    assert.match(form, /name="source_path"[^>]*value="\/workspace\/input"/);
+    assert.match(form, /name="limit"[^>]*value="5"/);
+    assert.match(form, /name="first_group"[^>]*value="1"/);
+    assert.match(form, /采集并运行一轮/);
+    assert.doesNotMatch(form, /\s(?:readonly|disabled)=|JSONL|验证集/i);
     const run = {
       run_id: 'production-run',
       release_id: 'production-release',
@@ -329,6 +315,16 @@ test('production flywheel keeps the active release and shows live and final stag
     assert.doesNotMatch(complete, /aria-current="step"/);
     run.inputs.tracer_batch = {};
     assert.match(render(), /轨迹采集.*使用运行输入/);
+    run.request_id = 'batch-sample:request';
+    assert.match(render(), /待确认采集记录/);
+    const receipt = {source_path: '/workspace/photos', offset: 5, limit: 5};
+    detail.sample_batch = receipt;
+    assert.match(render(), /轨迹采集.*采集完成.*5\/5 条 · 从第 6 组开始/);
+    const historical = (id: string) => renderToStaticMarkup(createElement(ProductionFlywheel, {
+      run, lineageDetail: {run: {run_id: id}, nodes: [], sample_batch: receipt}, simulation: null, onOpenRun: () => {},
+    }));
+    assert.match(historical(run.run_id), /采集完成.*5\/5 条/);
+    assert.doesNotMatch(historical('another-run'), /采集完成/);
   } finally {
     await server.close();
   }

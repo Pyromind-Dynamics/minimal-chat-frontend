@@ -183,6 +183,7 @@ export function createProductClient(path: string) {
       }, options),
     observationReport: (id: string, query: ObservationReportQuery, options: RequestOptions, signal?: AbortSignal) => {
       const params = new URLSearchParams({ project_node_id: query.project_node_id });
+      if (query.graph_run_id) params.set('graph_run_id', query.graph_run_id);
       if (query.analysis_job_id) params.set('analysis_job_id', query.analysis_job_id);
       if (query.report_version_id) params.set('report_version_id', query.report_version_id);
       return productRequest<ObservationReportDetails>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/report-details?${params}`, { signal, cache: 'no-store' }, options);
@@ -192,6 +193,7 @@ export function createProductClient(path: string) {
       productRequest<{filename: string; text: string; task_source_text?: string; task_source_markdown?: string}>(analysisReportUrl(projectId, nodeId, reportId), {signal, cache: 'no-store'}, options),
     trainingSeries: (id: string, query: SeriesQuery, options: RequestOptions, signal?: AbortSignal) => {
       const params = new URLSearchParams({ project_node_id: query.project_node_id, run_id: query.run_id, limit: String(query.limit ?? 1000) });
+      if (query.graph_run_id) params.set('graph_run_id', query.graph_run_id);
       for (const key of query.keys ?? []) params.append('keys', key);
       if (query.cursor) params.set('cursor', query.cursor);
       return productRequest<SeriesPage>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/series?${params}`, { signal, cache: 'no-store' }, options);

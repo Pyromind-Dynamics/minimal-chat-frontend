@@ -4,6 +4,8 @@ import { graphRunStatusLabel, stageRunStatusLabel } from '../echomindRuntime';
 import type { ProjectLineage } from '../hooks/useProjectLineage';
 import type { LineageAsset, LineageRunDetail } from '../projectLineage';
 import { ProjectReportViewer } from './ProjectReportViewer';
+import type { ProductClient } from '../productClient';
+import { FlywheelObservationModules } from './observations/FlywheelObservationModules';
 
 const archiveLabels: Record<string, string> = {
   historical: '历史轮 · 无快照', legacy: '历史轮 · 无快照', not_recorded: '历史轮 · 无快照',
@@ -45,9 +47,6 @@ function AssetRow({asset}: {asset: LineageAsset}) {
 
 export function FlywheelRunEvidence({detail}: {detail: LineageRunDetail}) {
   const {run} = detail;
-  const metrics = Object.entries(detail.report_metrics ?? {});
-  const headline = metrics.filter(([key]) => ['mean_overall_score', 'pass_rate', 'accuracy', 'f1'].includes(key));
-  const shownMetrics = (headline.length ? headline : metrics).slice(0, 3);
   const cards = useRef(new Map<string, HTMLDetailsElement>());
   function showNode(id: string, stageRunId?: string) {
     const target = cards.current.get(id);
@@ -71,14 +70,6 @@ export function FlywheelRunEvidence({detail}: {detail: LineageRunDetail}) {
         {detail.archive_uri && <><dt>Storage 清单</dt><dd className="select-all break-all">{detail.archive_uri}</dd></>}
       </dl>
     </section>
-    {(detail.training_base_uri || detail.model_uri || detail.evaluation_dataset_uri || shownMetrics.length > 0) &&
-      <details className="my-2 border-b py-2 text-xs">
-        <summary className="cursor-pointer text-sm font-medium">模型与评测{shownMetrics[0] && ` · ${shownMetrics[0][0]} ${shownMetrics[0][1]}`}</summary>
-        <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 break-all">
-          {([['训练基模', detail.training_base_uri], ['候选模型', detail.model_uri], ['评测数据', detail.evaluation_dataset_uri],
-            ...shownMetrics] as const).map(([label, value]) => value != null && <div key={label} className="contents"><dt>{label}</dt><dd>{value}</dd></div>)}
-        </dl>
-      </details>}
     {detail.issues.length > 0 && <details className="my-2 rounded bg-amber-50 p-2 text-xs text-amber-900">
       <summary>归档待补项 · {detail.issues.length}</summary>
       <ul className="mt-1 list-inside list-disc">{detail.issues.map((item, i) => <li key={i}>{item}</li>)}</ul>
@@ -110,21 +101,25 @@ export function FlywheelRunEvidence({detail}: {detail: LineageRunDetail}) {
   </>;
 }
 
-export function FlywheelLineagePanel({lineage, projectId, options}: {
-  lineage: ProjectLineage; projectId: string; options: RequestOptions;
+export function FlywheelLineagePanel({lineage, client, projectId, options}: {
+  lineage: ProjectLineage; client: ProductClient; projectId: string; options: RequestOptions;
 }) {
   const [openReport, setOpenReport] = useState<string | null>(null);
   const {detail, error} = lineage;
-  return <div className="rsi-toolbar">
+  return <div className="rsi-toolbar project-observations">
     <FlywheelRoundSelect lineage={lineage} />
     {error && <p role="alert" className="my-2 text-xs text-red-700">{error} <button type="button" onClick={lineage.retry}>重试</button></p>}
     {detail ? <>
-      <FlywheelRunEvidence detail={detail} />
-      {detail.report_candidate_id && <div className="mt-4">
-        {openReport === detail.report_candidate_id ?
-          <ProjectReportViewer readOnly key={openReport} projectId={projectId} candidateId={openReport} requestOptions={options} onClose={() => setOpenReport(null)} /> :
-          <button className="rounded border px-3 py-1.5 text-sm text-blue-700" type="button" onClick={() => setOpenReport(detail.report_candidate_id)}>查看本轮评测报告</button>}
-      </div>}
+      <div className="rsi-phase-row"><span>第 {detail.run.round_no} 轮</span><strong>{graphRunStatusLabel(detail.run.status)}</strong></div>
+      <FlywheelObservationModules key={detail.run.run_id} detail={detail} client={client} projectId={projectId} options={options}
+        evaluationReport={detail.report_candidate_id && <div className="mt-2">
+          {openReport === detail.report_candidate_id ?
+            <ProjectReportViewer readOnly key={openReport} projectId={projectId} candidateId={openReport} requestOptions={options} onClose={() => setOpenReport(null)} /> :
+            <button className="observation-report-retry" type="button" onClick={() => setOpenReport(detail.report_candidate_id)}>查看本轮评测报告</button>}
+        </div>} />
+      <details className="my-3 text-sm"><summary className="cursor-pointer font-medium">本轮血缘与归档</summary>
+        <FlywheelRunEvidence detail={detail} />
+      </details>
     </> : !error && <p role="status" className="mt-3 text-sm text-slate-600">
       {lineage.loading || lineage.selectedId ? '正在读取飞轮记录…' : lineage.collectionPending ? '正在采集，封批后将显示本轮执行。' : '等待第一批数据。'}
     </p>}

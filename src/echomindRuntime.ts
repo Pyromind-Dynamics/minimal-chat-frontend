@@ -428,7 +428,14 @@ export interface GraphRun {
   finished_at?: string | null;
 }
 
+export interface SampleBatchReceipt {
+  source_path: string;
+  offset: number;
+  limit: number;
+}
+
 export interface GraphRunDetail {
+  sample_batch?: SampleBatchReceipt | null;
   run: GraphRun;
   stage_runs: StageRun[];
   task_runs: TaskRun[];
