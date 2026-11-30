@@ -36,6 +36,8 @@ export function snapshotToChatEvents(
         source: item.role === 'assistant' ? 'agent' : 'user',
         run_id: item.run_id,
         command_id: item.command_id,
+        ...(item.role === 'user' && item.command_id && item.item_id === 'immediate:' + item.command_id
+          ? {delivery_status: item.status === 'completed' ? 'acknowledged' as const : 'pending' as const} : {}),
         project_reply: Boolean(item.project_reply),
         execution_notice: item.execution_notice,
         llm_message: {

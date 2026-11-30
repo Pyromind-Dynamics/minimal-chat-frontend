@@ -5,6 +5,8 @@ interface MessageInputProps {
   compact?: boolean;
   placeholder?: string;
   onSend: (text: string) => void;
+  onImmediateSend?: (text: string) => Promise<boolean>;
+  immediateDisabled?: boolean;
   onInterrupt: () => void;
   canInterrupt: boolean;
   interrupting?: boolean;
@@ -18,7 +20,7 @@ interface MessageInputProps {
 }
 
 export function MessageInput({
-  onSend, compact = false, placeholder: inputHint,
+  onSend, onImmediateSend, immediateDisabled = false, compact = false, placeholder: inputHint,
   onInterrupt,
   canInterrupt,
   interrupting = false,
@@ -95,6 +97,15 @@ export function MessageInput({
         >
           {queueing ? '加入队列' : guiding ? '引导' : '发送'}
         </button>
+        {onImmediateSend && <button type="button"
+          disabled={disabled || sending || interrupting || immediateDisabled || !text.trim()}
+          title={immediateDisabled ? '请先处理 Main Agent 的待确认事项' : '在 Main Agent 下一次工具决策前送达'}
+          className="h-10 rounded-lg border border-blue-200 px-3 text-sm font-medium text-blue-700 enabled:hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400"
+          onClick={async () => {
+            inputRef.current?.focus();
+            const draft = text;
+            if (await onImmediateSend(draft.trim())) setText(current => current === draft ? '' : current);
+          }}>立即发给 Main Agent</button>}
         {(!compact || canInterrupt) && <button
           type="button"
           onClick={() => {

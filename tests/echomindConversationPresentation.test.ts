@@ -47,7 +47,8 @@ test('project Chat shows its own messages and tools and hides historical Main Ag
   try {
     const { EchoMindAgentChat } = await server.ssrLoadModule('/src/components/EchoMindAgentChat.tsx');
     const html = renderToStaticMarkup(createElement(EchoMindAgentChat, {
-      client: {}, managerId: 'manager', options: {},
+      client: {}, managerId: 'manager', options: {}, managerClient: {}, allowImmediate: true,
+      immediateMessages: [{id: 'main-immediate:test', text: '更正配置', status: '待接收'}],
       initialSnapshot: snapshot([
         { ...message('saved-agent-request', 1, 'user', 'follow-up'), turn_id: 'follow-up' },
         { ...operation('chat-status', 2, 'follow-up', {name: 'get_echomind_status', status: 'completed'}), turn_id: 'follow-up' },
@@ -57,6 +58,8 @@ test('project Chat shows its own messages and tools and hides historical Main Ag
       ]),
     }));
     assert.match(html, /saved-agent-request.*查询项目状态 1 次.*saved-agent-reply/);
+    assert.match(html, /<button[^>]*type="button"[^>]*disabled=""[^>]*>立即发给 Main Agent<\/button>/);
+    assert.match(html, /Main Agent 待接收 · 更正配置/);
     assert.doesNotMatch(html, /saved-result-notice/);
     assert.doesNotMatch(html, /会话执行记录|查看待确认事项/);
     assert.doesNotMatch(html, /可以继续提问或补充需求/);

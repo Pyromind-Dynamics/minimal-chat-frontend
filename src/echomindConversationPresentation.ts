@@ -3,6 +3,13 @@ import { executionProgressLabel, type ExperimentExecution } from './experimentEx
 import { observationsFor } from './toolActivityPresentation.ts';
 
 export const ECHOMIND_MESSAGE_PLACEHOLDER = '向 EchoMind 描述任务或补充需求…';
+export const IMMEDIATE_COMMAND_PREFIX = 'main-immediate:';
+
+export function isImmediateMessage(event: ChatEvent): event is MessageEvent & { command_id: string } {
+  return event.kind === 'MessageEvent' && event.source === 'user'
+    && typeof event.command_id === 'string'
+    && (event.command_id.startsWith(IMMEDIATE_COMMAND_PREFIX) || event.id === 'immediate:' + event.command_id);
+}
 
 export function hasVisibleMessage(event: ChatEvent): event is MessageEvent {
   return event.kind === 'MessageEvent' && event.llm_message.content.some(item => {

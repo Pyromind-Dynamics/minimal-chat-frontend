@@ -17,7 +17,7 @@ import { ChatEventList, ChatPanel } from './ChatPanel';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
 import { MessageInput } from './MessageInput';
-import { ECHOMIND_MESSAGE_PLACEHOLDER, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
+import { ECHOMIND_MESSAGE_PLACEHOLDER, isImmediateMessage, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
 import { summarizeToolActivity } from '../toolActivityPresentation';
 import { pausedProjectAction, snapshotToChatEvents } from '../productSnapshot';
 import { EchoMindAgentChat } from './EchoMindAgentChat';
@@ -675,7 +675,14 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   ), [isProject, state.events]);
   const conversationExecutionEvents = useMemo(() => executionEvents.filter(event =>
     event.kind === 'ActionEvent' || event.kind === 'ObservationEvent'), [executionEvents]);
-  const preparationMessages = useMemo(() => publicChatEvents(state.events.filter(event => !event.task_id
+  const immediateMessages = useMemo(() => state.events.filter(isImmediateMessage).map(item => {
+    const ended = state.snapshot?.active_run_id
+      ? item.run_id !== state.snapshot.active_run_id
+      : ['paused', 'error', 'finished', 'idle', 'closed'].includes(state.status);
+    const status = item.delivery_status !== 'pending' ? '已接收' : ended ? '执行已结束，未接收' : '待接收';
+    return {id: item.command_id, status, text: item.llm_message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('')};
+  }), [state.events, state.snapshot?.active_run_id, state.status]);
+  const preparationMessages = useMemo(() => publicChatEvents(state.events.filter(event => !event.task_id && !isImmediateMessage(event)
     && (event.kind !== 'MessageEvent' || !event.project_reply))),
     [state.events]);
   const projectReplies = useMemo(() => mainAgentMessages(state.events), [state.events]);
@@ -962,7 +969,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             composer={panel => <button type="button" aria-controls={panel.id} aria-expanded={panel.expanded}
               className="mx-3 my-2 rounded-lg border px-4 py-2 text-sm hover:bg-slate-50"
               onClick={event => event.currentTarget.focus()}>查看归档对话</button>}
-          /> : <EchoMindAgentChat client={chatClient}
+          /> : <EchoMindAgentChat key={state.snapshot.conversation_id} client={chatClient}
+            managerClient={client} immediateMessages={immediateMessages}
+            allowImmediate={isManagerProject} immediateDisabled={!!state.snapshot.pending_permissions.length
+              || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
             managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity}
             initialSnapshot={preloadedChat?.projectId === currentProjectId ? preloadedChat.snapshot : undefined} />}
         </> : <section ref={chatAreaRef} aria-label="会话工作区" className="flex min-h-0 flex-1 flex-col bg-white">

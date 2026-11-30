@@ -2,17 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
 import { ChatProvider, useChatContext } from '../ChatContext';
 import { useProductEventStream } from '../hooks/useProductEventStream';
-import type { EchoMindChatClient } from '../productClient';
+import type { EchoMindChatClient, ProductClient } from '../productClient';
 import type { ConversationSnapshot, ProductEvent } from '../types';
 import { ChatPanel } from './ChatPanel';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
-import { ECHOMIND_MESSAGE_PLACEHOLDER, projectChatEvents, publicChatEvents } from '../echomindConversationPresentation';
+import { ECHOMIND_MESSAGE_PLACEHOLDER, IMMEDIATE_COMMAND_PREFIX, projectChatEvents, publicChatEvents } from '../echomindConversationPresentation';
 import { MessageInput } from './MessageInput';
 import { ProjectChatDrawer } from './ProjectChatDrawer';
 
 interface AgentChatProps {
   client: EchoMindChatClient;
   managerId: string;
+  managerClient: Pick<ProductClient, 'command'>;
+  allowImmediate: boolean;
+  immediateDisabled: boolean;
+  immediateMessages: { id: string; text: string; status: string }[];
   options: RequestOptions;
   initialSnapshot?: ConversationSnapshot | null;
   onActivity?: (managerId: string, updatedAt: string) => void;
@@ -23,13 +27,16 @@ export function EchoMindAgentChat(props: AgentChatProps) {
 }
 
 function AgentChat({
-  client, managerId, options, initialSnapshot, onActivity,
+  client, managerId, managerClient, immediateMessages, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity,
 }: AgentChatProps) {
   const { state, dispatch } = useChatContext();
   const [stream, setStream] = useState<{ managerId: string; afterSeq: number } | null>(() =>
     initialSnapshot ? { managerId, afterSeq: initialSnapshot.through_seq } : null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [outbound, setOutbound] = useState<{ id: string; text: string }[]>([]);
+  const retryImmediate = useRef<{ id: string; text: string } | null>(null);
+  const immediateInFlight = useRef(false);
   const chatId = useRef(initialSnapshot?.conversation_id ?? null);
   const preloadedOptions = useRef(initialSnapshot === undefined ? null : options);
   const mounted = useRef(false);
@@ -143,6 +150,33 @@ function AgentChat({
     }
   };
 
+  const sendImmediate = async (text: string) => {
+    if (!text.trim() || immediateInFlight.current || busy || immediateDisabled || !allowImmediate) return false;
+    const previous = retryImmediate.current;
+    const entry = previous?.text === text ? previous : { id: IMMEDIATE_COMMAND_PREFIX + crypto.randomUUID(), text };
+    immediateInFlight.current = true;
+    setBusy(true);
+    setError('');
+    try {
+      const receipt = await managerClient.command(managerId, {
+        type: 'user_message', immediate: true, command_id: entry.id, content: [{ type: 'text', text }],
+      }, options);
+      if (receipt.status === 'failed' || receipt.response.accepted === false) {
+        throw new Error('Main Agent 未接收消息，请重试。');
+      }
+      retryImmediate.current = null;
+      setOutbound(current => current.some(item => item.id === entry.id) ? current : [...current, entry]);
+      return true;
+    } catch (failure) {
+      retryImmediate.current = failure instanceof TypeError ? entry : null;
+      setError(String(failure));
+      return false;
+    } finally {
+      immediateInFlight.current = false;
+      setBusy(false);
+    }
+  };
+
   const interrupt = async () => {
     if (!stream || busy) return;
     setBusy(true);
@@ -157,6 +191,14 @@ function AgentChat({
     }
   };
 
+  const deliveries = useMemo(() => {
+    const byId = new Map(immediateMessages.map(item => [item.id, item]));
+    for (const item of outbound) {
+      if (!byId.has(item.id)) byId.set(item.id, {...item, status: '待接收'});
+    }
+    return [...byId.values()].reverse();
+  }, [immediateMessages, outbound]);
+
   const events = useMemo(() => projectChatEvents(state.events), [state.events]);
   const messages = useMemo(() => publicChatEvents(events), [events]);
   return <ProjectChatDrawer
@@ -168,6 +210,12 @@ function AgentChat({
           activeRunId={state.status === 'running' ? state.snapshot?.active_run_id : undefined} />}
         conversationId={state.conversationId} isCondensing={state.isCondensing}
         pendingOutboundMessages={state.pendingOutboundMessages} />
+      {allowImmediate && deliveries.length > 0 && <div
+        aria-live="polite" className="max-h-28 shrink-0 overflow-auto border-t px-4 py-1 text-xs text-slate-600">
+        {deliveries.map(item => <p className="break-words py-1" key={item.id}>
+          Main Agent {item.status} · {item.text}
+        </p>)}
+      </div>}
       {error && <p role="alert" className="px-4 py-2 text-sm text-red-700">{error}</p>}
       {state.status === 'running' && !busy && <p role="status" className="px-4 py-2 text-xs text-gray-500">
         正在回复…
@@ -176,6 +224,7 @@ function AgentChat({
     composer={panel => (
       <MessageInput compact placeholder={ECHOMIND_MESSAGE_PLACEHOLDER}
         runningMode="send" interruptLabel="停止回复" historyPanelId={panel.id}
+        onImmediateSend={allowImmediate ? sendImmediate : undefined} immediateDisabled={immediateDisabled}
         onSend={text => { void send(text); }} status={state.status} sending={busy}
         disabled={busy} canInterrupt={state.status === 'running' && !busy}
         onInterrupt={() => { void interrupt(); }} />
