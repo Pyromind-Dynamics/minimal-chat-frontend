@@ -687,13 +687,13 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const preparationMessages = useMemo(() => publicChatEvents(state.events.filter(event => !event.task_id && !isImmediateMessage(event)
     && (event.kind !== 'MessageEvent' || !event.project_reply))),
     [state.events]);
-  const projectReplies = useMemo(() => mainAgentMessages(state.events), [state.events]);
-  const mainAgentHistory = useMemo(() => preparationMessages.concat(projectReplies), [preparationMessages, projectReplies]);
+  const projectMessages = useMemo(() => mainAgentMessages(state.events), [state.events]);
+  const mainAgentHistory = useMemo(() => preparationMessages.concat(projectMessages), [preparationMessages, projectMessages]);
   const projectTools = useMemo(() => splitPreparationTools(preparationMessages, conversationExecutionEvents),
     [preparationMessages, conversationExecutionEvents]);
   const projectEntries = useMemo(() => mainAgentProjectEntries(state.events,
-    state.snapshot?.capabilities.read_only ? [] : projectTools.project, projectReplies),
-    [state.events, state.snapshot?.capabilities.read_only, projectTools, projectReplies]);
+    state.snapshot?.capabilities.read_only ? [] : projectTools.project, projectMessages),
+    [state.events, state.snapshot?.capabilities.read_only, projectTools, projectMessages]);
   const activeRunId = state.status === 'running' ? state.snapshot?.active_run_id : undefined;
   const activeProjectTools = activeRunId && projectEntries.findLast(entry => entry.kind === 'tools' && entry.run === activeRunId);
   const archivedExecution = useMemo(() => {

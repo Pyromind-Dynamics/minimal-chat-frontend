@@ -48,7 +48,7 @@ export function publicChatEvents(events: ChatEvent[]): ChatEvent[] {
 }
 
 function isMainAgentMessage(event: ChatEvent): event is MessageEvent {
-  return hasVisibleMessage(event) && event.source === 'agent' && event.project_reply === true;
+  return hasVisibleMessage(event) && (isImmediateMessage(event) || (event.source === 'agent' && event.project_reply === true));
 }
 
 export function mainAgentMessages(events: ChatEvent[]): MessageEvent[] {

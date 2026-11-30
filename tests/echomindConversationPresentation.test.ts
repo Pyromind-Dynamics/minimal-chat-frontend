@@ -176,7 +176,10 @@ test('Main Agent project activity groups related calls and keeps live work separ
     operation('bash', 2, 'first', { name: 'bash', status: 'completed' }),
     { ...message('first-reply', 3, 'assistant', 'first'), project_reply: '完成' },
     operation('another-read', 4, 'second', { name: 'read', status: 'completed' }),
-    operation('live-command', 5, 'third', { name: 'bash' }),
+    { ...message('immediate:main-immediate:guidance', 5, 'user', 'second'), command_id: 'main-immediate:guidance' },
+    operation('live-command', 6, 'second', { name: 'bash' }),
+    { ...message('idle-request', 7, 'user', 'new-run'), command_id: 'main-immediate:idle' },
+    message('ordinary-chat', 8, 'user', 'other'),
   ]);
   const events = snapshotToChatEvents(manager);
   const entries = mainAgentProjectEntries(events, visibleExecutionEvents(events), mainAgentMessages(events));
@@ -184,7 +187,9 @@ test('Main Agent project activity groups related calls and keeps live work separ
     { text: '读取文件 1 次 · 运行命令 1 次', status: 'finished' },
     'first-reply',
     { text: '读取文件 1 次', status: 'finished' },
+    'immediate:main-immediate:guidance',
     { text: '正在运行命令…', status: 'running' },
+    'idle-request',
   ]);
 });
 
