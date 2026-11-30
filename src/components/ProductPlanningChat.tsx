@@ -1,3 +1,4 @@
+import type { PreparationBaseline } from "../preparation";
 import './ProductPlanningChat.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
@@ -225,10 +226,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     return items;
   }, [client, navigationOptions]);
 
-  const readHtml = useCallback((requestId: string) => {
+  const readHtml = useCallback((requestId: string, questionId?: string) => {
     const id = activeId.current;
     if (!id) return Promise.reject(new Error("会话未打开"));
-    return client.inputHtml(id, requestId, options);
+    return client.inputHtml(id, requestId, options, questionId);
   }, [client, options]);
 
   const readInputMedia = useCallback((requestId: string, contentIndex: number, imageIndex: number) => {
@@ -958,6 +959,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 }} readHtml={readHtml} readMedia={readInputMedia} />
             </details>}
           </section>
+          {state.snapshot.project?.baseline && <BaselineSummary baseline={state.snapshot.project.baseline} evidence={state.snapshot.project.route_evidence} />}
           {pendingCount > 0 && <ExecutionActions snapshot={state.snapshot} onOpenPlan={openPlan}
             onOpenConfirmation={() => openConfirmation()} />}
           {isManagerProject && !state.snapshot.capabilities.read_only && <ProjectExecutionQueue snapshot={state.snapshot} />}
@@ -986,6 +988,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}
             contentKey={state.snapshot.preparation?.revision}>
+            {state.snapshot.preparation?.baseline && <BaselineSummary baseline={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence} />}
             {state.snapshot.preparation?.plan && <PreparationPlanMessage snapshot={state.snapshot} busy={busy}
               onCreate={createProject} onReview={() => { void reviewPreparation(); }} />}
           </ChatPanel>}
@@ -1035,3 +1038,14 @@ const subagentRoles: Record<string, string> = {
 const subagentTools: Record<string, string> = {
   list_evidence: '查看产物目录', read_evidence: '读取证据', submit_report: '校验并提交报告',
 };
+function BaselineSummary({ baseline, evidence }: {baseline: PreparationBaseline; evidence?: string | null}) {
+  const statuses = {preparing: '正在准备', submitted: '已提交', completed: '已完成', failed: '失败'};
+  return <details className="mx-4 my-2 rounded-lg border bg-white px-3 py-2 text-sm">
+    <summary>基模评测 · {statuses[baseline.status]}{baseline.task_id && ` · 任务 ${baseline.task_id}`}</summary>
+    {baseline.status === 'completed' && <p>共 {baseline.sample_ids.length} 条样本，{baseline.failed_samples} 条生成失败。</p>}
+    {baseline.error && <p>{baseline.error}</p>}
+    <p className="break-all">产物目录 <code>/workspace{baseline.output_dir}</code></p>
+    {baseline.scoring && <p className="break-all">冻结 Reward 重评 · {statuses[baseline.scoring.status]}{baseline.scoring.task_id && ` · 任务 ${baseline.scoring.task_id}`} · <code>{baseline.scoring.reward_manifest_sha256}</code></p>}
+    {evidence && <p>路线依据：{evidence}</p>}
+  </details>;
+}

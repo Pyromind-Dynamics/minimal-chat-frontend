@@ -55,3 +55,18 @@ test('allows custom text on an option question, but rejects an unknown option id
     format: { kind: 'option', value: 'unknown' }, name: { kind: 'text', value: 'report' },
   }), null);
 });
+
+test('a case requires its own verdict and an actionable correction for a rejected score', () => {
+  const field = {id: 'diameter', label: '直径', levels: ['0','1'], machine_level: '1', reason: '符号匹配'};
+  const options = ['correct', 'incorrect', 'needs_evidence'].map(id => ({id, label: id}));
+  const cases = {...request, questions: ['a','b','c','d'].map(id => ({id, prompt: id, options, review_fields: [field]}))};
+  const drafts = Object.fromEntries(cases.questions.map(({id}) => [id, {kind: 'option', value: 'correct'}]));
+  drafts.b = {kind: 'option', value: 'incorrect'};
+  assert.equal(buildUserInputAnswers(cases, drafts), null);
+  const correction = {field_id: 'diameter', expected_level: '0', feedback: '图纸有 Ø，预测遗漏'};
+  drafts.b.corrections = [correction];
+  drafts.d.value = 'needs_evidence';
+  assert.deepEqual(buildUserInputAnswers(cases, drafts)?.[1], {question_id: 'b', option_id: 'incorrect', corrections: [correction]});
+  assert.equal(buildUserInputAnswers(cases, drafts)?.[3].option_id, 'needs_evidence');
+  assert.deepEqual(recommendedUserInputDrafts(cases), {});
+});

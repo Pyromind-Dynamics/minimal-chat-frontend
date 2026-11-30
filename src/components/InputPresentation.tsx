@@ -51,7 +51,7 @@ function ImageDialog({url, onClose}: {url: string; onClose: () => void}) {
   </dialog>;
 }
 
-function HtmlView({requestId, readHtml}: {requestId: string; readHtml: ReadInputHtml}) {
+export function HtmlView({requestId, readHtml, questionId}: {requestId: string; readHtml: ReadInputHtml; questionId?: string}) {
   const [document, setDocument] = useState('');
   const [error, setError] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -59,11 +59,11 @@ function HtmlView({requestId, readHtml}: {requestId: string; readHtml: ReadInput
     let active = true;
     setDocument('');
     setError(false);
-    readHtml(requestId).then(({html}) => {
+    readHtml(requestId, questionId).then(({html}) => {
       if (active) setDocument(reviewDocument(html));
     }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [requestId, readHtml, attempt]);
+  }, [requestId, questionId, readHtml, attempt]);
   if (error) return <button type="button" onClick={() => setAttempt(value => value + 1)}>对照图加载失败，重试</button>;
   return document ? <iframe sandbox="" referrerPolicy="no-referrer" title="标注对照" srcDoc={document}
     className="h-96 w-full resize-y rounded border bg-white" /> : <p>正在加载对照图…</p>;

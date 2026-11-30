@@ -20,7 +20,7 @@ export function ProjectConfirmationPanel({ snapshot, onRespond, onPermission, re
     <div className="p-3">
       {inputs.map(request => <UserInputCard
         key={`${snapshot.conversation_id}:${request.request_id}`}
-        request={request} onRespond={onRespond} readHtml={readHtml} readMedia={readMedia} />)}
+        conversationId={snapshot.conversation_id} request={request} onRespond={onRespond} readHtml={readHtml} readMedia={readMedia} />)}
       {permissions.map(permission => <PermissionCard key={`${snapshot.conversation_id}:${permission.permission_id}`} permission={permission} onRespond={onPermission} />)}
     </div>
   </aside>;

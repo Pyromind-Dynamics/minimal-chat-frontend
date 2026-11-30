@@ -6,7 +6,20 @@ export interface WorkflowNodeDefinition {
   id: string; name: string; description: string; roles: string[]; max_instances?: number | null;
   tasks: {id: string; description: string; display_name?: string | null; requires_report?: boolean}[];
 }
+export interface PreparationBaseline {
+  run_id: string;
+  status: 'preparing' | 'submitted' | 'completed' | 'failed';
+  task_id?: string | null;
+  output_dir: string;
+  sample_ids: string[];
+  failed_samples: number;
+  scoring?: {status: PreparationBaseline['status']; task_id?: string | null; reward_manifest_sha256: string} | null;
+  error?: string | null;
+}
+
 export interface PreparationView {
+  baseline?: PreparationBaseline | null;
+  route_evidence?: string | null;
   policy: { allowed_roles: string[]; workflow_nodes: WorkflowNodeDefinition[] };
   revision: number;
   phase: 'collecting' | 'planning' | 'ready' | 'active';
@@ -16,6 +29,8 @@ export interface PreparationView {
   project_id: string | null;
 }
 export interface ProjectView {
+  baseline?: PreparationBaseline | null;
+  route_evidence?: string | null;
   project_id: string; conversation_id: string; plan_sequence: number;
   plan: WorkflowContext; creation_command_id: string;
   cluster?: string | null;

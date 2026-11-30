@@ -354,13 +354,20 @@ export interface ProductUsage {
   cost_usd?: number | null;
 }
 
+export interface ReviewField { id: string; label: string; levels: string[]; machine_level: string; previous_level?: string; reason: string }
+export interface FieldCorrection { field_id: string; expected_level: string; feedback: string }
 export interface UserInputQuestion {
+  evidence?: {path: string; sha256: string};
+  review_revision?: string;
+  overall_score?: number;
+  previous_score?: number;
+  review_fields?: ReviewField[];
   id: string;
   prompt: string;
   options: { id: string; label: string; description?: string | null }[];
 }
 
-export type ReadInputHtml = (requestId: string) => Promise<{html: string}>;
+export type ReadInputHtml = (requestId: string, questionId?: string) => Promise<{html: string}>;
 
 export interface UserInputPresentation {
   html_artifact?: {path: string; sha256: string};
@@ -380,7 +387,7 @@ export interface PendingUserInput {
 }
 
 export type UserInputAnswer =
-  | { question_id: string; option_id: string; text?: never }
+  | { question_id: string; option_id: string; corrections?: FieldCorrection[]; text?: never }
   | { question_id: string; text: string; option_id?: never };
 
 export type RespondToUserInput = (

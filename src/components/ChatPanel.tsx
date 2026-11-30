@@ -198,7 +198,7 @@ export function ChatPanel({
       {onRespondToUserInput && pendingInputs.length > 0 && (
         <div ref={inputRef} className="mx-auto w-full max-w-3xl">
           {pendingInputs.map((request) => (
-            <UserInputCard key={`${conversationId}:${request.request_id}`} request={request} onRespond={onRespondToUserInput} readHtml={readHtml} readMedia={readInputMedia} />
+            <UserInputCard key={`${conversationId}:${request.request_id}`} conversationId={conversationId} request={request} onRespond={onRespondToUserInput} readHtml={readHtml} readMedia={readInputMedia} />
           ))}
         </div>
       )}

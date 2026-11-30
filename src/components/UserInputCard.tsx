@@ -1,14 +1,19 @@
 import { useRef, useState } from 'react';
 import type { PendingUserInput, RespondToUserInput, ReadInputHtml, ReadInputMedia } from '../types';
-import { InputPresentation } from './InputPresentation';
+import { HtmlView, InputPresentation } from './InputPresentation';
 import { buildUserInputAnswers, recommendedUserInputDrafts, type AnswerDraft } from '../userInput';
 
-export function UserInputCard({ request, onRespond, readMedia, readHtml }: {
+export function UserInputCard({ request, conversationId, onRespond, readMedia, readHtml }: {
   request: PendingUserInput;
+  conversationId?: string | null;
   onRespond: RespondToUserInput;
   readHtml?: ReadInputHtml; readMedia?: ReadInputMedia;
 }) {
-  const [drafts, setDrafts] = useState<Record<string, AnswerDraft>>({});
+  const draftKey = request.questions.some(q => q.review_fields) ? `review-draft:${conversationId}:${request.request_id}` : null;
+  const [drafts, setDrafts] = useState<Record<string, AnswerDraft>>(() => {
+    try { return draftKey ? JSON.parse(sessionStorage.getItem(draftKey) || '{}') ?? {} : {}; }
+    catch { return {}; }
+  });
   const [submitting, setSubmitting] = useState<'answered' | 'cancelled' | null>(null);
   const [error, setError] = useState('');
   const textDrafts = useRef<Record<string, string>>({});
@@ -32,6 +37,7 @@ export function UserInputCard({ request, onRespond, readMedia, readHtml }: {
     setError('');
     try {
       await onRespond(request.request_id, status, submittedAnswers, lastCommand.current.id);
+      try { if (draftKey) sessionStorage.removeItem(draftKey); } catch { /* Storage may be disabled. */ }
     } catch (err) {
       setError(err instanceof Error ? err.message : '提交失败，请重试');
     } finally {
@@ -78,7 +84,12 @@ export function UserInputCard({ request, onRespond, readMedia, readHtml }: {
           const freeText = question.options.length === 0 || draft?.kind === 'text';
           const update = (value: AnswerDraft) => {
             if (value.kind === 'text') textDrafts.current[question.id] = value.value;
-            setDrafts((current) => ({ ...current, [question.id]: value }));
+            const next = {...drafts, [question.id]: value};
+            setDrafts(next);
+            if (draftKey) {
+              try { sessionStorage.setItem(draftKey, JSON.stringify(next)); }
+              catch { setError('草稿仅保存在当前页面，刷新前请先提交。'); return; }
+            }
             setError('');
           };
           const name = `${request.request_id}:${question.id}`;
@@ -90,15 +101,26 @@ export function UserInputCard({ request, onRespond, readMedia, readHtml }: {
                     {completed.has(question.id) ? '✓' : index + 1}
                   </span>
                   <span className="min-w-0 flex-1 break-words font-medium leading-6 text-slate-900"><span className="sr-only">问题 {index + 1}：</span>{question.prompt}</span>
-                  <span className="shrink-0 pt-1 text-[11px] text-slate-400">{question.options.length ? '单选或自填' : '文字回答'}</span>
+                  <span className="shrink-0 pt-1 text-[11px] text-slate-400">{question.review_fields ? '单选' : question.options.length ? '单选或自填' : '文字回答'}</span>
                 </span>
               </legend>
+              {question.evidence && readHtml && <HtmlView requestId={request.request_id} questionId={question.id} readHtml={readHtml} />}
+              {question.evidence && !readHtml && <p role="alert">证据暂时无法加载，请选择待补。</p>}
+              {question.overall_score != null && <p>Reward 总分 <strong>{question.previous_score != null && `上轮 ${question.previous_score} → 本轮 `}{question.overall_score}</strong></p>}
+              {question.review_fields?.map(f => <p key={f.id}><strong>{f.label} · {f.previous_level != null && `上轮 ${f.previous_level} → 本轮 `}{f.machine_level}</strong>　{f.reason}</p>)}
               {question.options.map((option) => {
                 const selected = draft?.kind === 'option' && draft.value === option.id;
                 return (
                   <label key={option.id} className={choiceClass(selected)}>
                     <input type="radio" name={name} checked={selected}
-                      onChange={() => update({ kind: 'option', value: option.id })}
+                      onChange={() => {
+                        const first = question.review_fields?.[0];
+                        update({ kind: 'option', value: option.id,
+                          ...(option.id === 'incorrect' && first ? {corrections: [{
+                            field_id: first.id, expected_level: first.machine_level, feedback: '',
+                          }]} : {}),
+                        });
+                      }}
                       className="mt-0.5 h-4 w-4 shrink-0 accent-indigo-600" />
                     <span className="min-w-0 break-words leading-5">
                       <span className="font-medium">{option.label}</span>
@@ -107,7 +129,7 @@ export function UserInputCard({ request, onRespond, readMedia, readHtml }: {
                   </label>
                 );
               })}
-              {question.options.length > 0 && (
+              {!question.review_fields && question.options.length > 0 && (
                 <label className={choiceClass(draft?.kind === 'text')}>
                   <input type="radio" name={name} checked={draft?.kind === 'text'}
                     onChange={() => update({ kind: 'text', value: textDrafts.current[question.id] ?? '' })}
@@ -115,6 +137,41 @@ export function UserInputCard({ request, onRespond, readMedia, readHtml }: {
                   <span className="leading-5"><span className="font-medium">自填答案</span><span className="ml-2 text-xs text-slate-400">按你的实际情况填写</span></span>
                 </label>
               )}
+              {question.review_fields && draft?.value === 'incorrect' && (() => {
+                const fields = question.review_fields;
+                const changes = draft.corrections ?? [];
+                const available = fields.filter(f => !changes.some(c => c.field_id === f.id));
+                return <div className="space-y-2">
+                  {changes.map((change, index) => {
+                    const field = fields.find(f => f.id === change.field_id);
+                    if (!field) return null;
+                    const revise = (patch: Partial<typeof change>) => update({...draft,
+                      corrections: changes.map((c, i) => i === index ? {...c, ...patch} : c)});
+                    return <div key={index} className="grid gap-2 rounded-xl border border-slate-200 p-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label>修正项 <select value={field.id} onChange={e => {
+                          const selected = fields.find(f => f.id === e.target.value)!;
+                          revise({field_id: selected.id, expected_level: selected.machine_level});
+                        }}>
+                          {[field,...available].map(f => <option key={f.id} value={f.id}>{f.label}</option>)}
+                        </select></label>
+                        <label>期望等级 <select value={change.expected_level}
+                          onChange={e => revise({expected_level: e.target.value})}>
+                          {field.levels.map(level => <option key={level}>{level}</option>)}
+                        </select></label>
+                        {changes.length > 1 && <button type="button" onClick={() =>
+                          update({...draft, corrections: changes.filter((_, i) => i !== index)})}>移除该项</button>}
+                      </div>
+                      <textarea aria-label={field.label+'的纠正原因'} placeholder="哪里判错了？应该怎么判？"
+                        value={change.feedback} onChange={e => revise({feedback: e.target.value})}
+                        className="rounded border p-2" />
+                    </div>;
+                  })}
+                  {available.length > 0 && <button type="button" className="text-indigo-700"
+                    onClick={() => update({...draft, corrections: [...changes, {field_id: available[0].id,
+                      expected_level: available[0].machine_level, feedback: ''}]})}>再修正一个评分项</button>}
+                </div>;
+              })()}
               {freeText && <textarea aria-label={`问题 ${index + 1} 的自填答案`} rows={3}
                 placeholder="在这里填写你的回答…"
                 value={draft?.kind === 'text' ? draft.value : ''}

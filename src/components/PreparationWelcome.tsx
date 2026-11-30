@@ -3,10 +3,10 @@ export function PreparationWelcome() {
     <div className="w-full max-w-3xl py-8">
       <p className="text-xs font-semibold uppercase tracking-widest text-violet-700">从对话开始</p>
       <h2 className="mt-3 text-3xl font-semibold text-slate-900">今天想完成什么任务？</h2>
-      <p className="mt-3 max-w-2xl text-sm leading-7 text-slate-500">描述目标，或提供数据与模型的位置。Agent 会通过对话、只读探查和检索补齐信息，并把工作流计划展示给你。</p>
+      <p className="mt-3 max-w-2xl text-sm leading-7 text-slate-500">描述目标，或提供数据与模型的位置。训练任务会先核对数据、抽样评测基模，再根据预测结果生成训练计划。</p>
       <ol className="mt-8 grid gap-3 sm:grid-cols-3">
         {[
-          ['01', '收集信息', '在对话中确认数据、模型和任务目标。'],
+          ['01', '收集信息', '核对数据、模型和目标，查看基模预测。'],
           ['02', '审阅计划', '查看 workflowPLAN，通过对话修改，确认后创建并启动。'],
           ['03', '阶段执行', '在工作台查看各阶段的任务、执行状态和产物登记进度。'],
         ].map(([number, title, description]) => <li key={number} className="rounded-xl border border-slate-200 bg-slate-50 p-4">

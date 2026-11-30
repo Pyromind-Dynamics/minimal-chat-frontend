@@ -174,7 +174,7 @@ export function createProductClient(path: string) {
       body: JSON.stringify({ inputs }),
     }, options),
     cancelGraphRun: (projectId: string, runId: string, options: RequestOptions) => productRequest<GraphRun>(`${graphRunBase(projectId, runId)}/cancel`, { method: 'POST' }, options),
-    inputHtml: (id: string, requestId: string, options: RequestOptions) => productRequest<{html: string}>(`${base}/${encodeURIComponent(id)}/pending-inputs/${encodeURIComponent(requestId)}/html`, {}, options),
+    inputHtml: (id: string, requestId: string, options: RequestOptions, questionId?: string) => productRequest<{html: string}>(`${base}/${encodeURIComponent(id)}/pending-inputs/${encodeURIComponent(requestId)}/html${questionId ? `?question_id=${encodeURIComponent(questionId)}` : ''}`, {}, options),
     inputMedia: (id: string, requestId: string, contentIndex: number, imageIndex: number, options: RequestOptions) => productRequest<{url: string}>(`${base}/${encodeURIComponent(id)}/pending-inputs/${encodeURIComponent(requestId)}/media/${contentIndex}/${imageIndex}`, {}, options),
     observations: (id: string, options: RequestOptions, signal?: AbortSignal) => productRequest<ObservationOverview>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/overview`, { signal, cache: 'no-store' }, options),
     retryArtifactDelivery: (id: string, nodeId: string, options: RequestOptions, reportVersionId?: string) =>

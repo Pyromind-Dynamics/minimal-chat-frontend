@@ -1,12 +1,13 @@
-import type { PendingUserInput, UserInputAnswer } from './types.ts';
+import type { PendingUserInput, UserInputAnswer, FieldCorrection } from './types.ts';
 
-export type AnswerDraft = { kind: 'option' | 'text'; value: string };
+export type AnswerDraft = { kind: 'option' | 'text'; value: string; corrections?: FieldCorrection[] };
 
 export function recommendedUserInputDrafts(
   request: PendingUserInput,
 ): Record<string, AnswerDraft> {
   const drafts: Record<string, AnswerDraft> = {};
   for (const question of request.questions) {
+    if (question.review_fields) continue;
     const recommended = question.options.filter((option) =>
       /(?:^|[（(【[\s:：—-])(?:推荐|recommended)(?=$|[）)】\]\s:：·—-])/iu.test(option.label),
     );
@@ -27,10 +28,17 @@ export function buildUserInputAnswers(
     if (!draft) return null;
     if (draft.kind === 'option') {
       if (!question.options.some((option) => option.id === draft.value)) return null;
-      answers.push({ question_id: question.id, option_id: draft.value });
+      if (question.review_fields && draft.value === 'incorrect') {
+        const corrections = draft.corrections ?? [];
+        if (!corrections.length || corrections.some(c => !c.feedback.trim() ||
+          !question.review_fields?.find(f => f.id === c.field_id)?.levels.includes(c.expected_level))) return null;
+        answers.push({question_id: question.id, option_id: draft.value, corrections});
+      } else {
+        answers.push({ question_id: question.id, option_id: draft.value });
+      }
     } else {
       const text = draft.value.trim();
-      if (!text) return null;
+      if (question.review_fields || !text) return null;
       answers.push({ question_id: question.id, text });
     }
   }
