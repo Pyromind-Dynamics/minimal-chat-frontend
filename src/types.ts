@@ -38,6 +38,7 @@ export interface MessageEvent {
   command_id?: string | null;
   project_reply?: boolean;
   delivery_status?: PendingOutboundMessage['status'];
+  awaiting_main_agent?: boolean;
   execution_notice?: ExecutionNoticeLink;
   llm_message: {
     role: string;

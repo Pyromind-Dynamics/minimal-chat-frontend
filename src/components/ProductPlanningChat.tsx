@@ -677,17 +677,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   ), [isProject, state.events]);
   const conversationExecutionEvents = useMemo(() => executionEvents.filter(event =>
     event.kind === 'ActionEvent' || event.kind === 'ObservationEvent'), [executionEvents]);
-  const immediateMessages = useMemo(() => state.events.filter(isImmediateMessage).map(item => {
-    const ended = state.snapshot?.active_run_id
-      ? item.run_id !== state.snapshot.active_run_id
-      : ['paused', 'error', 'finished', 'idle', 'closed'].includes(state.status);
-    const status = item.delivery_status !== 'pending' ? '已接收' : ended ? '执行已结束，未接收' : '待接收';
-    return {id: item.command_id, status, text: item.llm_message.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('')};
-  }), [state.events, state.snapshot?.active_run_id, state.status]);
   const preparationMessages = useMemo(() => publicChatEvents(state.events.filter(event => !event.task_id && !isImmediateMessage(event)
     && (event.kind !== 'MessageEvent' || !event.project_reply))),
     [state.events]);
-  const projectMessages = useMemo(() => mainAgentMessages(state.events), [state.events]);
+  const projectMessages = useMemo(() => mainAgentMessages(state.events, state.snapshot?.active_run_id, state.status),
+    [state.events, state.snapshot?.active_run_id, state.status]);
   const mainAgentHistory = useMemo(() => preparationMessages.concat(projectMessages), [preparationMessages, projectMessages]);
   const projectTools = useMemo(() => splitPreparationTools(preparationMessages, conversationExecutionEvents),
     [preparationMessages, conversationExecutionEvents]);
@@ -973,7 +967,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
               className="mx-3 my-2 rounded-lg border px-4 py-2 text-sm hover:bg-slate-50"
               onClick={event => event.currentTarget.focus()}>查看归档对话</button>}
           /> : <EchoMindAgentChat key={state.snapshot.conversation_id} client={chatClient}
-            managerClient={client} immediateMessages={immediateMessages}
+            managerClient={client}
             allowImmediate={isManagerProject} immediateDisabled={!!state.snapshot.pending_permissions.length
               || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
             managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity}

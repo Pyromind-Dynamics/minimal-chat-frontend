@@ -23,7 +23,10 @@ export function MessageBubble({ event }: MessageBubbleProps) {
         }`}
       >
         <ContentList content={event.llm_message.content} markdown={!isUser} />
-        {event.delivery_status && (
+        {event.awaiting_main_agent && (
+          <div role="status" className="mt-1 text-[10px] text-blue-100">待接收</div>
+        )}
+        {event.awaiting_main_agent === undefined && event.delivery_status && (
           <div
             className={`mt-1 text-[10px] ${isUser ? 'text-blue-100' : 'text-gray-400'}`}
           >

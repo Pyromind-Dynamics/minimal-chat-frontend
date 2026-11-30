@@ -37,7 +37,7 @@ export function presentEchoMindMessage<T extends ChatEvent>(event: T): T {
 
 // Older Chat snapshots can contain notices copied from the Main Agent.
 export function projectChatEvents(events: ChatEvent[]): ChatEvent[] {
-  return events.filter(event => event.kind !== 'MessageEvent' || !event.execution_notice);
+  return events.filter(event => event.kind !== 'MessageEvent' || (!event.execution_notice && !isImmediateMessage(event)));
 }
 
 export function publicChatEvents(events: ChatEvent[]): ChatEvent[] {
@@ -51,8 +51,13 @@ function isMainAgentMessage(event: ChatEvent): event is MessageEvent {
   return hasVisibleMessage(event) && (isImmediateMessage(event) || (event.source === 'agent' && event.project_reply === true));
 }
 
-export function mainAgentMessages(events: ChatEvent[]): MessageEvent[] {
-  return events.filter(isMainAgentMessage);
+export function mainAgentMessages(events: ChatEvent[], activeRunId?: string | null, status?: ConversationSnapshot['status']): MessageEvent[] {
+  return events.filter(isMainAgentMessage).map(message => {
+    if (!isImmediateMessage(message)) return message;
+    const ended = activeRunId ? message.run_id !== activeRunId
+      : !!status && ['paused', 'error', 'finished', 'idle', 'closed'].includes(status);
+    return { ...message, awaiting_main_agent: message.delivery_status === 'pending' && !ended };
+  });
 }
 
 export function mainAgentEvents(events: ChatEvent[]): ChatEvent[] {

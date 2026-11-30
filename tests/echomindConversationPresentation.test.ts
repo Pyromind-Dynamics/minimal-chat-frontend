@@ -48,21 +48,45 @@ test('project Chat shows its own messages and tools and hides historical Main Ag
     const { EchoMindAgentChat } = await server.ssrLoadModule('/src/components/EchoMindAgentChat.tsx');
     const html = renderToStaticMarkup(createElement(EchoMindAgentChat, {
       client: {}, managerId: 'manager', options: {}, managerClient: {}, allowImmediate: true,
-      immediateMessages: [{id: 'main-immediate:test', text: '更正配置', status: '待接收'}],
       initialSnapshot: snapshot([
         { ...message('saved-agent-request', 1, 'user', 'follow-up'), turn_id: 'follow-up' },
         { ...operation('chat-status', 2, 'follow-up', {name: 'get_echomind_status', status: 'completed'}), turn_id: 'follow-up' },
         { ...message('saved-agent-reply', 3, 'assistant', 'follow-up'), turn_id: 'follow-up' },
+        { ...message('immediate:main-immediate:x', 4, 'user', 'main'), command_id: 'main-immediate:x' },
         { ...message('saved-result-notice', 4, 'assistant', 'manager-run'),
           execution_notice: { origin_turn_id: 'follow-up', has_result: true } },
       ]),
     }));
     assert.match(html, /saved-agent-request.*查询项目状态 1 次.*saved-agent-reply/);
     assert.match(html, /<button[^>]*type="button"[^>]*disabled=""[^>]*>立即发给 Main Agent<\/button>/);
-    assert.match(html, /Main Agent 待接收 · 更正配置/);
+    assert.doesNotMatch(html, /main-immediate:x|Main Agent · 已接收|Main Agent 已接收 ·/);
     assert.doesNotMatch(html, /saved-result-notice/);
     assert.doesNotMatch(html, /会话执行记录|查看待确认事项/);
     assert.doesNotMatch(html, /可以继续提问或补充需求/);
+  } finally { await server.close(); }
+});
+
+test('only pending immediate messages in the current run show a receipt label', async () => {
+  const rows = ['first', 'second', 'abandoned'].map((key, index) => {
+    const command_id = 'main-immediate:' + key;
+    return { ...message('immediate:' + command_id, index + 1, 'user', index === 2 ? 'old' : 'active'),
+      command_id, status: index ? 'streaming' as const : 'completed' as const };
+  });
+  const server = await createServer({server: {middlewareMode: true, ws: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const { MessageBubble } = await server.ssrLoadModule('/src/components/MessageBubble.tsx');
+    const events = snapshotToChatEvents(snapshot(rows));
+
+    for (const [index, entry] of mainAgentProjectEntries(events, [], mainAgentMessages(events, 'active', 'running')).entries()) {
+      assert.equal(entry.kind, 'reply');
+      if (entry.kind !== 'reply') continue;
+      const html = renderToStaticMarkup(createElement(MessageBubble, {event: entry.message}));
+      assert.ok(html.includes(rows[index].item_id));
+      if (index === 1) assert.match(html, /role="status"[^>]*>待接收</);
+      else assert.doesNotMatch(html, /role="status"|待接收/);
+      assert.doesNotMatch(html, /Sending…|已接收|未接收/);
+    }
   } finally { await server.close(); }
 });
 
