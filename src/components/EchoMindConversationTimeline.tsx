@@ -19,8 +19,11 @@ export function EchoMindConversationTimeline({
   const { entries, turns, background } = useMemo(() => groupEchoMindTurns(events, executionEvents ?? [], snapshot, projectChat),
     [events, executionEvents, snapshot, projectChat]);
   const backgroundActivity = summarizeToolActivity(background);
-  const activeTurn = activeRunId && (turns.find(turn => turn.id === activeRunId) ?? turns.findLast(turn =>
-    turn.messages.some(event => event.kind === 'MessageEvent' && event.run_id === activeRunId)));
+  // Guidance starts a new turn inside the original run. Its first turn ID
+  // can still equal activeRunId after later messages have been consumed.
+  const activeTurn = activeRunId && turns.findLast(turn => turn.id === activeRunId
+    || turn.messages.some(event => event.kind === 'MessageEvent' && event.run_id === activeRunId && event.delivery_status !== 'pending')
+    || turn.execution.some(event => event.kind === 'ActionEvent' && event.run_id === activeRunId));
   const executionReadOnly = readOnly || snapshot?.capabilities.read_only === true;
   const unboundRunActive = snapshot?.status === 'running' && !activeRunId;
   const activeBackground = Boolean(activeRunId && background.some(event => event.kind === 'ActionEvent' && event.run_id === activeRunId));

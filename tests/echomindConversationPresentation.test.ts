@@ -66,6 +66,36 @@ test('project Chat shows its own messages and tools and hides historical Main Ag
   } finally { await server.close(); }
 });
 
+test('running indicator follows the latest turn in a shared run and leaves earlier summaries in place', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const { EchoMindConversationTimeline } = await server.ssrLoadModule('/src/components/EchoMindConversationTimeline.tsx');
+    const items = ['original', 'follow-up', 'last-follow-up', 'other'].flatMap((turn, index) => {
+      const run = turn === 'other' ? 'other-run' : 'original';
+      return [
+        { ...message(turn, index * 2 + 1, 'user', run), turn_id: turn },
+        operation('tool-' + turn, index * 2 + 2, run, { turn_id: turn, status: 'completed' }),
+      ];
+    });
+    for (const projectChat of [false, true]) {
+      for (const [count, active, expected] of [[2, 'original', 0], [4, 'original', 1], [8, 'original', 2], [8, null, -1]] as const) {
+        const state = snapshot(items.slice(0, count), { status: active ? 'running' : 'idle', active_run_id: active });
+        const events = snapshotToChatEvents(state);
+        const props = projectChat ? {projectChat, events} : {events: publicChatEvents(events),
+          executionEvents: events.filter(event => event.kind !== 'MessageEvent')};
+        const html = renderToStaticMarkup(createElement(EchoMindConversationTimeline, {
+          ...props, snapshot: state, options: {}, activeRunId: active,
+        }));
+        const sections = [...html.matchAll(/<section aria-label="本轮执行"[^>]*>([\s\S]*?)<\/section>/g)];
+        assert.equal(sections.length, count / 2);
+        assert.deepEqual(sections.flatMap(([section], index) => section.includes('data-tool-running-indicator') ? [index] : []),
+          expected === -1 ? [] : [expected]);
+      }
+    }
+  } finally { await server.close(); }
+});
+
 test('project Chat keeps its tools when a linked Main Agent run is active', () => {
   const taskId = 'requirement:chat:request';
   const chat = snapshot([
