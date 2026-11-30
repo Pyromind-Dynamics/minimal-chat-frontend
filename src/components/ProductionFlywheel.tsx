@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { LineageRunDetail } from '../projectLineage';
 import {
   graphRunStatusLabel,
   isRecord,
@@ -111,7 +112,7 @@ function resultStep(run: GraphRun | undefined, stages: Step[]): Step {
   const title = '本轮结果';
   if (run?.status === 'succeeded') {
     const message = run.outcome === 'candidate_recorded'
-      ? '模型与评测报告已归档，由你选择是否上线'
+      ? '已登记候选模型和评测报告，由你选择是否上线'
       : run.promotion_result.reason === 'finalizer_not_configured'
         ? '保留当前线上模型，未配置自动切换'
       : run.outcome === 'baseline_retained' ? '保留当前线上模型'
@@ -129,14 +130,14 @@ function resultStep(run: GraphRun | undefined, stages: Step[]): Step {
   return { title, label: '待完成', tone: 'idle' };
 }
 
-function FlywheelProgress({ run, simulation, processing, detail, detailError }: {
+function FlywheelProgress({ run, simulation, processing, hasDetails, detailError }: {
   run?: GraphRun;
   simulation: CollectionSimulation | null;
   processing: Step[];
-  detail?: GraphRunDetail;
+  hasDetails: boolean;
   detailError?: string;
 }) {
-  if (run && !detail) return <p role="status" className="mt-3 text-xs text-slate-600">
+  if (run && !hasDetails) return <p role="status" className="mt-3 text-xs text-slate-600">
     {detailError ? `本轮节点状态读取失败。${detailError}` : '正在读取本轮节点状态…'}
   </p>;
   let total: number, completed: number, summary: string;
@@ -164,9 +165,10 @@ function FlywheelProgress({ run, simulation, processing, detail, detailError }: 
   </div>;
 }
 
-export function ProductionFlywheel({ run, detail, detailError, simulation, onOpenRun, actions, report, children }: {
+export function ProductionFlywheel({ run, detail, lineageDetail, detailError, simulation, onOpenRun, actions, report, children }: {
   run?: GraphRun;
   detail?: GraphRunDetail;
+  lineageDetail?: LineageRunDetail;
   detailError?: string;
   simulation: CollectionSimulation | null;
   onOpenRun: () => void;
@@ -176,7 +178,18 @@ export function ProductionFlywheel({ run, detail, detailError, simulation, onOpe
 }) {
   const stages = detail?.stage_runs ?? [];
   const verifyingStageId = detail ? pendingArtifactVerificationTask(detail)?.stage_run_id : undefined;
-  const processing = STAGES.map(([type, title]) => {
+  const processing = lineageDetail ? lineageDetail.nodes.map(node => {
+    const title = node.node_id;
+    const latest = node.attempts.at(-1);
+    const stage = latest && stages.find(item => item.run_id === latest.stage_run_id);
+    if (stage || !latest) return stageStep(title, stage, run, verifyingStageId);
+    const tones: Record<StageRun['status'], Step['tone']> = {
+      succeeded: 'complete', failed: 'error', running: 'active', clarifying: 'active', pending: 'idle', canceled: 'idle',
+      paused: 'waiting', waiting_external: 'waiting', waiting_user: 'waiting',
+    };
+    return {title, label: stageRunStatusLabel(latest.status), tone: tones[latest.status], taskIds: latest.task_ids,
+      current: run?.current_stage_ids.includes(latest.stage_run_id)};
+  }) : STAGES.map(([type, title]) => {
     const latest = stages.filter(stage => stage.node_type === type)
       .sort((a, b) => b.attempt - a.attempt || b.created_at.localeCompare(a.created_at));
     const stage = latest.find(item => run?.current_stage_ids.includes(item.run_id)) ?? latest[0];
@@ -197,7 +210,7 @@ export function ProductionFlywheel({ run, detail, detailError, simulation, onOpe
       </div>
     </div>
     {children}
-    <ol aria-label="生产飞轮节点" className="mt-3 grid gap-5 md:grid-cols-5">
+    <ol aria-label="生产飞轮节点" className="mt-3 grid gap-5 md:grid-flow-col md:auto-cols-fr">
       {steps.map((step, index) => <li key={step.title} aria-current={step.current ? 'step' : undefined}
         className={`relative min-w-0 rounded-md border p-2.5 text-xs ${TONE[step.tone]} ${step.current ? 'ring-1 ring-current' : ''}`}>
         {index < steps.length - 1 && <span aria-hidden="true" className="absolute -bottom-5 left-1/2 -translate-x-1/2 text-sm text-slate-500 md:-right-4 md:bottom-auto md:left-auto md:top-1/2 md:translate-x-0 md:-translate-y-1/2"><span className="md:hidden">↓</span><span className="hidden md:inline">→</span></span>}
@@ -210,7 +223,7 @@ export function ProductionFlywheel({ run, detail, detailError, simulation, onOpe
         {step.message && <p className="mt-1 break-words text-[11px]">{step.message}</p>}
       </li>)}
     </ol>
-    <FlywheelProgress run={run} detail={detail} detailError={detailError} simulation={simulation} processing={processing} />
+    <FlywheelProgress run={run} hasDetails={!!(detail || lineageDetail)} detailError={detailError} simulation={simulation} processing={processing} />
     {run?.failure?.message && !steps.some(step => step.message === run.failure?.message) && <p
       className="mt-3 break-words rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"
     >{run.failure.message}</p>}

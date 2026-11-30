@@ -1,3 +1,4 @@
+import type { LineageRunDetail, LineageRunPage } from './projectLineage';
 import type { ObservationOverview, ObservationReportDetails, ObservationReportQuery, SeriesPage, SeriesQuery } from './observationsContract';
 import { productRequest, type RequestOptions } from './api';
 import { BACKEND_URL, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL } from './config';
@@ -141,6 +142,12 @@ export function createProductClient(path: string) {
     }, options),
     getPublication: (projectId: string, options: RequestOptions) => readProduct<PublishedGraph>(`${projectBase(projectId)}/publication`, options, '已发布流程'),
     reopenProject: (projectId: string, options: RequestOptions) => productRequest<FullProjectInfo>(`${projectBase(projectId)}/reopen`, { method: 'POST' }, options),
+    lineageRuns: (id: string, options: RequestOptions, cursor: string | null = null, signal?: AbortSignal) => {
+      const params = new URLSearchParams({limit: '25', ...(cursor ? {cursor} : {})});
+      return readProduct<LineageRunPage>(`${projectBase(id)}/lineage/runs?${params}`, options, '轮次目录', signal);
+    },
+    lineageRun: (id: string, runId: string, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<LineageRunDetail>(`${projectBase(id)}/lineage/runs/${encodeURIComponent(runId)}`, options, '轮次归档', signal),
     listGraphRuns: (projectId: string, options: RequestOptions) => readProduct<GraphRun[]>(graphRunBase(projectId), options, '运行历史'),
     startGraphRun: (projectId: string, requestId: string, inputs: Record<string, unknown>, options: RequestOptions) => productRequest<GraphRun>(graphRunBase(projectId), {
       method: 'POST',

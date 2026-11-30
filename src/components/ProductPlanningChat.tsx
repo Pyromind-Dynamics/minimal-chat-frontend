@@ -23,6 +23,7 @@ import { pausedProjectAction, snapshotToChatEvents } from '../productSnapshot';
 import { EchoMindAgentChat } from './EchoMindAgentChat';
 import { deriveDisplayConnectionState } from '../productStreamState';
 import { PreparationPlanMessage } from './PreparationPlanMessage';
+import { useProjectLineage } from '../hooks/useProjectLineage';
 import { StageWorkspace } from './StageWorkspace';
 import { ProjectRuntimeWorkbench } from './ProjectRuntimeWorkbench';
 import { ProjectOverview } from './observations/ProjectOverview';
@@ -626,6 +627,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const isManagerProject = currentProjectId?.replaceAll('-', '') === managerProject?.project_id.replaceAll('-', '');
   const runtimeOptions = useMemo(() => selectedProject?.cluster && selectedProject.cluster !== options.xCluster
     ? { ...options, xCluster: selectedProject.cluster } : options, [options, selectedProject?.cluster]);
+  const lineage = useProjectLineage(client, currentProjectId, runtimeOptions, !!currentProjectId && runtimeWorkbench?.projectId === currentProjectId, selectedProject?.lifecycle === 'frozen');
   const pendingCount = state.snapshot && !state.snapshot.capabilities.read_only
     ? (state.snapshot.pending_inputs?.length ?? 0) + state.snapshot.pending_permissions.length : 0;
   const workspaceUnavailable = loading || !!openError;
@@ -873,6 +875,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 projectId={currentProjectId}
                 projectName={selectedProject?.name ?? managerProject.plan.goal}
                 requestOptions={runtimeOptions}
+                lineage={lineage}
                 onClose={() => {
                   setRuntimeWorkbench(null);
                   updateWorkbenchUrl(currentProjectId, snapshot.conversation_id);
@@ -965,7 +968,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       projectNames={projects.filter(item => item.conversation_id === deleteTarget.conversation_id).map(item => item.name)}
       pending={busy} error={deleteError} onClose={() => setDeleteTarget(null)}
       onConfirm={() => { void deleteConversation(); }} />}
-    {currentProjectId && <ProjectOverview snapshot={state.snapshot} client={client} projectId={currentProjectId} options={runtimeOptions}
+    {currentProjectId && <ProjectOverview snapshot={state.snapshot} client={client} projectId={currentProjectId} options={runtimeOptions} lineage={lineage}
       inert={workspaceUnavailable} />}
     </div>
   </div>;

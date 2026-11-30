@@ -5,8 +5,8 @@ import { modelReportCases, modelReportDocument, modelReportMedia, refreshModelRe
 const button = 'rounded border bg-white px-3 py-1.5 text-xs disabled:opacity-40';
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function ProjectReportViewer({ projectId, candidateId, requestOptions, onClose }: {
-  projectId: string; candidateId: string; requestOptions: RequestOptions; onClose: () => void;
+export function ProjectReportViewer({ projectId, candidateId, requestOptions, onClose, readOnly = false }: {
+  projectId: string; candidateId: string; requestOptions: RequestOptions; onClose: () => void; readOnly?: boolean;
 }) {
   const [html, setHtml] = useState('');
   const [documentError, setDocumentError] = useState('');
@@ -17,13 +17,15 @@ export function ProjectReportViewer({ projectId, candidateId, requestOptions, on
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState<{cursor: string | null; query: string}>({cursor: null, query: ''});
+  const [mediaPage, setMediaPage] = useState<typeof selection | null>(null);
+  const mediaVisible = mediaPage === selection;
 
   useEffect(() => {
     let cancelled = false;
     setDocumentLoading(true);
     setDocumentError('');
     const load = async () => {
-      if (documentRevision) await refreshModelReport(projectId, candidateId, requestOptions);
+      if (!readOnly && documentRevision) await refreshModelReport(projectId, candidateId, requestOptions);
       return modelReportDocument(projectId, candidateId, requestOptions);
     };
     void load().then(result => {
@@ -31,7 +33,7 @@ export function ProjectReportViewer({ projectId, candidateId, requestOptions, on
     }).catch(error => { if (!cancelled) setDocumentError(messageOf(error)); })
       .finally(() => { if (!cancelled) setDocumentLoading(false); });
     return () => { cancelled = true; };
-  }, [projectId, candidateId, requestOptions, documentRevision]);
+  }, [projectId, candidateId, requestOptions, documentRevision, readOnly]);
 
   useEffect(() => {
     let cancelled = false;
@@ -48,7 +50,7 @@ export function ProjectReportViewer({ projectId, candidateId, requestOptions, on
   return <section className="mt-3 rounded border border-blue-200 bg-slate-50 p-3" aria-label="评测报告详情">
     <div className="flex items-center justify-between gap-2"><h4 className="text-sm font-semibold">评测报告 · {candidateId.slice(0, 8)}</h4><button className={button} onClick={onClose}>关闭报告</button></div>
     {documentLoading && <p role="status" className="mt-2 text-xs">正在读取报告概览…</p>}
-    {documentError && <div className="mt-2 text-xs text-amber-800"><p>报告概览尚未读取：{documentError}</p><button className={`${button} mt-2`} disabled={documentLoading} onClick={() => setDocumentRevision(value => value + 1)}>读取原始报告并重试</button></div>}
+    {documentError && <div className="mt-2 text-xs text-amber-800"><p>报告概览尚未读取：{documentError}</p><button className={`${button} mt-2`} disabled={documentLoading} onClick={() => setDocumentRevision(value => value + 1)}>{readOnly ? '重新读取' : '读取原始报告并重试'}</button></div>}
     {html && <details className="mt-3"><summary className="cursor-pointer text-xs text-blue-700">打开原始报告概览</summary>
       <iframe title="原始评测报告概览" sandbox="allow-scripts" referrerPolicy="no-referrer" className="mt-2 h-[32rem] w-full rounded border bg-white"
         srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'">${html}`} />
@@ -63,8 +65,10 @@ export function ProjectReportViewer({ projectId, candidateId, requestOptions, on
     {page && <>
       <p className="mt-2 text-xs text-slate-500">共 {page.total} 条，匹配 {page.filtered_total} 条，本页 {page.items.length} 条。以下内容直接来自本轮 Eval。</p>
       {page.total === 0 && <p className="mt-2 text-xs text-slate-500">本报告没有导出的样本明细。是否保留全部样本或仅保留失败样本，由本轮 Eval 配置决定。</p>}
+      {readOnly && page.items.some(item => item.media?.length) && <button type="button" className={button}
+        aria-pressed={mediaVisible} onClick={() => setMediaPage(mediaVisible ? null : selection)}>{mediaVisible ? '收起样本图片' : '加载本页样本图片'}</button>}
       <div className="mt-3 space-y-3">{page.items.map(item => <EvaluationCaseCard key={item.id} item={item}
-        renderMedia={media => media.media_id ? <CaseImage key={media.media_id} projectId={projectId} candidateId={candidateId} mediaId={media.media_id} caption={media.caption} requestOptions={requestOptions} /> : null} />)}</div>
+        renderMedia={media => (!readOnly || mediaVisible) && media.media_id ? <CaseImage key={media.media_id} projectId={projectId} candidateId={candidateId} mediaId={media.media_id} caption={media.caption} requestOptions={requestOptions} /> : null} />)}</div>
       {page.next_cursor && <button className={`${button} mt-3`} onClick={() => setSelection(current => ({...current, cursor: page.next_cursor}))}>下一页</button>}
     </>}
   </section>;
