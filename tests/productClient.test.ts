@@ -32,6 +32,8 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'getPublication',
       'inputHtml',
       'inputMedia',
+      'lineageRun',
+      'lineageRuns',
       'list',
       'listDebugExecutionCandidates',
       'listGraphRuns',
@@ -73,6 +75,16 @@ test('workbench client exposes conversation, project, publication, and graph-run
       else Reflect.deleteProperty(globalThis, 'localStorage');
     });
     const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+    await client.lineageRuns('project/id', {}, 'cursor/one');
+    await client.lineageRun('project/id', 'run/one', {});
+    assert.deepEqual(fetch.mock.calls.map(call => {
+      const url = new URL(call.arguments[0], 'http://localhost');
+      return [url.pathname + url.search, call.arguments[1]?.method ?? 'GET'];
+    }), [
+      [PROJECTS_PATH + '/project%2Fid/lineage/runs?limit=25&cursor=cursor%2Fone', 'GET'],
+      [PROJECTS_PATH + '/project%2Fid/lineage/runs/run%2Fone', 'GET'],
+    ]);
+    fetch.mock.resetCalls();
     await client.list({});
     await client.project('project/id', {});
     await client.observations('project/id', {});

@@ -7,6 +7,8 @@ import { DebugExecutionAdoption } from './DebugExecutionAdoption';
 import { DemoImageCollection } from './DemoImageCollection';
 import { ExecutionPlanConsolidation } from './ExecutionPlanConsolidation';
 import { ProductionFlywheel } from './ProductionFlywheel';
+import { FlywheelRoundSelect } from './FlywheelLineagePanel';
+import type { ProjectLineage } from '../hooks/useProjectLineage';
 import { ProjectReportViewer } from './ProjectReportViewer';
 import { ProjectRuntimeResources, type CollectionState } from './ProjectRuntimeResources';
 import { ProjectModelOperations } from './ProjectModelOperations';
@@ -63,6 +65,7 @@ export function ProjectRuntimeWorkbench({
   onRequestResourceProposal,
   managerWorkbenchHref,
   preferredDebugRunId,
+  lineage,
   resourceProposalDisabled = false,
 }: {
   client: ProductClient;
@@ -74,6 +77,7 @@ export function ProjectRuntimeWorkbench({
   onRequestResourceProposal?: (text: string) => Promise<boolean>;
   managerWorkbenchHref?: (preferredDebugRunId?: string) => string;
   preferredDebugRunId?: string;
+  lineage: ProjectLineage;
   resourceProposalDisabled?: boolean;
 }) {
   const generation = useRef(0);
@@ -90,7 +94,7 @@ export function ProjectRuntimeWorkbench({
   const [publication, setPublication] = useState<PublishedGraph | null>(null);
   const [runs, setRuns] = useState<GraphRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [historyRunId, setHistoryRunId] = useState('');
+  const historyRunId = lineage?.pin ?? '';
   const [openReportId, setOpenReportId] = useState<string | null>(null);
   const [reportCatalog, setReportCatalog] = useState<{reports: ModelEvaluationRecord[]; error: string; loading: boolean} | null>(null);
   const onReportsChanged = useCallback((reports: ModelEvaluationRecord[], error: string, loading: boolean) => {
@@ -148,15 +152,24 @@ export function ProjectRuntimeWorkbench({
       && collection.created_at && collection.created_at > productionRun.created_at)) ? collection : null;
   const productionHistory = runs.filter(run => run.execution_mode !== 'debug');
   const historicalRun = productionHistory.find(run => run.run_id === historyRunId);
-  const flywheelRun = historicalRun ?? (collectionBeforeRun ? undefined : productionRun);
+  const markCollectionPending = lineage?.markCollectionPending;
+  useEffect(() => {
+    markCollectionPending?.(!!collectionBeforeRun);
+    return () => markCollectionPending?.(false);
+  }, [markCollectionPending, collectionBeforeRun]);
+
+  const flywheelRun = historyRunId ? historicalRun : collectionBeforeRun ? undefined :
+    (productionHistory.find(run => run.run_id === lineage?.selectedId) ?? productionRun);
   const flywheelDetail = flywheelRun ? runDetails[flywheelRun.run_id] : undefined;
-  const roundReport = flywheelRun && reportCatalog?.reports.find(report =>
+  useEffect(() => setOpenReportId(null), [flywheelRun?.run_id]);
+  const sharedEvidence = lineage?.detail?.run.run_id === flywheelRun?.run_id ? lineage?.detail : null;
+  const reportCandidateId = sharedEvidence?.report_candidate_id ?? (flywheelRun && reportCatalog?.reports.find(report =>
     report.run_id === flywheelRun.run_id,
-  );
+  )?.candidate_id);
   const selectedDetail = selectedRunId ? runDetails[selectedRunId] : undefined;
   const runDetail = selectedDetail?.detail;
   const missingSelectedDetail = selectedRunId && selectedRunId !== activeRunId && !selectedDetail ? selectedRunId : null;
-  const missingFlywheelDetail = flywheelRun && flywheelRun.run_id !== activeRunId && !flywheelDetail
+  const missingFlywheelDetail = !historyRunId && flywheelRun && flywheelRun.run_id !== activeRunId && !flywheelDetail
     ? flywheelRun.run_id : null;
   const selectedRun = runDetail?.run;
   const debugRunToAdopt = draft?.adopted_debug_run?.run_id
@@ -231,7 +244,6 @@ export function ProjectRuntimeWorkbench({
     setPublication(null);
     setRuns([]);
     setSelectedRunId(null);
-    setHistoryRunId('');
     setOpenReportId(null);
     setReportCatalog(null);
     setRunDetails({});
@@ -498,28 +510,16 @@ export function ProjectRuntimeWorkbench({
 
       {project && <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">
         {productionReleaseId && <ProductionFlywheel run={flywheelRun} detail={flywheelDetail?.detail}
-          detailError={flywheelDetail?.error} simulation={historicalRun ? null : collectionBeforeRun}
+          lineageDetail={sharedEvidence ?? undefined} detailError={flywheelDetail?.error ?? lineage.error ?? undefined} simulation={historicalRun ? null : collectionBeforeRun}
           actions={<>
-            <label className="flex items-center gap-2 text-xs text-slate-600">历史轮次
-              <select value={historicalRun?.run_id ?? ''} disabled={!productionHistory.length} onChange={event => {
-                const id = event.target.value;
-                setHistoryRunId(id);
-                setOpenReportId(null);
-                setSelectedRunId(id || (collectionBeforeRun ? null : productionRun?.run_id ?? null));
-              }} className="max-w-full rounded border border-slate-300 bg-white px-2 py-1.5">
-                <option value="">{productionHistory.length ? '当前进度' : runHistoryError ? '轮次读取失败' : loading ? '正在读取…' : '暂无历史轮次'}</option>
-                {productionHistory.map(run => <option key={run.run_id} value={run.run_id}>
-                  第 {run.round_no} 轮 · {graphRunStatusLabel(run.status)} · {new Date(run.created_at).toLocaleString()}
-                </option>)}
-              </select>
-            </label>
-            {flywheelRun && (roundReport
-              ? <button type="button" onClick={() => setOpenReportId(roundReport.candidate_id)} className="rounded border border-slate-300 px-2.5 py-1.5 text-xs text-blue-700">查看评测报告</button>
+            <FlywheelRoundSelect lineage={lineage} />
+            {flywheelRun && (reportCandidateId
+              ? <button type="button" onClick={() => setOpenReportId(reportCandidateId)} className="rounded border border-slate-300 px-2.5 py-1.5 text-xs text-blue-700">查看评测报告</button>
               : <span className="text-xs text-slate-500">{!reportCatalog || reportCatalog.loading ? '正在读取报告列表…'
                 : reportCatalog.error ? '报告列表读取失败' : '本轮暂无评测报告'}</span>)}
           </>}
-          report={roundReport && openReportId === roundReport.candidate_id && <ProjectReportViewer
-            key={roundReport.candidate_id} projectId={projectId} candidateId={roundReport.candidate_id}
+          report={reportCandidateId && openReportId === reportCandidateId && <ProjectReportViewer
+            readOnly={!!historicalRun} key={reportCandidateId} projectId={projectId} candidateId={reportCandidateId}
             requestOptions={requestOptions} onClose={() => setOpenReportId(null)} />}
           onOpenRun={() => flywheelRun && openRunRecord(flywheelRun.run_id)}>
           {!historicalRun && collectionState && demoSeed && seedRoot && <DemoImageCollection key={`${projectId}:${previousDemo?.simulation_id ?? demoSeed.simulation_id}`}

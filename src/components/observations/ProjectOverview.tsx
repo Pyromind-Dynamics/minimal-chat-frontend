@@ -1,4 +1,6 @@
 import './ProjectOverview.css';
+import type { ProjectLineage } from '../../hooks/useProjectLineage';
+import { FlywheelLineagePanel } from '../FlywheelLineagePanel';
 import { Fragment, useId, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../../api';
 import type { ObservationNode, ObservationOverview } from '../../observationsContract';
@@ -101,7 +103,7 @@ function RegisteredReportMetric({ client, projectId, options, node }: {
   return <><strong>{formatMetric(metric?.value, metric?.unit)}</strong>{metric && <small>{metric.label}</small>}</>;
 }
 
-export function ProjectOverview({ hidden, inert, ...props }: Props & { inert?: boolean }) {
+export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { inert?: boolean; lineage: ProjectLineage }) {
   const [open, setOpen] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 761px)').matches);
   return <aside className={`rsi-sidebar${open ? '' : ' is-collapsed'}`} aria-label="RSI Overview" hidden={hidden} inert={inert}>
     <header>
@@ -109,9 +111,16 @@ export function ProjectOverview({ hidden, inert, ...props }: Props & { inert?: b
         <span className="rsi-desktop-label">{open ? '⇥' : '⇤'}</span>
         <span className="rsi-mobile-label">{open ? 'Back to workspace' : 'RSI Overview'}</span>
       </button>
-      {open && <h2>RSI Overview</h2>}
+      {open && <><h2>RSI Overview</h2><div role="group" aria-label="看板视图" className="flex rounded border p-0.5 text-xs">
+        {(['research', 'flywheel'] as const).map(view => <button key={view} type="button" aria-pressed={lineage.view === view} onClick={() => lineage.selectView(view)}
+          className={`rounded px-2.5 py-1.5 ${lineage.view === view ? 'bg-violet-100 text-violet-800' : 'text-slate-600'}`}>
+          {view === 'research' ? '研发' : '飞轮'}
+        </button>)}
+      </div></>}
     </header>
-    {open && <ProjectObservationContent key={props.projectId} {...props} />}
+    {open && (lineage.view === 'flywheel' ?
+      <FlywheelLineagePanel key={`${props.projectId}:${lineage.selectedId ?? 'pending'}`} projectId={props.projectId} options={props.options} lineage={lineage} /> :
+      <ProjectObservationContent key={props.projectId} {...props} />)}
   </aside>;
 }
 
