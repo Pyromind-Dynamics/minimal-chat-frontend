@@ -13,7 +13,7 @@ export interface PreparationBaseline {
   output_dir: string;
   sample_ids: string[];
   failed_samples: number;
-  scoring?: {status: PreparationBaseline['status']; task_id?: string | null; reward_manifest_sha256: string} | null;
+  scoring?: {differences?: {case_id: string; reviewed: number; observed: number}[]; error?: string | null; status: PreparationBaseline['status']; task_id?: string | null; reward_manifest_sha256: string} | null;
   error?: string | null;
 }
 

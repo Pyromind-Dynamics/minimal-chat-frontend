@@ -1044,11 +1044,13 @@ const subagentTools: Record<string, string> = {
 function BaselineSummary({ baseline, evidence }: {baseline: PreparationBaseline; evidence?: string | null}) {
   const statuses = {preparing: '正在准备', submitted: '已提交', completed: '已完成', failed: '失败'};
   return <details className="mx-4 my-2 rounded-lg border bg-white px-3 py-2 text-sm">
-    <summary>基模评测 · {statuses[baseline.status]}{baseline.task_id && ` · 任务 ${baseline.task_id}`}</summary>
+    <summary>{baseline.scoring?.status === 'failed' && '冻结 Reward 复评失败 · '}基模评测 · {statuses[baseline.status]}{baseline.task_id && ` · 任务 ${baseline.task_id}`}</summary>
     {baseline.status === 'completed' && <p>共 {baseline.sample_ids.length} 条样本，{baseline.failed_samples} 条生成失败。</p>}
     {baseline.error && <p>{baseline.error}</p>}
     <p className="break-all">产物目录 <code>/workspace{baseline.output_dir}</code></p>
     {baseline.scoring && <p className="break-all">冻结 Reward 重评 · {statuses[baseline.scoring.status]}{baseline.scoring.task_id && ` · 任务 ${baseline.scoring.task_id}`} · <code>{baseline.scoring.reward_manifest_sha256}</code></p>}
+    {baseline.scoring?.differences?.map(row => <p key={row.case_id}>{row.case_id} · 校准 {row.reviewed} → 复评 {row.observed}</p>)}
+    {baseline.scoring?.error && <p role="status">{baseline.scoring.error}</p>}
     {evidence && <p>路线依据：{evidence}</p>}
   </details>;
 }
