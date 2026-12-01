@@ -50,6 +50,23 @@ export function getObservationDisplayText(observation: BaseObservation): string 
   return JSON.stringify(observation.result ?? observation, null, 2);
 }
 
+const PRIVATE_PREVIEW_LINE = /(?:\b(?:api[-_ ]?key|access[-_ ]?key|password|secret|cookie|authorization|token|signature|[\w_]+_(?:KEY|TOKEN|SECRET|PASSWORD))["']?\s*[:=]|\b(?:Bearer|Basic)\s+[\w.+~]|--(?:api[-_]?key|password|token)\s+\S)/i;
+const PRIVATE_PREVIEW_VALUE = /(?:\bsk-[\w-]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|https?:\/\/[^\s]+[?@])/i;
+const RESPONSE_PREVIEW_LIMIT = 200;
+
+export function getToolResponsePreview(toolName: string, observation: BaseObservation): string {
+  if (observation.operation_status === 'running') return '';
+  const text = getUserInputInterruption(toolName, observation)?.message
+    ?? (observation.is_error ? getToolErrorPresentation(observation).message : meaningfulText(observation));
+  const lines = text.replace(/<think\b[^>]*>[\s\S]*?(?:<\/think>|$)/gi, '')
+    .split(/\r?\n/).map(line => line.trim()).filter(line => line
+    && line !== LEGACY_TOOL_ERROR_HEADER
+    && !PRIVATE_PREVIEW_LINE.test(line)
+    && !PRIVATE_PREVIEW_VALUE.test(line));
+  const excerpt = lines.slice(0, 2).join(' · ');
+  return excerpt.length > RESPONSE_PREVIEW_LIMIT ? `${excerpt.slice(0, RESPONSE_PREVIEW_LIMIT)}…` : excerpt;
+}
+
 export function getObservationContent(observation: BaseObservation): ContentItem[] {
   if (Array.isArray(observation.content)) return observation.content;
   return Array.isArray(observation.to_llm_content) ? observation.to_llm_content : [];

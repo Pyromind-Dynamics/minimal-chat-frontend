@@ -217,6 +217,28 @@ test('Main Agent project activity groups related calls and keeps live work separ
   ]);
 });
 
+test('expanded Main Agent tool groups show responses while individual tool details remain collapsed', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const { ChatEventList } = await server.ssrLoadModule('/src/components/ChatPanel.tsx');
+    const events = snapshotToChatEvents(snapshot([
+      operation('prior', 1, 'run', {
+        status: 'completed', output: [{ type: 'text', text: 'runtime checked' }],
+      }),
+      operation('result', 2, 'run', {
+        name: 'validate_workflow_dsl', status: 'failed', arguments: { api_key: 'credential-argument' },
+        output: [{ type: 'text', text: 'ValueError: assistant message has no text' }],
+      }),
+    ]));
+    const group = renderToStaticMarkup(createElement(ChatEventList, {
+      events, requestOptions: {}, compactTools: true, showToolResponses: true,
+    }));
+    assert.match(group, /terminal.*runtime checked.*validate_workflow_dsl.*ValueError: assistant message has no text/);
+    assert.doesNotMatch(group, /credential-argument/);
+  } finally { await server.close(); }
+});
+
 test('Main Agent orders repair messages and tools alongside immediate messages and project replies', () => {
   const command_id = 'main-immediate:review';
   const immediateId = 'immediate:' + command_id;

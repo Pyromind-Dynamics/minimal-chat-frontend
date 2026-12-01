@@ -927,7 +927,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                   {projectEntries.map(entry => {
                     if (entry.kind === 'conversation') return <EchoMindConversationTimeline key={`conversation:${entry.id}`}
                       events={entry.events} executionEvents={entry.tools} snapshot={state.snapshot}
-                      options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={activeRunId} />;
+                      options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={activeRunId} showToolResponses />;
                     if (entry.kind === 'reply') return <ChatEventList key={`message:${entry.message.id}`}
                       events={[entry.message]} requestOptions={options} />;
                     const activity = summarizeToolActivity(entry.events);
@@ -935,7 +935,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                       ? !!activity && activity.status !== 'waiting'
                       : !activeRunId && activity?.status === 'running');
                     return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                      summary={activity?.text ?? '工具活动'} running={running} events={entry.events} options={options} />;
+                      summary={activity?.text ?? '工具活动'} running={running} events={entry.events} options={options} showResponses />;
                   })}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;

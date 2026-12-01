@@ -216,12 +216,12 @@ test('Main Agent interleaves public progress and collapsed tool activity before 
       .replaceAll('<!-- -->', '');
     const main = html.match(/<section aria-label="Main Agent 消息"[\s\S]*?<\/section>/)?.[0];
     assert.ok(main);
-    assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*PUBLIC_PROGRESS_SECOND.*正在运行命令…/);
+    assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*工具返回 · READ_LINE_1 · READ_LINE_2.*PUBLIC_PROGRESS_SECOND.*正在运行命令…/);
     assert.match(main, /执行中/);
     const toolGroups = main.match(/<details\b[^>]*>.*?<\/details>/g) ?? [];
     assert.equal(toolGroups.length, 2);
     for (const group of toolGroups) assert.doesNotMatch(group, /<details[^>]*\bopen\b/);
-    assert.doesNotMatch(main, /RUNNING_COMMAND|RUNNING_LINE_2|READ_LINE_1|READ_LINE_2/);
+    assert.doesNotMatch(main, /RUNNING_COMMAND|READ_COMMAND|RUNNING_LINE_1|RUNNING_LINE_2/);
     assert.doesNotMatch(html, /PRIVATE_MODEL_REASONING|Studio 任务 #|工具执行日志/);
     assert.match(html, /调试与发布/);
   } finally {

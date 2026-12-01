@@ -7,7 +7,7 @@ import { ChatEventList } from './ChatPanel';
 import { ExecutionDetails } from './ExecutionDetails';
 
 export function EchoMindConversationTimeline({
-  events, executionEvents, snapshot, options, onOpenConfirmation, activeRunId, projectChat, readOnly,
+  events, executionEvents, snapshot, options, onOpenConfirmation, activeRunId, projectChat, readOnly, showToolResponses = false,
 }: {
   events: ChatEvent[];
   snapshot: ConversationSnapshot | null;
@@ -15,6 +15,7 @@ export function EchoMindConversationTimeline({
   onOpenConfirmation?: () => void;
   activeRunId?: string | null;
   readOnly?: boolean;
+  showToolResponses?: boolean;
 } & ({ projectChat: true; executionEvents?: never } | { projectChat?: false; executionEvents: ChatEvent[] })) {
   const { entries, turns, background } = useMemo(() => groupEchoMindTurns(events, executionEvents ?? [], snapshot, projectChat),
     [events, executionEvents, snapshot, projectChat]);
@@ -36,7 +37,7 @@ export function EchoMindConversationTimeline({
       return <Fragment key={entry.id}>
         <ChatEventList events={entry.messages.slice(0, 1)} requestOptions={options} />
         <TurnExecution turn={entry.turn} options={options} onOpenConfirmation={onOpenConfirmation}
-          readOnly={executionReadOnly} unboundRunActive={unboundRunActive}
+          readOnly={executionReadOnly} unboundRunActive={unboundRunActive} showToolResponses={showToolResponses}
           active={entry.turn === activeTurn} />
         <ChatEventList events={entry.messages.slice(1)} requestOptions={options} />
       </Fragment>;
@@ -46,17 +47,18 @@ export function EchoMindConversationTimeline({
       running={!executionReadOnly && (activeBackground
         ? !!backgroundActivity && backgroundActivity.status !== 'waiting'
         : unboundRunActive && backgroundActivity?.status === 'running')}
-      events={background} options={options} />}
+      events={background} options={options} showResponses={showToolResponses} />}
   </>;
 }
 
-function TurnExecution({ turn, options, onOpenConfirmation, active, readOnly, unboundRunActive }: {
+function TurnExecution({ turn, options, onOpenConfirmation, active, readOnly, unboundRunActive, showToolResponses }: {
   turn: EchoMindTurn;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
   active: boolean;
   readOnly: boolean;
   unboundRunActive: boolean;
+  showToolResponses: boolean;
 }) {
   const { execution: events, progress, needsConfirmation } = turn;
   if (!progress.length && !events.length && !needsConfirmation) return null;
@@ -75,7 +77,7 @@ function TurnExecution({ turn, options, onOpenConfirmation, active, readOnly, un
     : unboundRunActive && activity?.status === 'running');
   return <section aria-label="本轮执行" className="min-w-0">
     {primary && !events.length && !hasDetails && <p className="mb-2 break-words text-xs text-slate-600">{progressText}</p>}
-    <ExecutionDetails label="执行详情" summary={summary} running={running} events={events} options={options}>
+    <ExecutionDetails label="执行详情" summary={summary} running={running} events={events} options={options} showResponses={showToolResponses}>
       {hasDetails && <>
         {taskDetails.length > 0 && <ul className="mb-2 space-y-1 text-xs text-slate-700">
           {taskDetails.map(item => <li key={item.id} className="break-words">

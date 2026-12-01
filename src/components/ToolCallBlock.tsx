@@ -9,6 +9,7 @@ import {
   getObservationDisplayText,
   getObservationContent,
   getToolErrorPresentation,
+  getToolResponsePreview,
   getUserInputInterruption,
 } from '../toolErrorPresentation';
 
@@ -17,9 +18,10 @@ interface ToolCallBlockProps {
   observation?: ObservationEvent;
   requestOptions: RequestOptions;
   compact?: boolean;
+  showResponsePreview?: boolean;
 }
 
-export function ToolCallBlock({ action, observation, requestOptions, compact = false }: ToolCallBlockProps) {
+export function ToolCallBlock({ action, observation, requestOptions, compact = false, showResponsePreview = false }: ToolCallBlockProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
   const progress = observation?.observation as Record<string, unknown> | undefined;
@@ -54,6 +56,8 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
     : null;
 
   const showDetails = isExpanded || (!compact && running);
+  const responsePreview = compact && showResponsePreview && observation && !showDetails
+    ? getToolResponsePreview(toolName, observation.observation) : '';
   const obsText = (!compact || showDetails)
     ? interruption?.message ?? (observation ? getObservationDisplayText(observation.observation) : null)
     : null;
@@ -101,6 +105,10 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
         {summary && <span className={`text-gray-500 ${compact ? 'min-w-0 truncate' : ''}`} title={compact ? summary : undefined}>{summary}</span>}
         <span aria-hidden="true" className={`shrink-0 text-gray-400 ${compact ? 'ml-auto' : ''}`}>{showDetails ? '▼' : '▶'}</span>
       </button>
+
+      {responsePreview && <p className={`mb-1 ml-1.5 line-clamp-2 text-xs [overflow-wrap:anywhere] ${isError ? 'text-red-700' : 'text-slate-600'}`}>
+        {responsePreview}
+      </p>}
 
       {(!compact || isExpanded) && <>
         {typeof progress?.validation_case === 'string' && <p className="mt-1 break-all text-xs text-gray-600">验证案例：{progress.validation_case}{typeof progress.candidate_version === 'string' ? ` · 候选版本 ${progress.candidate_version}` : ''}</p>}

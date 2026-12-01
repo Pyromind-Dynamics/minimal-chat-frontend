@@ -216,11 +216,12 @@ export function ChatEventList({
   events: visibleEvents,
   requestOptions,
   compactTools = false,
+  showToolResponses = false,
   onRollbackWorkflow,
   rollbackWorkflowDisabled,
   rollingBackWorkflowEventId,
 }: Pick<ChatPanelProps, 'events' | 'requestOptions' | 'onRollbackWorkflow' | 'rollbackWorkflowDisabled'
-  | 'rollingBackWorkflowEventId'> & { compactTools?: boolean }) {
+  | 'rollingBackWorkflowEventId'> & { compactTools?: boolean; showToolResponses?: boolean }) {
   const actionIds = new Set(visibleEvents.flatMap(event => event.kind === 'ActionEvent' ? [event.id] : []));
   const observationsByActionId = observationsFor(visibleEvents);
   // Pair actions and observations by id; parallel tool calls are not adjacent.
@@ -242,6 +243,7 @@ export function ChatEventList({
               observation={observation}
               requestOptions={requestOptions}
               compact={compactTools}
+              showResponsePreview={showToolResponses}
             />
           )}
         </div>,

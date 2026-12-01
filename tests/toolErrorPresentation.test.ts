@@ -5,6 +5,7 @@ import {
   getObservationDisplayText,
   getObservationContent,
   getToolErrorPresentation,
+  getToolResponsePreview,
   getUserInputInterruption,
 } from '../src/toolErrorPresentation.ts';
 
@@ -54,6 +55,27 @@ test('successful observations retain their text', () => {
     is_error: false,
     to_llm_content: [{ type: 'text', text: 'workflow valid' }],
   }), 'workflow valid');
+});
+
+test('inline previews show bounded output and leave credential material in the expanded detail', () => {
+  const output = [
+    'Authorization: Bearer sample-credential',
+    '{"accessKey":"nested-credential"}',
+    'SERVICE_API_KEY=sample-assignment',
+    'https://storage.test/report.json?X-Amz-Signature=signed-link',
+    '<think>',
+    'model reasoning',
+    '</think>',
+    'ValueError: assistant message has no text',
+    'remaining notes '.repeat(20),
+    'third line',
+  ].join('\n');
+  const preview = getToolResponsePreview('terminal', { content: output });
+  assert.match(preview, /^ValueError: assistant message has no text/);
+  assert.doesNotMatch(preview, /credential|signed-link|model reasoning|third line/);
+  assert.equal(preview.length, 201);
+  assert.equal(getToolResponsePreview('terminal', { operation_status: 'running', content: 'partial log' }), '');
+  assert.equal(getToolResponsePreview('terminal', { result: { token: 'structured-credential' } }), '');
 });
 
 test('resource preview text is not mistaken for a media content array', () => {
