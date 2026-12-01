@@ -81,6 +81,7 @@ test('RSI status labels and color groups match the approved HTML', () => {
   for (const value of ['idle', 'pending', 'stopped']) assert.equal(observationStatusTone(value), 'neutral');
   assert.equal(observationBusinessStatus('succeeded'), 'completed');
   assert.equal(observationBusinessStatus('waiting_platform'), 'running');
+  assert.equal(observationBusinessStatus('waiting'), 'waiting');
   assert.equal(observationBusinessStatus('cancelled'), 'stopped');
   assert.equal(observationBusinessStatus('new_backend_state'), 'pending');
 });
@@ -113,6 +114,7 @@ test('training bindings remain scoped to the selected stage', () => {
 test('stage details distinguish business and report states in Chinese', () => {
   assert.equal(observationReportMessage('数据准备', 'queued'), '数据准备尚未开始');
   assert.equal(observationReportMessage('数据准备', 'running'), '数据准备正在执行');
+  assert.equal(observationReportMessage('评估', 'waiting'), '评估已开始，等待后续任务');
   assert.equal(observationReportMessage('数据准备', 'needs_input'), '数据准备正在等待确认');
   assert.equal(observationReportMessage('数据准备', 'cancelled'), '数据准备已取消');
   assert.equal(observationReportMessage('数据准备', 'failed'), '数据准备执行失败');
@@ -142,7 +144,9 @@ test('the sidebar shows delivery waiting only for the current attempts of all st
   assert.equal(observationNodeStatus(overview, {
     ...node, business_status: 'waiting_analysis', delivery_status: 'pending',
   }, snapshot), 'waiting_delivery');
-  assert.equal(observationNodeStatus(overview, { ...node, business_status: 'succeeded', delivery_status: 'registering' }, snapshot), 'running');
+  assert.equal(observationNodeStatus(overview, { ...node, business_status: 'succeeded', delivery_status: 'registering' }, snapshot), 'waiting_analysis');
+  assert.equal(observationNodeStatus(overview, { ...node, business_status: 'waiting_analysis', delivery_status: 'registering' }, snapshot), 'waiting_analysis');
+  assert.equal(observationNodeStatus(overview, { ...node, business_status: 'waiting' }, snapshot), 'waiting');
   assert.equal(observationNodeStatus(overview, { ...node, business_status: 'succeeded', delivery_status: 'failed' }, snapshot), 'failed');
   assert.equal(observationNodeStatus({ ...overview, plan_sequence: 3 }, node, snapshot), 'running');
   assert.equal(observationNodeStatus(overview, { ...node, current_run_ids: ['p:a:1', 'p:b:1'] }, snapshot), 'running');

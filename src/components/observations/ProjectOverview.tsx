@@ -105,8 +105,7 @@ function ProjectObservationContent({ client, projectId, snapshot, options }: Pro
         const detail = details.length === 1 ? details[0] : undefined;
         const current = detail?.currentReport;
         const metric = module.id !== 'baseline' && current?.status === 'ready' ? observationHeadlineMetric(module.stageType, current.result?.metrics) : undefined;
-        const executionComplete = stages.length > 0 && stages.every(stage => stage.execution_complete);
-        const status = executionComplete ? 'completed' : overview ? moduleStatus(details.map(item => item.status)) : undefined;
+        const status = overview ? moduleStatus(details.map(item => item.status)) : undefined;
         const runCount = new Set(details.flatMap(detail => detail.bindings.map(binding => binding.task_id))).size;
         let keyMetric = <><strong>{formatMetric(metric?.value, metric?.unit)}</strong>{metric && <small>{metric.label}</small>}</>;
         if (module.id === 'dataset' && stages.length) {

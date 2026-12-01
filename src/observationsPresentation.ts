@@ -79,7 +79,7 @@ export function observationStatusTone(status: string): string {
 }
 export function observationBusinessStatus(status?: string): string {
   if (!status) return 'pending';
-  if (['idle', 'pending', 'stopped', 'needs_input', ...Object.values(statusGroups).flat()].includes(status)) return status === 'succeeded' ? 'completed' : status;
+  if (['idle', 'pending', 'waiting', 'stopped', 'needs_input', ...Object.values(statusGroups).flat()].includes(status)) return status === 'succeeded' ? 'completed' : status;
   if (['terminated', 'cancelled', 'abandoned', 'rejected'].includes(status)) return 'stopped';
   if (['preparing', 'waiting_platform', 'submitting', 'analyzing', 'waiting_analysis', 'waiting_artifacts', 'agent_completed', 'cancel_requested'].includes(status)) return 'running';
   if (status === 'reported') return 'completed';
@@ -88,6 +88,7 @@ export function observationBusinessStatus(status?: string): string {
 export function observationStageMessage(subject: string, status?: string): string {
   if (!status) return `正在读取${subject}状态`;
   if (status === 'pending' || status === 'idle') return `${subject}尚未开始`;
+  if (status === 'waiting') return `${subject}已开始，等待后续任务`;
   if (status === 'paused') return `${subject}已暂停`;
   if (status === 'cancelled') return `${subject}已取消`;
   if (status === 'stopped') return `${subject}已停止`;
@@ -119,7 +120,7 @@ export function observationNodeStatus(
   const status = node.business_status;
   if (status === 'succeeded' || status === 'waiting_analysis') {
     if (node.delivery_status === 'failed') return 'failed';
-    if (node.delivery_status === 'registering') return 'running';
+    if (node.delivery_status === 'registering') return 'waiting_analysis';
     if (node.delivery_status === 'pending') return 'waiting_delivery';
     if (status === 'waiting_analysis' && node.report_version_ids?.length) return 'report_ready_pending_analysis';
   }
