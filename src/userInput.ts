@@ -1,6 +1,15 @@
-import type { PendingUserInput, UserInputAnswer, FieldCorrection } from './types.ts';
+import type { PendingUserInput, UserInputAnswer, UserInputQuestion, FieldCorrection } from './types.ts';
 
 export type AnswerDraft = { kind: 'option' | 'text'; value: string; corrections?: FieldCorrection[] };
+
+export function answeredUserInput(details: unknown) {
+  if (typeof details !== 'object' || details === null || !('user_input' in details)) return;
+  const input = details.user_input;
+  if (typeof input !== 'object' || input === null || !('status' in input) || input.status !== 'answered'
+    || !('questions' in input) || !Array.isArray(input.questions)
+    || !('answers' in input) || !Array.isArray(input.answers)) return;
+  return { ...input, questions: input.questions as UserInputQuestion[], answers: input.answers as UserInputAnswer[] };
+}
 
 export function recommendedUserInputDrafts(
   request: PendingUserInput,

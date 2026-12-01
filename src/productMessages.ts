@@ -1,4 +1,5 @@
 import type { ConversationSnapshot, ExecutionNoticeLink, ProductContent, ProductEvent, TimelineItem, TimelineMessage, TimelineOperation } from './types';
+import { answeredUserInput } from './userInput.ts';
 
 export function pendingTimelineEvents(
   snapshot: ConversationSnapshot,
@@ -85,7 +86,13 @@ function applyOperationEvent(timeline: TimelineItem[], event: ProductEvent) {
   if (!starting) {
     if ('output' in event.payload) operation.output = content(output);
     else if ('content' in event.payload) operation.output = content(event.payload.content);
-    if ('details' in event.payload) operation.details = details;
+    if ('details' in event.payload) {
+      const input = operation.name === 'ask_user' ? answeredUserInput(operation.details) : undefined;
+      operation.details = input ? {
+        ...(typeof details === 'object' && details !== null && !Array.isArray(details) ? details : {}),
+        user_input: input,
+      } : details;
+    }
     if ('error_code' in event.payload) operation.error_code = typeof error_code === 'string' ? error_code : null;
     if (event.type !== 'operation.progress') {
       operation.status = event.type === 'operation.failed' ? 'failed' : 'completed';

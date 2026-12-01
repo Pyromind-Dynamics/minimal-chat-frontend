@@ -1,4 +1,5 @@
 import { groupSubagentOperations, subagentDisplay } from './subagentPresentation.ts';
+import { answeredUserInput } from './userInput.ts';
 import type {
   ActionEvent,
   BaseObservation,
@@ -6,6 +7,7 @@ import type {
   CondensationEvent,
   ContentItem,
   ConversationSnapshot,
+  MessageEvent,
   ObservationEvent,
   ProductContent,
   TimelineOperation,
@@ -53,6 +55,8 @@ export function snapshotToChatEvents(
       const history = runs.get(item.item_id);
       const { action, observation } = operationCard(item, history, related);
       events.push({ ...action, ...ownership }, { ...observation, ...ownership });
+      const exchange = inputExchangeMessage(item);
+      if (exchange) events.push({ ...exchange, ...ownership });
       continue;
     }
     if (item.kind === 'workflow') {
@@ -120,6 +124,33 @@ export function snapshotToChatEvents(
     });
   }
   return events;
+}
+
+function inputExchangeMessage(item: TimelineOperation): MessageEvent | undefined {
+  if (item.name !== 'ask_user') return;
+  const input = answeredUserInput(item.details);
+  if (!input) return;
+  const answers = new Map(input.answers.map(answer => [answer.question_id, answer]));
+  const exchanges = input.questions.flatMap(question => {
+    const answer = answers.get(question.id);
+    if (!answer) return [];
+    const selected = question.options?.find(option => option.id === answer.option_id);
+    const value = answer.text ?? selected?.label ?? answer.option_id;
+    if (!value) return [];
+    const corrections = ('corrections' in answer ? answer.corrections ?? [] : []).map(correction => {
+      const label = question.review_fields?.find(field => field.id === correction.field_id)?.label ?? correction.field_id;
+      return `${label}（${correction.expected_level}） ${correction.feedback}`;
+    });
+    return [{ id: question.id, prompt: question.prompt, answer: value, selectedOption: Boolean(answer.option_id), corrections }];
+  });
+  if (!exchanges.length) return;
+  return {
+    kind: 'MessageEvent', id: `${item.item_id}:exchange`, timestamp: '', source: 'agent', run_id: item.run_id,
+    user_input_exchange: exchanges,
+    llm_message: { role: 'assistant', content: exchanges.map(row => ({
+      type: 'text', text: [row.prompt, row.answer, ...row.corrections].join('\n'),
+    })) },
+  };
 }
 
 export function operationCard(item: TimelineOperation, history: TimelineOperation[] | undefined,

@@ -1,4 +1,4 @@
-import type { MessageEvent } from '../types';
+import type { MessageEvent, UserInputExchange } from '../types';
 import { ContentList } from './ContentList';
 
 const messageTimeFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -11,6 +11,9 @@ interface MessageBubbleProps {
 }
 
 export function MessageBubble({ event }: MessageBubbleProps) {
+  if (event.user_input_exchange?.length) {
+    return <UserInputHistoryCard exchanges={event.user_input_exchange} />;
+  }
   const isUser = event.source === 'user';
   const timestamp = Date.parse(event.timestamp);
   return (
@@ -41,4 +44,27 @@ export function MessageBubble({ event }: MessageBubbleProps) {
       )}
     </div>
   );
+}
+
+function UserInputHistoryCard({ exchanges }: { exchanges: UserInputExchange[] }) {
+  return <section aria-label="已回答的确认问题" className="mb-3 rounded-xl border border-slate-200 bg-white text-sm text-slate-900">
+    <header className="flex items-center justify-between gap-3 border-b border-slate-100 px-3 py-2">
+      <span className="font-medium">确认记录</span>
+      <span className="text-xs text-slate-500">已回答</span>
+    </header>
+    <dl className="divide-y divide-slate-100 px-3">
+      {exchanges.map(exchange => <div key={exchange.id} className="space-y-1.5 py-2.5">
+        <dt className="whitespace-pre-wrap wrap-anywhere leading-5">{exchange.prompt}</dt>
+        <dd className="flex items-start gap-2 rounded-md bg-slate-50 px-2.5 py-1.5 text-slate-700">
+          <span className="shrink-0 pt-0.5 text-xs font-medium text-slate-500">
+            {exchange.selectedOption ? '已选' : '回答'}
+          </span>
+          <div className="min-w-0 whitespace-pre-wrap wrap-anywhere">
+            <p>{exchange.answer}</p>
+            {exchange.corrections.map((text, index) => <p key={index} className="mt-1 text-xs">{text}</p>)}
+          </div>
+        </dd>
+      </div>)}
+    </dl>
+  </section>;
 }

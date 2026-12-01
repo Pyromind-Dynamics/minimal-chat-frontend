@@ -217,6 +217,56 @@ test('Main Agent project activity groups related calls and keeps live work separ
   ]);
 });
 
+test('answered ask_user renders one confirmation card in preparation and Main Agent history', async () => {
+  const asking = operation('confirmation', 2, 'run', {
+    name: 'ask_user',
+    details: { user_input: {
+      request_id: 'input-1', status: 'answered',
+      questions: [
+        { id: 'route', prompt: '选择训练方案？', options: [{ id: 'sft', label: '采用监督微调' }] },
+        { id: 'note', prompt: '还有补充吗？', options: [] },
+      ],
+      answers: [{ question_id: 'note', text: '固定验证集' }, { question_id: 'route', option_id: 'sft' }],
+    } },
+  });
+  const nextReply = { ...message('继续准备', 4, 'assistant', 'run'), project_reply: '继续准备' };
+  const state = snapshot([
+    { ...message('开始准备', 1, 'user', 'run'), turn_id: 'turn' }, asking, nextReply,
+  ], { through_seq: 4 });
+  const completed = projectTimelineEvents(state, [{
+    schema_version: 1, type: 'operation.completed', seq: 5, conversation_id: 'session', run_id: 'run',
+    event_id: 'answered', occurred_at: '2026-12-01T03:30:00Z',
+    payload: { operation_id: asking.item_id, details: { native_status: 'done' } },
+  }]);
+  const events = snapshotToChatEvents(completed);
+  const messages = publicChatEvents(events);
+  const { turns } = groupEchoMindTurns(messages, visibleExecutionEvents(events), completed);
+  assert.equal(turns.length, 1);
+  assert.deepEqual(turns[0].messages.map(event => event.id), [
+    '开始准备', 'confirmation:exchange', '继续准备',
+  ]);
+  const project = mainAgentProjectEntries(events, visibleExecutionEvents(events), mainAgentMessages(events));
+  const replies = project.flatMap(entry => entry.kind === 'reply' ? [entry.message] : []);
+  assert.deepEqual(replies.map(event => event.id), ['confirmation:exchange', '继续准备']);
+  assert.deepEqual(replies[0].user_input_exchange, [
+    { id: 'route', prompt: '选择训练方案？', answer: '采用监督微调', selectedOption: true, corrections: [] },
+    { id: 'note', prompt: '还有补充吗？', answer: '固定验证集', selectedOption: false, corrections: [] },
+  ]);
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const { ChatEventList } = await server.ssrLoadModule('/src/components/ChatPanel.tsx');
+    const html = renderToStaticMarkup(createElement(ChatEventList, {events: messages, requestOptions: {}}));
+    assert.match(html, /开始准备.*确认记录.*已回答.*选择训练方案？.*已选.*采用监督微调.*还有补充吗？.*回答.*固定验证集.*继续准备/);
+    assert.equal(html.match(/aria-label="已回答的确认问题"/g)?.length, 1);
+  } finally { await server.close(); }
+  const pending = snapshotToChatEvents(snapshot([
+    operation('pending', 1, 'run', { name: 'ask_user', details: { user_input: { status: 'pending' } } }),
+    operation('old', 2, 'run', { name: 'ask_user', details: { user_input: { status: 'answered' } } }),
+  ]));
+  assert.equal(publicChatEvents(pending).length, 0);
+});
+
 test('expanded Main Agent tool groups show responses while individual tool details remain collapsed', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false},
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});

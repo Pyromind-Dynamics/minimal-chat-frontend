@@ -37,6 +37,7 @@ export interface MessageEvent {
   run_id?: string | null;
   command_id?: string | null;
   project_reply?: boolean;
+  user_input_exchange?: UserInputExchange[];
   delivery_status?: PendingOutboundMessage['status'];
   awaiting_main_agent?: boolean;
   execution_notice?: ExecutionNoticeLink;
@@ -389,6 +390,14 @@ export interface PendingUserInput {
 export type UserInputAnswer =
   | { question_id: string; option_id: string; corrections?: FieldCorrection[]; text?: never }
   | { question_id: string; text: string; option_id?: never };
+
+export interface UserInputExchange {
+  id: string;
+  prompt: string;
+  answer: string;
+  selectedOption: boolean;
+  corrections: string[];
+}
 
 export type RespondToUserInput = (
   requestId: string,
