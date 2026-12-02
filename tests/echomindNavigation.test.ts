@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { latestActivityAt, newestActivityFirst, compactConversationId, conversationToRestore } from '../src/echomindNavigation.ts';
+import { latestActivityAt, newestActivityFirst, conversationToRestore } from '../src/echomindNavigation.ts';
 import type { ConversationSummary } from '../src/types.ts';
 
 const saved: ConversationSummary = {
@@ -25,9 +25,4 @@ test('navigation sorts by latest activity, falling back to creation for older re
   const unknown = { created_at: null, updated_at: null };
   assert.deepEqual([unknown, newerCreation, active].sort(newestActivityFirst), [active, newerCreation, unknown]);
   assert.equal(latestActivityAt(active.updated_at, newerCreation.created_at), active.updated_at);
-});
-
-test('conversation rows show both ends of a long ID and preserve short IDs', () => {
-  assert.equal(compactConversationId('a9939c7304c448d2abf343e4e326ad2e'), 'a9939c73…326ad2e');
-  assert.equal(compactConversationId('0123456789abcdef'), '0123456789abcdef');
 });

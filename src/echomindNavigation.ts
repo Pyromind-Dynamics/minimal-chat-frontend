@@ -22,10 +22,6 @@ export function newestActivityFirst(a: ActivityDates, b: ActivityDates) {
   return first === second ? 0 : second - first;
 }
 
-export function compactConversationId(id: string) {
-  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-7)}` : id;
-}
-
 export function conversationToRestore(conversations: ConversationSummary[], savedId: string | null) {
   return conversations.find(item => item.conversation_id === savedId)
     ?? conversations.toSorted(newestActivityFirst)[0];
