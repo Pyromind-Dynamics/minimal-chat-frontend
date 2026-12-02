@@ -33,6 +33,25 @@ test('stage states distinguish platform waiting, analysis and delivery', () => {
   assert.equal(executionProgressLabel({...run, state: 'succeeded', report_state: 'failed'}), '已成功 · 报告失败');
 });
 
+test('Dataset file details show label counts for a single class', async () => {
+  const server = await createServer({
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom',
+  });
+  try {
+    const {DatasetResultPanel} = await server.ssrLoadModule('/src/components/observations/DatasetResultPanel.tsx');
+    const html = renderToStaticMarkup(createElement(DatasetResultPanel, {files: [{
+      name: 'train', path: '/workspace/train.jsonl', size_bytes: 24, sample_count: 2,
+      distributions: {label: {pass: 2}},
+    }]})).replaceAll('<!-- -->', '');
+    assert.match(html, /24 B/);
+    assert.match(html, /2 条/);
+    assert.match(html, /aria-label="label 样本分布"/);
+    assert.match(html, /<th scope="row">pass<\/th><td>2<\/td>/);
+  } finally {
+    await server.close();
+  }
+});
+
 test('current stage workspace displays blocked artifact delivery without old controls', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
     server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
@@ -176,7 +195,7 @@ test('current stage workspace displays blocked artifact delivery without old con
   } finally { await server.close(); }
 });
 
-test('Main Agent interleaves public progress and collapsed tool activity before a platform task exists', async () => {
+test('Main Agent keeps current tools below sent progress and archives them after completion', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
     server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
@@ -196,7 +215,7 @@ test('Main Agent interleaves public progress and collapsed tool activity before 
       details: null, task_id: 'project-start', run_id: 'main-run',
     });
     const initialSnapshot = {
-      conversation_id: 'main', status: 'running', through_seq: 5, pending_inputs: [], pending_permissions: [],
+      conversation_id: 'main', status: 'running', active_run_id: 'main-run', through_seq: 6, pending_inputs: [], pending_permissions: [],
       capabilities: {read_only: false},
       project: {project_id: 'project', cluster: 'cn-east-1', plan: {goal: 'Prepare images', tasks: [], edges: [],
         stages: [{id: 'dataset', kind: 'dataset', name: 'Dataset', enabled: true}]}},
@@ -208,23 +227,37 @@ test('Main Agent interleaves public progress and collapsed tool activity before 
         kind: 'message', item_id: 'progress-second', role: 'assistant', project_reply: 'progress',
         content: [{type: 'text', text: 'PUBLIC_PROGRESS_SECOND'}], started_seq: 3, status: 'completed', task_id: 'project-start',
       }, operation('terminal', 'running', 4), {
+        kind: 'message', item_id: 'progress-third', role: 'assistant', project_reply: 'progress',
+        content: [{type: 'text', text: 'PUBLIC_PROGRESS_THIRD'}], started_seq: 5, status: 'completed', task_id: 'project-start',
+      }, {
         kind: 'message', item_id: 'private', role: 'assistant', content: [{type: 'text', text: 'PRIVATE_MODEL_REASONING'}],
-        started_seq: 5, status: 'completed', task_id: 'project-start',
+        started_seq: 6, status: 'completed', task_id: 'project-start',
       }],
     };
-    const html = renderToStaticMarkup(createElement(ChatProvider, {initialSnapshot},
+    const render = (state: typeof initialSnapshot) => renderToStaticMarkup(createElement(ChatProvider, {initialSnapshot: state},
       createElement(ProductPlanningChat, {client: {}, chatClient: {}, title: 'EchoMind', storageNamespace: 'test'})))
       .replaceAll('<!-- -->', '');
+    const html = render(initialSnapshot);
     const main = html.match(/<section aria-label="Main Agent 消息"[\s\S]*?<\/section>/)?.[0];
     assert.ok(main);
-    assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*工具返回 · READ_LINE_1 · READ_LINE_2.*PUBLIC_PROGRESS_SECOND.*正在运行命令…/);
-    assert.match(main, /执行中/);
+    assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*工具返回 · READ_LINE_1 · READ_LINE_2.*PUBLIC_PROGRESS_SECOND.*PUBLIC_PROGRESS_THIRD.*正在运行命令…/);
+    assert.equal(main.match(/data-tool-running-indicator/g)?.length, 1);
     const toolGroups = main.match(/<details\b[^>]*>.*?<\/details>/g) ?? [];
     assert.equal(toolGroups.length, 2);
     for (const group of toolGroups) assert.doesNotMatch(group, /<details[^>]*\bopen\b/);
     assert.doesNotMatch(main, /RUNNING_COMMAND|READ_COMMAND|RUNNING_LINE_1|RUNNING_LINE_2/);
     assert.doesNotMatch(html, /PRIVATE_MODEL_REASONING|Studio 任务 #|工具执行日志/);
     assert.match(html, /调试与发布/);
+
+    const settledTools = initialSnapshot.timeline.map(item => item.item_id === 'terminal' ? {...item, status: 'failed'} : item);
+    const streaming = render({...initialSnapshot, timeline: settledTools.map(item =>
+      item.item_id === 'progress-third' ? {...item, status: 'streaming'} : item)});
+    assert.match(streaming, /PUBLIC_PROGRESS_THIRD.*工具调用失败 1 次/);
+    const finished = render({...initialSnapshot, timeline: settledTools});
+    const history = finished.match(/<section aria-label="Main Agent 消息"[\s\S]*?<\/section>/)?.[0];
+    assert.ok(history);
+    assert.match(history, /PUBLIC_PROGRESS_SECOND.*工具调用失败 1 次.*PUBLIC_PROGRESS_THIRD/);
+    assert.doesNotMatch(history, /data-tool-running-indicator|正在运行命令/);
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
     else Reflect.deleteProperty(globalThis, 'window');

@@ -27,7 +27,7 @@ export function DatasetResultPanel({ files }: { files: ObservationDatasetFile[] 
         const dimension = name.toLowerCase();
         const entries = Object.values(counts);
         return entries.length > 0 && dimension !== 'category' &&
-          (['split', 'task'].includes(dimension) || entries.length !== 1 || entries[0] !== file.sample_count);
+          (['label', 'split', 'task'].includes(dimension) || entries.length !== 1 || entries[0] !== file.sample_count);
       });
       return <section key={file.path}>
         <strong>{file.name}</strong>

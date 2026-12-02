@@ -56,12 +56,14 @@ export function preparationChatEvents(events: ChatEvent[]): ChatEvent[] {
   }));
 }
 
-function isMainAgentMessage(event: ChatEvent): event is MessageEvent {
+type MainAgentMessage = Extract<ChatEvent, { kind: 'MessageEvent' }>;
+
+function isMainAgentMessage(event: ChatEvent): event is MainAgentMessage {
   return hasVisibleMessage(event) && (Boolean(event.user_input_exchange?.length) || isImmediateMessage(event)
     || (event.source === 'agent' && event.project_reply === true));
 }
 
-export function mainAgentMessages(events: ChatEvent[], activeRunId?: string | null, status?: ConversationSnapshot['status']): MessageEvent[] {
+export function mainAgentMessages(events: ChatEvent[], activeRunId?: string | null, status?: ConversationSnapshot['status']): MainAgentMessage[] {
   return events.filter(isMainAgentMessage).map(message => {
     if (!isImmediateMessage(message)) return message;
     const ended = activeRunId ? message.run_id !== activeRunId
@@ -80,14 +82,14 @@ export function mainAgentEvents(events: ChatEvent[]): ChatEvent[] {
 type MainAgentConversationEntry = { kind: 'conversation'; id: string; events: ChatEvent[]; tools: ChatEvent[] };
 
 type MainAgentEntry =
-  | { kind: 'reply'; message: MessageEvent }
+  | { kind: 'reply'; message: MainAgentMessage }
   | { kind: 'tools'; id: string; run: string; events: ChatEvent[] }
   | MainAgentConversationEntry;
 
 export function mainAgentProjectEntries(
   events: ChatEvent[],
   tools: ChatEvent[],
-  replies: MessageEvent[],
+  replies: MainAgentMessage[],
   preparation?: { messages: ChatEvent[]; tools: ChatEvent[] },
 ): MainAgentEntry[] {
   const visibleReplies = new Map(replies.map(message => [message.id, message]));
@@ -132,6 +134,67 @@ export function mainAgentProjectEntries(
     if (tool.turn_id) turns.get(tool.turn_id)?.tools.push(tool);
   }
   return entries;
+}
+
+function sentMessageKeys() {
+  const runs = new Set<string>();
+  const tasks = new Set<string>();
+  const turns = new Set<string>();
+  return {
+    add(message: MainAgentMessage) {
+      if (message.run_id) runs.add(message.run_id);
+      else if (message.task_id) tasks.add(message.task_id);
+      if (message.turn_id) turns.add(message.turn_id);
+    },
+    matches(action: Extract<ChatEvent, { kind: 'ActionEvent' }>) {
+      return Boolean((action.run_id && runs.has(action.run_id))
+        || (action.task_id && tasks.has(action.task_id))
+        || (action.turn_id && turns.has(action.turn_id)));
+    },
+  };
+}
+
+export function mainAgentToolbars(
+  entries: MainAgentEntry[], snapshot: ConversationSnapshot | null, status: ConversationSnapshot['status'],
+) {
+  const settledMessages = new Map(snapshot?.timeline.flatMap(item => item.kind === 'message'
+    ? [[item.item_id, item.status] as const] : []));
+  const isSent = (message: MainAgentMessage) => message.delivery_status !== 'pending'
+    && (settledMessages.get(message.id) ?? 'completed') === 'completed';
+  const sent = sentMessageKeys();
+  const laterReplies = sentMessageKeys();
+  for (const entry of entries) {
+    if (entry.kind === 'reply' && isSent(entry.message)) sent.add(entry.message);
+  }
+  const history: MainAgentEntry[] = [];
+  const live: ChatEvent[][] = [];
+  const active = !snapshot?.capabilities.read_only && ['running', 'waiting_for_input', 'waiting_for_confirmation'].includes(status);
+  const run = snapshot?.active_run_id;
+  const task = run ? snapshot?.task_runs?.[run]?.task_id : undefined;
+
+  for (const entry of entries.toReversed()) {
+    if (entry.kind !== 'tools') {
+      history.push(entry);
+      if (entry.kind === 'reply' && entry.message.source === 'agent' && isSent(entry.message)) laterReplies.add(entry.message);
+      continue;
+    }
+    const observations = observationsFor(entry.events);
+    const archived: ChatEvent[] = [];
+    const current: ChatEvent[] = [];
+    for (const action of entry.events) {
+      if (action.kind !== 'ActionEvent') continue;
+      const observation = observations.get(action.id);
+      const completed = observation && observation.observation.operation_status !== 'running';
+      const belongsToActiveRun = active && (!run || action.run_id === run || (!action.run_id && task && action.task_id === task));
+      const destination = belongsToActiveRun && (!completed || (run && !laterReplies.matches(action))) ? current
+        : completed && sent.matches(action) ? archived : undefined;
+      destination?.push(action);
+      if (observation) destination?.push(observation);
+    }
+    if (archived.length) history.push({ ...entry, events: archived });
+    if (current.length) live.push(current);
+  }
+  return { history: history.reverse(), live: live.reverse().flat() };
 }
 
 // Each stream owns its event IDs. Compare timestamps only across streams,
