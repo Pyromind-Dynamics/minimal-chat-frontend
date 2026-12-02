@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import type { PendingUserInput, RespondToUserInput, ReadInputHtml, ReadInputMedia } from '../types';
 import { HtmlView, InputPresentation } from './InputPresentation';
-import { buildUserInputAnswers, recommendedUserInputDrafts, type AnswerDraft } from '../userInput';
+import { buildUserInputAnswers, reviewSubmission, recommendedUserInputDrafts, type AnswerDraft } from '../userInput';
 
 export function UserInputCard({ request, conversationId, onRespond, readMedia, readHtml }: {
   request: PendingUserInput;
@@ -21,8 +21,9 @@ export function UserInputCard({ request, conversationId, onRespond, readMedia, r
   const busy = submitting !== null;
   const recommendedDrafts = recommendedUserInputDrafts(request);
   const recommendedCount = Object.keys(recommendedDrafts).length;
-  const answers = buildUserInputAnswers(request, drafts);
-  const completed = new Set(request.questions.filter((question) =>
+  const { questions, answers, label, showSummary } = reviewSubmission(request, drafts);
+  const combined = questions.length !== request.questions.length;
+  const completed = new Set(questions.filter((question) =>
     buildUserInputAnswers({ ...request, questions: [question] }, drafts) !== null,
   ).map((question) => question.id));
 
@@ -61,10 +62,10 @@ export function UserInputCard({ request, conversationId, onRespond, readMedia, r
           <p className="mt-1 text-xs leading-5 text-slate-500">回答后将继续相关任务。等待不会自动超时。</p>
         </div>
         <span role="status" aria-live="polite" className="shrink-0 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs tabular-nums text-slate-500">
-          已回答 {completed.size}/{request.questions.length}
+          已回答 {completed.size}/{questions.length}
         </span>
       </div>
-      {request.presentation && <InputPresentation presentation={request.presentation} requestId={request.request_id} readHtml={readHtml} readMedia={readMedia} />}
+      {!combined && request.presentation && <InputPresentation presentation={request.presentation} requestId={request.request_id} readHtml={readHtml} readMedia={readMedia} />}
       {recommendedCount > 0 && (
         <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 px-5 py-3 sm:px-6">
           <button type="button" disabled={busy}
@@ -79,7 +80,7 @@ export function UserInputCard({ request, conversationId, onRespond, readMedia, r
         </div>
       )}
       <fieldset disabled={busy} className="min-w-0 space-y-6 px-5 py-5 sm:px-6">
-        {request.questions.map((question, index) => {
+        {questions.map((question, index) => {
           const draft = drafts[question.id];
           const freeText = question.options.length === 0 || draft?.kind === 'text';
           const update = (value: AnswerDraft) => {
@@ -181,6 +182,7 @@ export function UserInputCard({ request, conversationId, onRespond, readMedia, r
           );
         })}
       </fieldset>
+      {showSummary && request.presentation && <InputPresentation presentation={request.presentation} requestId={request.request_id} readHtml={readHtml} readMedia={readMedia} />}
       <div className="sticky bottom-0 z-10 rounded-b-2xl border-t border-slate-100 bg-white/95 px-5 py-4 backdrop-blur-sm sm:px-6">
         {error && <p role="alert" className="mb-3 break-words rounded-xl border border-red-100 bg-red-50 px-3.5 py-3 text-xs leading-5 text-red-700">{error}</p>}
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -190,11 +192,11 @@ export function UserInputCard({ request, conversationId, onRespond, readMedia, r
           </button>
           <div className="ml-auto flex items-center gap-3">
             <span className={`text-xs ${answers ? 'text-indigo-600' : 'text-slate-500'}`}>
-              {answers ? '已答完，可以继续' : `还差 ${request.questions.length - completed.size} 题`}
+              {answers ? '已答完，可以继续' : `还差 ${questions.length - completed.size} 题`}
             </span>
             <button type="submit" disabled={busy || !answers}
               className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-sm font-medium text-white shadow-sm transition hover:bg-indigo-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 disabled:shadow-none">
-              {submitting === 'answered' ? '提交中…' : '提交全部答案'}<span aria-hidden="true">→</span>
+              {submitting === 'answered' ? '提交中…' : label}<span aria-hidden="true">→</span>
             </button>
           </div>
         </div>

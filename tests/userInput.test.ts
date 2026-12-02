@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildUserInputAnswers, recommendedUserInputDrafts } from '../src/userInput.ts';
+import { buildUserInputAnswers, reviewSubmission, recommendedUserInputDrafts } from '../src/userInput.ts';
 
 const request = {
   request_id: 'input-1',
@@ -69,4 +69,19 @@ test('a case requires its own verdict and an actionable correction for a rejecte
   assert.deepEqual(buildUserInputAnswers(cases, drafts)?.[1], {question_id: 'b', option_id: 'incorrect', corrections: [correction]});
   assert.equal(buildUserInputAnswers(cases, drafts)?.[3].option_id, 'needs_evidence');
   assert.deepEqual(recommendedUserInputDrafts(cases), {});
+});
+
+test('one submission conveys feedback or explicit final approval according to all verdicts', () => {
+  const action = {id:'action', prompt:'confirm', submit_if_all:'correct',
+    options:[{id:'approve',label:'确认并冻结此版 Reward'}, {id:'revise',label:'提交反馈'}]};
+  const row = {id:'a',prompt:'a',options:['correct','needs_evidence'].map(id=>({id,label:id}))};
+  const req = {...request,questions:[row,action]};
+  assert.equal(reviewSubmission(req, {}).answers,null);
+  const feedback = reviewSubmission(req, {a:{kind:'option',value:'needs_evidence'}});
+  assert.equal(feedback.showSummary,false);
+  assert.deepEqual(feedback.answers?.at(-1),{question_id:'action',option_id:'revise'});
+  const final = reviewSubmission(req, {a:{kind:'option',value:'correct'}});
+  assert.equal(final.showSummary,true);
+  assert.equal(final.label,'确认并冻结此版 Reward');
+  assert.deepEqual(final.answers?.at(-1),{question_id:'action',option_id:'approve'});
 });

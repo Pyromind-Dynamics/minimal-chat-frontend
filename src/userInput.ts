@@ -53,3 +53,16 @@ export function buildUserInputAnswers(
   }
   return answers;
 }
+
+export function reviewSubmission(request: PendingUserInput, drafts: Record<string, AnswerDraft>) {
+  const action = request.questions.at(-1);
+  if (!action?.submit_if_all) {
+    return { questions: request.questions, answers: buildUserInputAnswers(request, drafts), label: '提交全部答案', showSummary: false };
+  }
+  const questions = request.questions.slice(0, -1);
+  const answers = buildUserInputAnswers({ ...request, questions }, drafts);
+  const approved = !!answers && answers.every(a => a.option_id === action.submit_if_all);
+  const option = action.options[approved ? 0 : 1];
+  return { questions, answers: answers && [...answers, { question_id: action.id, option_id: option.id }],
+    label: option.label, showSummary: approved };
+}

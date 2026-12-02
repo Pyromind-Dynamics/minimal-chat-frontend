@@ -358,6 +358,7 @@ export interface ProductUsage {
 export interface ReviewField { id: string; label: string; levels: string[]; machine_level: string; previous_level?: string; reason: string }
 export interface FieldCorrection { field_id: string; expected_level: string; feedback: string }
 export interface UserInputQuestion {
+  submit_if_all?: string;
   evidence?: {path: string; sha256: string};
   review_revision?: string;
   overall_score?: number;

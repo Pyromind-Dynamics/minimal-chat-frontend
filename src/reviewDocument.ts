@@ -11,7 +11,7 @@ export function reviewDocument(html: string) {
       'svg', 'rect', 'circle', 'line', 'polyline', 'text', 'g',
     ],
     ALLOWED_ATTR: [
-      'class', 'id', 'style', 'src', 'alt', 'title', 'width', 'height', 'viewBox',
+      'class', 'id', 'style', 'src', 'alt', 'title', 'width', 'height', 'viewBox', 'preserveAspectRatio',
       'x', 'y', 'x1', 'x2', 'y1', 'y2', 'cx', 'cy', 'r', 'points', 'fill',
       'stroke', 'stroke-width', 'open',
     ],
