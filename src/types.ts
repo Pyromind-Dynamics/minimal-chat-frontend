@@ -427,6 +427,7 @@ export interface SubagentActivity {
 }
 
 export interface ConversationSnapshot {
+  project_identity?: { project_id: string; name: string | null; cluster: string | null } | null;
   preparation?: import('./preparation').PreparationView | null;
   project?: import('./preparation').ProjectView | null;
   schema_version: number;

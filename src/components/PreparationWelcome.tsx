@@ -7,7 +7,7 @@ export function PreparationWelcome() {
       <ol className="mt-8 grid gap-3 sm:grid-cols-3">
         {[
           ['01', '收集信息', '核对数据、模型和目标，查看基模预测。'],
-          ['02', '审阅计划', '查看 workflowPLAN，通过对话修改，确认后创建并启动。'],
+          ['02', '审阅计划', '查看 workflowPLAN，通过对话修改，确认后启动执行。'],
           ['03', '阶段执行', '在工作台查看各阶段的任务、执行状态和产物登记进度。'],
         ].map(([number, title, description]) => <li key={number} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <span className="text-xs font-semibold text-violet-600">{number}</span>

@@ -1,5 +1,6 @@
 import type { PreparationBaseline } from "../preparation";
 import './ProductPlanningChat.css';
+import { ProjectResourceLineage } from './ProjectResourceLineage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
 import { useChatContext } from '../ChatContext';
@@ -7,7 +8,7 @@ import { useProductEventStream } from '../hooks/useProductEventStream';
 import type { EchoMindChatClient, ProductClient } from '../productClient';
 import type { ConversationSnapshot, ConversationSummary, ProductEvent, SubagentActivity } from '../types';
 import type { ProjectSummary } from '../echomindContract';
-import { conversationActivityAt, latestActivityAt, newestActivityFirst, compactConversationId, conversationToRestore } from '../echomindNavigation';
+import { conversationActivityAt, latestActivityAt, newestActivityFirst, conversationToRestore } from '../echomindNavigation';
 import {
   loadRequestOverrides,
   saveRequestOverrides,
@@ -97,7 +98,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     || localStorage.getItem(`${storageNamespace}.userId`) || localStorage.getItem('minimal-chat.activeUserId') || '42');
   const [credentials, setCredentials] = useState<RequestOverrideFields>(loadRequestOverrides);
   const [credentialDraft, setCredentialDraft] = useState<RequestOverrideFields>(credentials);
-  const projectCluster = state.snapshot?.project?.cluster;
+  const projectCluster = state.snapshot?.project_identity?.cluster ?? state.snapshot?.project?.cluster;
   const options = useMemo<RequestOptions>(() => ({
     userId, cookie: credentials.cookie, xCluster: projectCluster ?? credentials.xCluster,
   }), [userId, credentials, projectCluster]);
@@ -149,9 +150,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       through_seq: snapshot.through_seq,
       created_at: snapshot.created_at,
       updated_at: latestActivityAt(snapshot.updated_at, chatUpdatedAt),
-      title: snapshot.project?.plan.goal ?? snapshot.preparation?.plan?.goal ?? null,
+      title: snapshot.project_identity?.name ?? snapshot.project?.plan.goal ?? snapshot.preparation?.plan?.goal ?? null,
       project_id: snapshot.project?.project_id ?? null,
-      cluster: snapshot.project?.cluster ?? null,
+      cluster: snapshot.project_identity?.cluster ?? snapshot.project?.cluster ?? null,
     };
     setConversations(current => {
       const existing = current.find(item => item.conversation_id === summary.conversation_id);
@@ -619,6 +620,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
 
   const snapshot = state.snapshot;
   const managerProject = snapshot?.project;
+  const identityId = snapshot?.project_identity?.project_id ?? managerProject?.project_id;
   const currentProjectId = managerProject ? selectedProjectId ?? managerProject.project_id : null;
   const selectedProject = projects.find(project => project.project_id === currentProjectId);
   const isManagerProject = currentProjectId?.replaceAll('-', '') === managerProject?.project_id.replaceAll('-', '');
@@ -773,7 +775,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         </div>
         {snapshot && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
           <span className="min-w-0">执行会话 ID <code className="select-all break-all">{snapshot.conversation_id}</code></span>
-          {managerProject?.project_id && <span className="min-w-0">项目 ID <code className="select-all break-all">{managerProject.project_id}</code></span>}
+          {identityId && <span className="min-w-0">{snapshot.project_identity?.name ?? (managerProject ? "项目" : "未命名项目")} · 项目 ID <code className="select-all break-all">{identityId}</code></span>}
+          {identityId && projectCluster && <ProjectResourceLineage key={identityId} projectId={identityId} client={client} options={options} />}
         </div>}
       </div>
       <div className="flex items-center gap-3 text-sm"><span>用户 {userId}</span><a href="./" className="text-blue-700">Workbench</a><button ref={newConversationButton} type="button" onClick={newConversation} disabled={busy || loading} className="rounded border px-3 py-1 disabled:opacity-40">新会话</button></div>
@@ -835,11 +838,12 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         {orderedConversations.length === 0 && <p>暂无对话</p>}
         <ul>
           {orderedConversations.map(item => {
-            const label = item.title ? `${item.conversation_id} · ${item.title}` : item.conversation_id;
+            const name = item.title?.trim() || '未命名项目';
+            const label = `${name} · ${item.conversation_id}`;
             return <li key={item.conversation_id} className="echomind-conversation-row">
               <button type="button" disabled={busy} aria-label={label} title={label} aria-current={item.conversation_id === state.conversationId}
                 onClick={() => selectConversation({ conversationId: item.conversation_id, projectId: item.project_id ?? undefined, cluster: item.cluster ?? undefined })}>
-                <span className="echomind-nav-title font-mono">{compactConversationId(item.conversation_id)}</span>
+                <span className="echomind-nav-title">{name}</span>
                 <ActivityDate value={conversationActivityAt(item)} />
               </button>
               <button type="button" className="echomind-conversation-delete" disabled={busy || loading}

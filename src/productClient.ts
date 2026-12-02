@@ -25,6 +25,8 @@ import type {
 } from './echomindRuntime';
 import type { CommandReceipt, ConversationSnapshot, ConversationSummary } from './types';
 
+export interface ExecutionResource { kind: string; resource_id: string; cluster: string }
+
 const READ_TIMEOUT_MS = 20_000;
 // Generation may recheck two Sandbox batches for up to three minutes each.
 const CONSOLIDATION_TIMEOUT_MS = 10 * 60_000;
@@ -142,6 +144,8 @@ export function createProductClient(path: string) {
     }, options),
     getPublication: (projectId: string, options: RequestOptions) => readProduct<PublishedGraph>(`${projectBase(projectId)}/publication`, options, '已发布流程'),
     reopenProject: (projectId: string, options: RequestOptions) => productRequest<FullProjectInfo>(`${projectBase(projectId)}/reopen`, { method: 'POST' }, options),
+    lineageResources: (id: string, options: RequestOptions, signal: AbortSignal) =>
+      readProduct<{ items: ExecutionResource[] }>(`${projectBase(id)}/lineage/resources`, options, '资源血缘', signal),
     lineageRuns: (id: string, options: RequestOptions, cursor: string | null = null, signal?: AbortSignal) => {
       const params = new URLSearchParams({limit: '25', ...(cursor ? {cursor} : {})});
       return readProduct<LineageRunPage>(`${projectBase(id)}/lineage/runs?${params}`, options, '轮次目录', signal);

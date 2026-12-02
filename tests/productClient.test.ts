@@ -32,6 +32,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'getPublication',
       'inputHtml',
       'inputMedia',
+      'lineageResources',
       'lineageRun',
       'lineageRuns',
       'list',
