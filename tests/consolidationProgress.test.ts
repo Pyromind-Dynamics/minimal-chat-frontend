@@ -4,7 +4,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import {latestGraphConsolidationJob, type ConsolidationJob, type ConsolidationReview, type ConsolidationState} from '../src/echomindRuntime.ts';
-import {repairPlatformTasks, repairStage} from '../src/consolidationProgress.ts';
+import {consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest} from '../src/consolidationProgress.ts';
 
 function state(): ConsolidationState {
   const job = (id: string, plan: number, created: string): ConsolidationJob => ({
@@ -28,6 +28,21 @@ test('consolidation progress selects the newest job within the current plan', ()
   const snapshot = state();
   assert.equal(latestGraphConsolidationJob(snapshot)?.job_id, 'current');
   assert.equal(latestGraphConsolidationJob({...snapshot, plan_sequence: 3}), null);
+});
+
+test('reopening an interrupted generation reads the same task selection without submitting again', () => {
+  const taskIds = {dataset: '1601', train: '1602', eval: '1604'};
+  const restored = restoreConsolidationRequest(JSON.stringify({taskIds, reviewOnly: false, retryCommandId: 'old-attempt'}));
+  assert.ok(restored);
+  assert.deepEqual(restored, {taskIds, reviewOnly: true});
+  assert.equal(consolidationRequestMode(restored.reviewOnly, null, false), 'review');
+  assert.equal(consolidationRequestMode(restored.reviewOnly, false, false), 'review');
+  assert.equal(consolidationRequestMode(restored.reviewOnly, true, true), 'review');
+  assert.deepEqual(restoreConsolidationRequest(JSON.stringify(restored)), restored);
+  assert.equal(consolidationRequestMode(false, null, false), null);
+  assert.equal(consolidationRequestMode(false, false, false), 'generate');
+  assert.equal(consolidationRequestMode(false, true, false), 'background');
+  assert.equal(restoreConsolidationRequest('{"taskIds":{"unknown":"1"},"reviewOnly":false}'), null);
 });
 
 test('a repair owns its submitted tasks and callback continuations, independently of other runs', () => {

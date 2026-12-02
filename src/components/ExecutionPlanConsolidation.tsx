@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../api';
 import { latestGraphConsolidationJob, type ConsolidationGeneration, type ConsolidationJob, type ConsolidationReview, type ConsolidationState, type ConsolidationTaskIds, type DatasetReplayEvidence, type FullProjectInfo, type RuntimeContractUpgradeDraft } from '../echomindRuntime';
 import type { ProductClient } from '../productClient';
-import { CONSOLIDATION_STAGES as STAGES, repairPlatformTasks, repairStage } from '../consolidationProgress';
+import { CONSOLIDATION_STAGES as STAGES, consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest } from '../consolidationProgress';
 import type { ConversationSnapshot } from '../types';
 
 const LABELS = {dataset: 'Dataset', train: 'Train', eval: 'Eval'};
@@ -90,21 +90,17 @@ interface GenerationRequest {
   taskIds: ConsolidationTaskIds;
   reviewOnly: boolean;
   retryCommandId?: string;
-  restored?: boolean;
 }
 
 function savedRequest(key: string): GenerationRequest | null {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(key) ?? 'null');
-    if (!saved || typeof saved.reviewOnly !== 'boolean' || !saved.taskIds
-      || !Object.entries(saved.taskIds).every(([stage, id]) => STAGES.some(name => name === stage) && typeof id === 'string')) return null;
-    return { taskIds: saved.taskIds, reviewOnly: saved.reviewOnly, restored: true };
+    return restoreConsolidationRequest(sessionStorage.getItem(key));
   } catch { return null; }
 }
 
-function remember(key: string, request: GenerationRequest | null) {
+function remember(key: string, taskIds: ConsolidationTaskIds | null) {
   try {
-    if (request) sessionStorage.setItem(key, JSON.stringify({taskIds: request.taskIds, reviewOnly: request.reviewOnly}));
+    if (taskIds) sessionStorage.setItem(key, JSON.stringify({taskIds, reviewOnly: true}));
     else sessionStorage.removeItem(key);
   } catch { /* Generation can continue when browser storage is disabled. */ }
 }
@@ -169,7 +165,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
         const state = await client.consolidationJobs(projectId, options, controller.signal);
         if (controller.signal.aborted) return;
         setServerManaged(true);
-        if (!request || request.restored) setGoalState(state);
+        if (!request || request.reviewOnly) setGoalState(state);
         setProgressError('');
         const job = latestGraphConsolidationJob(state);
         if (job && !selectionDirty && !request) setTaskIds(job.task_ids);
@@ -189,44 +185,41 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
     return () => { clearTimeout(timer); controller.abort(); };
   }, [client, projectId, options, request, selectionDirty]);
 
+  const requestMode = request ? consolidationRequestMode(request.reviewOnly, serverManaged, disabled) : null;
   useEffect(() => {
-    if (!request || disabled || serverManaged === null) return;
-    if (request.restored && serverManaged) {
-      setRequest(null);
-      return;
-    }
+    if (!request || !requestMode) return;
     const controller = new AbortController();
-    const reviewOnly = request.reviewOnly;
     let selected = request.taskIds;
     let retryId = request.retryCommandId;
     async function check() {
       try {
-        const result = reviewOnly
+        const result = requestMode === 'review'
           ? {review: await client.reviewConsolidation(projectId, selected, options, true), repair: null}
-          : await client.generateConsolidation(projectId, selected, options, retryId, controller.signal, serverManaged === true);
+          : await client.generateConsolidation(projectId, selected, options, retryId, controller.signal, requestMode === 'background');
         if (controller.signal.aborted) return;
         retryId = undefined;
         selected = Object.fromEntries(STAGES.map(stage => [stage, result.review.context.evidence[stage].task_id]));
         setTaskIds(selected);
         setReview(result.review);
         setRepair(result.repair);
-        remember(storageKey, {taskIds: selected, reviewOnly: !result.repair});
-        if (serverManaged !== true && (result.repair?.status === 'working' || result.repair?.status === 'needs_input')) {
+        remember(storageKey, selected);
+        if (requestMode === 'generate' && (result.repair?.status === 'working' || result.repair?.status === 'needs_input')) {
           timer = setTimeout(() => void check(), 8_000);
         } else {
           setRequest(null);
         }
       } catch (failure) {
         if (controller.signal.aborted) return;
+        remember(storageKey, null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setRequest(null);
       }
     }
     let timer = setTimeout(() => void check(), 0);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [client, projectId, storageKey, options, disabled, request, serverManaged]);
+  }, [client, projectId, storageKey, options, request, requestMode]);
 
-  const visibleGoalState = selectionDirty || request && !request.restored ? null : goalState;
+  const visibleGoalState = selectionDirty || request && !request.reviewOnly ? null : goalState;
   const currentJob = visibleGoalState ? latestGraphConsolidationJob(visibleGoalState) : null;
   const review = currentJob ? currentJob.review ?? null : generatedReview;
   const blocked = disabled || !!request || applying || !!currentJob && ACTIVE_JOB_STATES.has(currentJob.status);
@@ -240,7 +233,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
     if (blocked) return;
     const next = {taskIds, reviewOnly: false, retryCommandId};
     setSelectionDirty(false);
-    remember(storageKey, next);
+    remember(storageKey, taskIds);
     setError('');
     setGoalState(null);
     setReview(null);
@@ -278,7 +271,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
   return <section aria-label="研发成果转执行方案" className="mt-4 space-y-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
     <h4 className="text-sm font-semibold">从研发成果生成执行方案</h4>
     <ConsolidationProgress state={visibleGoalState} review={review} repair={repair} externalTasks={externalTasks}
-      requestLabel={request && !review && !repair ? disabled ? '等待当前操作完成' : request.reviewOnly ? '正在读取审阅结果' : '正在核对研发记录和产物' : undefined}
+      requestLabel={request && !review && !repair ? request.reviewOnly ? '正在读取审阅结果' : disabled ? '等待当前操作完成' : '正在核对研发记录和产物' : undefined}
       canApply={!!canApply} disabled={controlling || applying} onControl={(job, action) => void controlJob(job, action)} />
     {progressError && <p role="alert" className="text-xs text-red-800">{progressError}</p>}
     <details className="text-xs">
@@ -318,7 +311,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
       {canApply
         ? <button type="button" disabled={blocked} className={`${BUTTON} border-blue-700 bg-blue-700 text-white`} onClick={() => void apply()}>{applying ? '正在采用…' : '确认采用执行方案'}</button>
         : <button type="button" disabled={blocked} className={`${BUTTON} bg-white text-blue-800`} onClick={start}>
-          {request ? '生成与验证进行中' : retryCommandId ? '重试该节点' : error || repair?.status === 'blocked' ? '重新检查执行方案' : '生成并验证执行方案'}
+          {request ? request.reviewOnly ? '正在读取执行方案' : '生成与验证进行中' : retryCommandId ? '重试该节点' : error || repair?.status === 'blocked' ? '重新检查执行方案' : '生成并验证执行方案'}
         </button>}
     </div>
   </section>;

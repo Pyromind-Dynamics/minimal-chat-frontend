@@ -1,8 +1,26 @@
-import type { ConsolidationGeneration, ConsolidationJob, ConsolidationStage } from './echomindRuntime';
+import type { ConsolidationGeneration, ConsolidationJob, ConsolidationStage, ConsolidationTaskIds } from './echomindRuntime';
 import type { ConversationSnapshot } from './types';
 
 type ExternalTask = NonNullable<ConversationSnapshot['external_tasks']>[number];
 export const CONSOLIDATION_STAGES = ['dataset', 'train', 'eval'] as const;
+
+export function restoreConsolidationRequest(serialized: string | null): {taskIds: ConsolidationTaskIds; reviewOnly: true} | null {
+  try {
+    const saved = JSON.parse(serialized ?? 'null');
+    if (!saved || typeof saved.reviewOnly !== 'boolean' || !saved.taskIds
+      || typeof saved.taskIds !== 'object' || Array.isArray(saved.taskIds)
+      || !Object.entries(saved.taskIds).every(([stage, id]) => CONSOLIDATION_STAGES.some(name => name === stage) && typeof id === 'string')) return null;
+    return {taskIds: saved.taskIds, reviewOnly: true};
+  } catch {
+    return null;
+  }
+}
+
+export function consolidationRequestMode(reviewOnly: boolean, serverManaged: boolean | null, disabled: boolean) {
+  if (reviewOnly) return 'review';
+  if (disabled || serverManaged === null) return null;
+  return serverManaged ? 'background' : 'generate';
+}
 
 export function repairStage(job: ConsolidationJob | null, repair: ConsolidationGeneration['repair']): ConsolidationStage | undefined {
   if (!job) return repair?.stage;
