@@ -7,7 +7,7 @@ import { useProductEventStream } from '../hooks/useProductEventStream';
 import type { EchoMindChatClient, ProductClient } from '../productClient';
 import type { ConversationSnapshot, ConversationSummary, ProductEvent, SubagentActivity } from '../types';
 import type { ProjectSummary } from '../echomindContract';
-import { conversationActivityAt, latestActivityAt, newestActivityFirst, projectsByConversationActivity, resolveEchoMindSelection } from '../echomindNavigation';
+import { conversationActivityAt, latestActivityAt, newestActivityFirst, compactConversationId, conversationToRestore } from '../echomindNavigation';
 import {
   loadRequestOverrides,
   saveRequestOverrides,
@@ -107,7 +107,6 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const orderedConversations = useMemo(() => conversations.toSorted(newestActivityFirst), [conversations]);
-  const orderedProjects = useMemo(() => projectsByConversationActivity(projects, conversations), [projects, conversations]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [runtimeWorkbench, setRuntimeWorkbench] = useState<RuntimeWorkbenchLocation | null>(null);
   const [snapshotRefreshFailed, setSnapshotRefreshFailed] = useState(false);
@@ -125,7 +124,6 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [afterSeq, setAfterSeq] = useState(0);
   const [hasConnected, setHasConnected] = useState(false);
   const selectedKey = `${storageNamespace}.${userId}.selected`;
-  const selectedProjectKey = `${storageNamespace}.${userId}.project`;
   const newKey = `${storageNamespace}.${userId}.new`;
   const activeId = useRef<string | null>(null);
   const deletedConversations = useRef(new Set<string>());
@@ -219,10 +217,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     return pending;
   }, [apply, client, loading, openError, options]);
 
-  const refreshProjects = useCallback(async () => {
-    const items = (await client.listProjects(navigationOptions))
+  const refreshProjects = useCallback(async (signal?: AbortSignal) => {
+    const items = (await client.listProjects(navigationOptions, signal))
       .filter(item => !deletedConversations.current.has(item.conversation_id));
-    setProjects(items);
+    if (!signal?.aborted) setProjects(items);
     return items;
   }, [client, navigationOptions]);
 
@@ -281,15 +279,13 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       const runtime = projectId && selection.runtime?.projectId === projectId ? selection.runtime : null;
       setRuntimeWorkbench(runtime);
       updateWorkbenchUrl(projectId, id, runtime);
-      if (projectId) localStorage.setItem(selectedProjectKey, projectId);
-      else localStorage.removeItem(selectedProjectKey);
       localStorage.setItem(selectedKey, id); localStorage.removeItem(newKey);
     } catch (failure) {
       if (!signal.aborted) setOpenError(String(failure));
     } finally {
       if (!signal.aborted) setLoading(false);
     }
-  }, [apply, chatClient, client, dispatch, navigationOptions, newKey, resetRequests, selectedKey, selectedProjectKey]);
+  }, [apply, chatClient, client, dispatch, navigationOptions, newKey, resetRequests, selectedKey]);
 
   const selectConversation = (selection: ConversationSelection & { conversationId: string }) => {
     const alreadySelected = loading
@@ -312,10 +308,21 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       ? { projectId, preferredDebugRunId: params.get('debugRun') || undefined }
       : undefined;
     const initialGeneration = generation.current;
-    const listed = client.list(navigationOptions, signal).then(items => {
-      if (!signal.aborted) setConversations(current => {
-        const byId = new Map(items.filter(item => !deletedConversations.current.has(item.conversation_id))
-          .map(item => [item.conversation_id, item]));
+    if (!didRestore.current && (conversationId || projectId)) {
+      queueMicrotask(() => {
+        if (signal.aborted || generation.current !== initialGeneration) return;
+        didRestore.current = true;
+        void open({ conversationId, projectId, runtime });
+      });
+    }
+    void refreshProjects(signal).catch(failure => {
+      if (!signal.aborted) console.warn('Project list refresh failed:', messageOf(failure));
+    });
+    void client.list(navigationOptions, signal).then(items => {
+      if (signal.aborted) return;
+      const visible = items.filter(item => !deletedConversations.current.has(item.conversation_id));
+      setConversations(current => {
+        const byId = new Map(visible.map(item => [item.conversation_id, item]));
         for (const item of current) {
           const listed = byId.get(item.conversation_id);
           const latest = !listed || item.through_seq >= listed.through_seq ? item : listed;
@@ -325,40 +332,22 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         }
         return [...byId.values()];
       });
-      return items.filter(item => !deletedConversations.current.has(item.conversation_id));
-    });
-    const projectsListed = client.listProjects(navigationOptions, signal).then(items => {
-      const visible = items.filter(item => !deletedConversations.current.has(item.conversation_id));
-      if (!signal.aborted) setProjects(visible);
-      return visible;
-    });
-
-    if (!didRestore.current && (conversationId || projectId)) {
-      queueMicrotask(() => {
-        if (signal.aborted || generation.current !== initialGeneration) return;
-        didRestore.current = true;
-        void open({ conversationId, projectId, runtime });
-      });
-    }
-    void Promise.allSettled([listed, projectsListed]).then(([conversationsResult, projectsResult]) => {
-      if (signal.aborted || didRestore.current || generation.current !== initialGeneration) return;
+      if (didRestore.current || generation.current !== initialGeneration) return;
       didRestore.current = true;
       if (localStorage.getItem(newKey)) return;
-      const selection = resolveEchoMindSelection({
-        savedProjectId: localStorage.getItem(selectedProjectKey),
-        savedConversationId: localStorage.getItem(selectedKey),
-        projects: projectsResult.status === 'fulfilled' ? projectsResult.value : [],
-        conversations: conversationsResult.status === 'fulfilled' ? conversationsResult.value.toSorted(newestActivityFirst) : [],
-      });
+      const selection = conversationToRestore(visible, localStorage.getItem(selectedKey));
       if (selection) void open({
-        conversationId: selection.conversationId,
-        projectId: selection.project?.project_id,
-        cluster: selection.project?.cluster,
+        conversationId: selection.conversation_id,
+        projectId: selection.project_id ?? undefined,
+        cluster: selection.cluster ?? undefined,
       });
-      else if (conversationsResult.status === 'rejected') setError(String(conversationsResult.reason));
+    }).catch(failure => {
+      if (!signal.aborted && !didRestore.current && generation.current === initialGeneration && !localStorage.getItem(newKey)) {
+        setError(messageOf(failure));
+      }
     });
     return () => controller.abort();
-  }, [client, navigationOptions, open, storageNamespace, userId, selectedKey, selectedProjectKey, newKey]);
+  }, [client, navigationOptions, open, refreshProjects, storageNamespace, userId, selectedKey, newKey]);
 
   useEffect(() => resetRequests, [resetRequests]);
 
@@ -515,7 +504,6 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     setLoading(false);
     setOpenError(null);
     localStorage.removeItem(selectedKey);
-    localStorage.removeItem(selectedProjectKey);
     localStorage.setItem(newKey, '1');
     updateWorkbenchUrl(null, null);
     dispatch({ type: 'RESET_CONVERSATION' });
@@ -584,10 +572,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         await refresh();
         const items = await refreshProjects();
         const current = items.find(item => item.conversation_id === id);
-        if (current) {
-          localStorage.setItem(selectedProjectKey, current.project_id);
-          updateWorkbenchUrl(current.project_id, current.conversation_id);
-        }
+        if (current && activeId.current === id) updateWorkbenchUrl(current.project_id, id);
       }).catch(failure => { setError(messageOf(failure)); void refresh().catch(() => undefined); }).finally(() => setBusy(false));
   };
 
@@ -788,8 +773,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
               <span className="sr-only">{state.conversationId ? '切换会话…' : '加载会话…'}</span></>}
           </span>
         </div>
-        {state.conversationId && <div className="text-xs text-slate-500">
-          执行会话 ID <code className="select-all break-all">{state.conversationId}</code>
+        {snapshot && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+          <span className="min-w-0">执行会话 ID <code className="select-all break-all">{snapshot.conversation_id}</code></span>
+          {managerProject?.project_id && <span className="min-w-0">项目 ID <code className="select-all break-all">{managerProject.project_id}</code></span>}
         </div>}
       </div>
       <div className="flex items-center gap-3 text-sm"><span>用户 {userId}</span><a href="./" className="text-blue-700">Workbench</a><button ref={newConversationButton} type="button" onClick={newConversation} disabled={busy || loading} className="rounded border px-3 py-1 disabled:opacity-40">新会话</button></div>
@@ -847,46 +833,28 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     <div className="rsi-content-with-sidebar">
     <main className="echomind-workbench grid min-h-0 flex-1">
       <nav aria-label="EchoMind 导航" className="echomind-navigation">
-        <section className="echomind-nav-column" aria-label="对话">
-          <h2>对话 <span>{orderedConversations.length}</span></h2>
-          {orderedConversations.length === 0 && <p>暂无对话</p>}
-          <ul>
-            {orderedConversations.map(item => {
-              const label = item.title || item.conversation_id.slice(0, 12);
-              return <li key={item.conversation_id} className="echomind-conversation-row">
-                <button type="button" disabled={busy} aria-current={item.conversation_id === state.conversationId}
-                  onClick={() => selectConversation({ conversationId: item.conversation_id, projectId: item.project_id ?? undefined, cluster: item.cluster ?? undefined })}>
-                  <span className="echomind-nav-title" title={label}>{label}</span>
-                  <span className="echomind-nav-meta"><ActivityDate value={conversationActivityAt(item)} /></span>
-                </button>
-                <button type="button" className="echomind-conversation-delete" disabled={busy || loading}
-                  title="删除会话" aria-label={`删除会话 ${label}`}
-                  onClick={() => { setDeleteTarget(item); setDeleteError(null); }}>
-                  <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5" />
-                  </svg>
-                </button>
-              </li>;
-            })}
-          </ul>
-        </section>
-        <section className="echomind-nav-column" aria-label="Project">
-          <h2>Project <span>{orderedProjects.length}</span></h2>
-          {orderedProjects.length === 0 && <p>暂无 Project</p>}
-          <ul>
-            {orderedProjects.map(({ project, updated_at }) => <li key={project.project_id}>
-              <button type="button" disabled={busy} aria-current={project.project_id === currentProjectId}
-                onClick={() => selectConversation({ conversationId: project.conversation_id, projectId: project.project_id, cluster: project.cluster })}>
-                <span className="echomind-nav-title" title={project.name}>{project.name}{project.name.endsWith(' (Runtime Contract)') && <span className="ml-1 rounded bg-emerald-100 px-1 text-[10px] text-emerald-800">副本</span>}</span>
-                <span className="echomind-nav-meta">
-                  <span title={`${project.cluster} · ${project.node_count} 节点`}>{project.lifecycle === 'development' ? '开发中' : '已发布'}</span>
-                  <ActivityDate value={updated_at} />
-                </span>
+        <h2>对话 <span>{orderedConversations.length}</span></h2>
+        {orderedConversations.length === 0 && <p>暂无对话</p>}
+        <ul>
+          {orderedConversations.map(item => {
+            const label = item.title ? `${item.conversation_id} · ${item.title}` : item.conversation_id;
+            return <li key={item.conversation_id} className="echomind-conversation-row">
+              <button type="button" disabled={busy} aria-label={label} title={label} aria-current={item.conversation_id === state.conversationId}
+                onClick={() => selectConversation({ conversationId: item.conversation_id, projectId: item.project_id ?? undefined, cluster: item.cluster ?? undefined })}>
+                <span className="echomind-nav-title font-mono">{compactConversationId(item.conversation_id)}</span>
+                <ActivityDate value={conversationActivityAt(item)} />
               </button>
-            </li>)}
-          </ul>
-        </section>
+              <button type="button" className="echomind-conversation-delete" disabled={busy || loading}
+                title="删除会话" aria-label={`删除会话 ${label}`}
+                onClick={() => { setDeleteTarget(item); setDeleteError(null); }}>
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5m4-5v5" />
+                </svg>
+              </button>
+            </li>;
+          })}
+        </ul>
       </nav>
       <section key={workspaceKey} inert={workspaceUnavailable} aria-busy={loading || undefined}
         className={`flex min-w-0 flex-col ${isProject ? 'echomind-project-workspace min-h-0' : 'min-h-[480px] lg:min-h-0'}`}>

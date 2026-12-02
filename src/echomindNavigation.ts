@@ -1,4 +1,3 @@
-import type { ProjectSummary } from './echomindContract';
 import type { ConversationSummary } from './types';
 
 type ActivityDates = { updated_at?: string | null; created_at?: string | null };
@@ -23,61 +22,11 @@ export function newestActivityFirst(a: ActivityDates, b: ActivityDates) {
   return first === second ? 0 : second - first;
 }
 
-export function projectsByConversationActivity(
-  projects: ProjectSummary[],
-  conversations: (ActivityDates & Pick<ConversationSummary, 'conversation_id'>)[],
-) {
-  const byId = new Map(conversations.map(item => [item.conversation_id, item]));
-  return projects.map(project => {
-    const conversation = byId.get(project.conversation_id);
-    const activity = conversation && conversationActivityAt(conversation);
-    return {
-      project,
-      updated_at: activityTime(activity) === -Infinity ? conversationActivityAt(project) : activity,
-    };
-  }).sort(newestActivityFirst);
+export function compactConversationId(id: string) {
+  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-7)}` : id;
 }
 
-export interface EchoMindSelection {
-  project: ProjectSummary | null;
-  conversationId: string;
-}
-
-export function resolveEchoMindSelection({
-  urlProjectId,
-  savedProjectId,
-  urlConversationId,
-  savedConversationId,
-  projects,
-  conversations,
-}: {
-  urlProjectId?: string | null;
-  savedProjectId?: string | null;
-  urlConversationId?: string | null;
-  savedConversationId?: string | null;
-  projects: ProjectSummary[];
-  conversations: Pick<ConversationSummary, 'conversation_id'>[];
-}): EchoMindSelection | null {
-  const projectsById = new Map(projects.map(project => [project.project_id, project]));
-  for (const projectId of [urlProjectId, savedProjectId]) {
-    const project = projectId ? projectsById.get(projectId) : undefined;
-    if (project) {
-      return { project, conversationId: project.conversation_id };
-    }
-  }
-
-  const conversationsById = new Map(
-    conversations.map(conversation => [conversation.conversation_id, conversation]),
-  );
-  for (const conversationId of [urlConversationId, savedConversationId]) {
-    const conversation = conversationId
-      ? conversationsById.get(conversationId)
-      : undefined;
-    if (conversation) {
-      return { project: null, conversationId: conversation.conversation_id };
-    }
-  }
-
-  const first = conversations[0];
-  return first ? { project: null, conversationId: first.conversation_id } : null;
+export function conversationToRestore(conversations: ConversationSummary[], savedId: string | null) {
+  return conversations.find(item => item.conversation_id === savedId)
+    ?? conversations.toSorted(newestActivityFirst)[0];
 }
