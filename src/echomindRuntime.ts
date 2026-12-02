@@ -123,7 +123,9 @@ export type ConsolidationTaskIds = Partial<Record<ConsolidationStage, string>>;
 
 export interface DatasetReplayEvidence {
   batch_label_source?: 'dataset' | 'collection' | null;
+  batch_validation_source?: 'none' | 'batch' | 'fixed' | null;
   fixed_validation_path?: string | null;
+  local_run_ids?: string[];
   source_kinds: string[];
   val_rows?: number[];
 }
@@ -147,6 +149,7 @@ export interface ConsolidationReview {
     status: 'ready' | 'blocked';
     verification?: 'static' | 'replayed' | null;
     verification_task_ids?: string[];
+    verification_local_run_ids?: string[];
   }>;
   assets?: Record<string, unknown> & { dataset_replay?: DatasetReplayEvidence };
 }

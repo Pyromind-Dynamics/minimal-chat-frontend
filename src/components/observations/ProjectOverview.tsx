@@ -50,7 +50,7 @@ function projectPhase(stages: ObservationOverview['nodes']): string {
 
 function moduleStatus(businessStatuses: string[]): string {
   const statuses = businessStatuses.map(status =>
-    ['waiting_analysis', 'waiting_delivery', 'report_ready_pending_analysis'].includes(status)
+    ['waiting_receipt', 'waiting_analysis', 'waiting_delivery', 'report_ready_pending_analysis'].includes(status)
       ? 'waiting' : observationBusinessStatus(status));
   if (statuses.length && statuses.every(status => status === 'completed')) return 'completed';
   return ['failed', 'stopped', 'needs_input', 'running', 'waiting'].find(status => statuses.includes(status)) ?? 'pending';

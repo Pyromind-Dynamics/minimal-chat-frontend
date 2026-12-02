@@ -18,7 +18,7 @@ import { ChatEventList, ChatPanel } from './ChatPanel';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
 import { MessageInput } from './MessageInput';
-import { ECHOMIND_MESSAGE_PLACEHOLDER, isImmediateMessage, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
+import { ECHOMIND_MESSAGE_PLACEHOLDER, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, preparationChatEvents, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
 import { summarizeToolActivity } from '../toolActivityPresentation';
 import { pausedProjectAction, snapshotToChatEvents } from '../productSnapshot';
 import { EchoMindAgentChat } from './EchoMindAgentChat';
@@ -678,9 +678,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   ), [isProject, state.events]);
   const conversationExecutionEvents = useMemo(() => executionEvents.filter(event =>
     event.kind === 'ActionEvent' || event.kind === 'ObservationEvent'), [executionEvents]);
-  const preparationMessages = useMemo(() => publicChatEvents(state.events.filter(event => !event.task_id && !isImmediateMessage(event)
-    && (event.kind !== 'MessageEvent' || !event.project_reply))),
-    [state.events]);
+  const preparationMessages = useMemo(() => preparationChatEvents(state.events), [state.events]);
   const projectMessages = useMemo(() => mainAgentMessages(state.events, state.snapshot?.active_run_id, state.status),
     [state.events, state.snapshot?.active_run_id, state.status]);
   const projectTools = useMemo(() => splitPreparationTools(preparationMessages, conversationExecutionEvents),

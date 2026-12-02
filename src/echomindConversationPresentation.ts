@@ -48,6 +48,14 @@ export function publicChatEvents(events: ChatEvent[]): ChatEvent[] {
   )).map(presentEchoMindMessage);
 }
 
+export function preparationChatEvents(events: ChatEvent[]): ChatEvent[] {
+  return publicChatEvents(events.filter(event => {
+    if (event.kind === 'MessageEvent' && event.user_input_exchange?.length) return true;
+    return !event.task_id && !isImmediateMessage(event)
+      && (event.kind !== 'MessageEvent' || !event.project_reply);
+  }));
+}
+
 function isMainAgentMessage(event: ChatEvent): event is MessageEvent {
   return hasVisibleMessage(event) && (Boolean(event.user_input_exchange?.length) || isImmediateMessage(event)
     || (event.source === 'agent' && event.project_reply === true));

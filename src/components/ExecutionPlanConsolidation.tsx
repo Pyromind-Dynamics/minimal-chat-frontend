@@ -57,13 +57,18 @@ export function ConsolidationProgress({ state, review: reviewProp, repair: repai
       const row = review?.stages?.find(item => item.stage === stage);
       const blockers = issues.filter(item => item.stage === stage);
       const source = review?.context.evidence[stage]?.task_id ?? job?.task_ids[stage];
+      const localRunCount = row?.verification_local_run_ids?.length ?? (stage === 'dataset'
+        ? review?.assets?.dataset_replay?.local_run_ids?.length ?? 0 : 0);
+      const localVerified = row?.status === 'ready' && row.verification === 'replayed' && localRunCount > 0;
       const label = row?.status === 'blocked' || blockers.length ? '待补齐'
+        : localVerified ? '已在会话沙箱验证'
         : row?.verification === 'replayed' ? '已用新批次回放验证'
         : row?.verification === 'static' ? '已通过静态校验' : row?.status === 'ready' ? '已通过校验' : '待验证';
       return <li key={stage} aria-current={stage === current ? 'step' : undefined}
         className={`min-w-0 space-y-1 rounded border p-2 ${stage === current ? 'border-blue-400 bg-blue-50' : 'border-slate-200'}`}>
         <strong>{LABELS[stage]} · {label}</strong>
         {source && <p>研发任务 {source}</p>}
+        {localVerified && <p>已核验 {localRunCount} 批小样</p>}
         {!!row?.verification_task_ids?.length && <p>回放已核验 · {row.verification_task_ids.join('、')}</p>}
         {stage === current && tasks.length > 0 && <ul aria-label="修复任务">{tasks.map(task =>
           <li key={task.task_id}>平台任务 {task.task_id} · {PLATFORM_STATUS[task.status] ?? '状态待同步'}</li>)}</ul>}
@@ -112,6 +117,8 @@ export function DatasetReplayPolicy({ replay }: { replay: DatasetReplayEvidence 
   const sourceKinds = [...new Set(replay.source_kinds)].map(kind => SOURCE_KIND_LABELS[kind] ?? kind);
   let validation = '未记录';
   if (replay.fixed_validation_path) validation = '固定文件 · ' + replay.fixed_validation_path;
+  else if (replay.batch_validation_source === 'none') validation = '本批全部用于训练';
+  else if (replay.batch_validation_source === 'batch') validation = '按配方从当前批次切分';
   else if (replay.fixed_validation_path === null) {
     validation = replay.val_rows?.length && replay.val_rows.every(count => count === 0)
       ? '回放批次无训练中验证样本' : '按配方从当前批次切分';
@@ -120,7 +127,8 @@ export function DatasetReplayPolicy({ replay }: { replay: DatasetReplayEvidence 
     <div><dt className="font-medium">训练标签来源</dt>
       <dd>{replay.batch_label_source === 'dataset' ? '由 Dataset 提供' : replay.batch_label_source === 'collection' ? '由采集侧提供' : '未指定'}</dd></div>
     <div><dt className="font-medium">训练中验证数据</dt><dd>{validation}</dd></div>
-    <div><dt className="font-medium">已回放的输入形式</dt><dd>{sourceKinds.join('、') || '未记录'}</dd></div>
+    <div><dt className="font-medium">{replay.local_run_ids?.length ? '本地验证的输入形式' : '已回放的输入形式'}</dt>
+      <dd>{sourceKinds.join('、') || '未记录'}</dd></div>
   </>;
 }
 

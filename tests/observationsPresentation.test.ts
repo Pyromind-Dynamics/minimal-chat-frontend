@@ -82,6 +82,7 @@ test('RSI status labels and color groups match the approved HTML', () => {
   assert.equal(observationBusinessStatus('succeeded'), 'completed');
   assert.equal(observationBusinessStatus('waiting_platform'), 'running');
   assert.equal(observationBusinessStatus('waiting'), 'waiting');
+  assert.equal(observationBusinessStatus('waiting_receipt'), 'running');
   assert.equal(observationBusinessStatus('cancelled'), 'stopped');
   assert.equal(observationBusinessStatus('new_backend_state'), 'pending');
 });
@@ -123,6 +124,7 @@ test('stage details distinguish business and report states in Chinese', () => {
   assert.equal(observationReportMessage('数据准备', 'succeeded', 'failed'), '数据准备已完成，报告生成失败');
   assert.equal(observationReportMessage('数据准备', 'succeeded', 'ready'), '报告已生成，详情暂不可用');
   assert.equal(observationReportMessage('基线评估', 'waiting_analysis'), '基线评估结果已返回，等待分析与交付');
+  assert.equal(observationReportMessage('评估', 'waiting_receipt'), '平台已成功 · 等待核验推理回执');
 });
 
 test('the sidebar shows delivery waiting only for the current attempts of all stage tasks', () => {
@@ -152,7 +154,10 @@ test('the sidebar shows delivery waiting only for the current attempts of all st
   assert.equal(observationNodeStatus(overview, { ...node, current_run_ids: ['p:a:1', 'p:b:1'] }, snapshot), 'running');
   assert.equal(observationNodeStatus(overview, { ...node, current_run_ids: ['p:a:2'] }, snapshot), 'running');
   const runs = snapshot.experiment_executions!;
+  const waiting = { ...runs[1], state: 'waiting_receipt' };
   const running = { ...runs[2], state: 'waiting_platform' };
+  assert.equal(observationNodeStatus(overview, node, { ...snapshot, experiment_executions: [runs[0], waiting, runs[2]] }), 'waiting_receipt');
+  assert.equal(observationNodeStatus(overview, node, { ...snapshot, experiment_executions: [runs[0], waiting, running] }), 'running');
   assert.equal(observationNodeStatus(overview, node, { ...snapshot, experiment_executions: [runs[0], runs[1], running] }), 'running');
   assert.equal(observationNodeStatus(overview, node, { ...snapshot, experiment_executions: [...runs, { ...running, run_id: 'p:b:2' }] }), 'running');
 });

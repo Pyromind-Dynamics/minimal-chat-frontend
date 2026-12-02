@@ -1,5 +1,5 @@
 import type { MetricConfig, MetricPoint, ObservationNode, ObservationOverview, StageAnalysis } from './observationsContract.ts';
-import type { ExperimentExecution } from './experimentExecutions.ts';
+import { executionLabel, type ExperimentExecution } from './experimentExecutions.ts';
 import type { ConversationSnapshot } from './types.ts';
 
 export const observationModules = [
@@ -81,7 +81,7 @@ export function observationBusinessStatus(status?: string): string {
   if (!status) return 'pending';
   if (['idle', 'pending', 'waiting', 'stopped', 'needs_input', ...Object.values(statusGroups).flat()].includes(status)) return status === 'succeeded' ? 'completed' : status;
   if (['terminated', 'cancelled', 'abandoned', 'rejected'].includes(status)) return 'stopped';
-  if (['preparing', 'waiting_platform', 'submitting', 'analyzing', 'waiting_analysis', 'waiting_artifacts', 'agent_completed', 'cancel_requested'].includes(status)) return 'running';
+  if (['preparing', 'waiting_platform', 'waiting_receipt', 'submitting', 'analyzing', 'waiting_analysis', 'waiting_artifacts', 'agent_completed', 'cancel_requested'].includes(status)) return 'running';
   if (status === 'reported') return 'completed';
   return 'pending';
 }
@@ -101,6 +101,7 @@ export function observationStageMessage(subject: string, status?: string): strin
 }
 
 export function observationReportMessage(subject: string, businessStatus: string, reportStatus?: StageAnalysis['status']): string {
+  if (businessStatus === 'waiting_receipt') return executionLabel(businessStatus);
   if (businessStatus === 'waiting_delivery') return '结果已返回，等待提交报告';
   if (businessStatus === 'report_ready_pending_analysis') return '报告已交付，等待阶段分析';
   if (reportStatus === 'queued') return '正在校验产物并生成报告';
@@ -141,6 +142,8 @@ export function observationNodeStatus(
   }
   const runs = [...latestByTask.values()];
   if (runs.length !== taskIds.size || runs.some(run => !node.current_run_ids.includes(run.run_id))) return status;
+  if (runs.some(run => run.state === 'waiting_receipt') &&
+      runs.every(run => ['waiting_receipt', 'waiting_analysis', 'succeeded'].includes(run.state))) return 'waiting_receipt';
   return runs.some(run => run.state === 'waiting_analysis') &&
     runs.every(run => run.state === 'waiting_analysis' || run.state === 'succeeded')
     ? node.report_version_ids?.length ? 'report_ready_pending_analysis' : 'waiting_analysis' : status;

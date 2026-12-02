@@ -15,6 +15,7 @@ const run: ExperimentExecution = {
 test('stage states distinguish platform waiting, analysis and delivery', () => {
   for (const [state, expected] of [
     ['waiting_platform', '等待平台结果'],
+    ['waiting_receipt', '平台已成功 · 等待核验推理回执'],
     ['waiting_analysis', '结果已返回 · 等待分析与交付'],
     ['analyzing', '正在分析平台结果'],
     ['agent_completed', '本轮已结束 · 等待交付报告'],

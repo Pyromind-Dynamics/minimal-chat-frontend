@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { groupEchoMindTurns, isImmediateMessage, mainAgentEvents, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../src/echomindConversationPresentation.ts';
+import { groupEchoMindTurns, isImmediateMessage, mainAgentEvents, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, preparationChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../src/echomindConversationPresentation.ts';
 import { snapshotToChatEvents } from '../src/productSnapshot.ts';
 import { projectTimelineEvents } from '../src/productMessages.ts';
 import { summarizeToolActivity } from '../src/toolActivityPresentation.ts';
@@ -218,7 +218,7 @@ test('Main Agent project activity groups related calls and keeps live work separ
 });
 
 test('answered ask_user renders one confirmation card in preparation and Main Agent history', async () => {
-  const asking = operation('confirmation', 2, 'run', {
+  const asking = { ...operation('confirmation', 2, 'run', {
     name: 'ask_user',
     details: { user_input: {
       request_id: 'input-1', status: 'answered',
@@ -228,27 +228,34 @@ test('answered ask_user renders one confirmation card in preparation and Main Ag
       ],
       answers: [{ question_id: 'note', text: '固定验证集' }, { question_id: 'route', option_id: 'sft' }],
     } },
-  });
-  const nextReply = { ...message('继续准备', 4, 'assistant', 'run'), project_reply: '继续准备' };
+  }), task_id: 'preparation-callback' };
+  const taskMessage = { ...message('内部进度', 3, 'assistant', 'run'), task_id: asking.task_id };
+  const nextReply = message('继续准备', 4, 'assistant', 'run');
+  const projectReply = { ...message('已完成', 5, 'assistant', 'run'), project_reply: '已完成' };
   const state = snapshot([
-    { ...message('开始准备', 1, 'user', 'run'), turn_id: 'turn' }, asking, nextReply,
-  ], { through_seq: 4 });
+    { ...message('开始准备', 1, 'user', 'run'), turn_id: 'turn' }, asking, taskMessage, nextReply, projectReply,
+  ], { through_seq: 5 });
   const completed = projectTimelineEvents(state, [{
-    schema_version: 1, type: 'operation.completed', seq: 5, conversation_id: 'session', run_id: 'run',
+    schema_version: 1, type: 'operation.completed', seq: 6, conversation_id: 'session', run_id: 'run',
     event_id: 'answered', occurred_at: '2026-12-01T03:30:00Z',
     payload: { operation_id: asking.item_id, details: { native_status: 'done' } },
   }]);
   const events = snapshotToChatEvents(completed);
-  const messages = publicChatEvents(events);
+  const messages = preparationChatEvents(events);
   const { turns } = groupEchoMindTurns(messages, visibleExecutionEvents(events), completed);
   assert.equal(turns.length, 1);
   assert.deepEqual(turns[0].messages.map(event => event.id), [
     '开始准备', 'confirmation:exchange', '继续准备',
   ]);
-  const project = mainAgentProjectEntries(events, visibleExecutionEvents(events), mainAgentMessages(events));
-  const replies = project.flatMap(entry => entry.kind === 'reply' ? [entry.message] : []);
-  assert.deepEqual(replies.map(event => event.id), ['confirmation:exchange', '继续准备']);
-  assert.deepEqual(replies[0].user_input_exchange, [
+  const project = mainAgentProjectEntries(events, visibleExecutionEvents(events), mainAgentMessages(events), {
+    messages, tools: [],
+  });
+  const displayed = project.flatMap(entry => entry.kind === 'reply' ? [entry.message]
+    : entry.kind === 'conversation' ? entry.events : []);
+  assert.deepEqual(displayed.map(event => event.id), ['开始准备', 'confirmation:exchange', '继续准备', '已完成']);
+  const exchange = displayed[1];
+  assert.equal(exchange.kind, 'MessageEvent');
+  assert.deepEqual(exchange.user_input_exchange, [
     { id: 'route', prompt: '选择训练方案？', answer: '采用监督微调', selectedOption: true, corrections: [] },
     { id: 'note', prompt: '还有补充吗？', answer: '固定验证集', selectedOption: false, corrections: [] },
   ]);

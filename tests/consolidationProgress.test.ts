@@ -89,6 +89,12 @@ test('progress distinguishes stage delivery from execution checks and offers res
     assert.match(replaying, /aria-current="step"[^>]*><strong>Eval · 待补齐/);
     assert.match(replaying, /平台任务 76 · 成功.*平台任务 77 · 执行中.*缺少输入映射\n缺少评分脚本/s);
     assert.doesNotMatch(replaying, /平台任务 75|暂停固化任务|执行方案已发布/);
+    const localReplay = fallback({review: {...review, stages: [
+      {stage: 'dataset', status: 'ready', verification: 'replayed', verification_local_run_ids: ['local-a', 'local-b']},
+      ...review.stages!.slice(1),
+    ]}});
+    assert.match(localReplay, /Dataset · 已在会话沙箱验证.*研发任务 71.*已核验 2 批小样/s);
+    assert.doesNotMatch(localReplay, /local-a|local-b|回放已核验 · 70、74/);
     assert.match(fallback({repair: {...repair, status: 'needs_input'}}), /等待用户确认/);
     assert.match(fallback({repair: {...repair, command_id: ''}}), /Eval · 等待当前会话/);
     const ready = fallback({state: {...running, jobs: {current: {...running.jobs.current, status: 'ready'}}},
