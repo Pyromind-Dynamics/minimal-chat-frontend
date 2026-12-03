@@ -288,7 +288,7 @@
 
 @media (min-width: 64rem) {
   .echomind-workbench {
-    grid-template-columns: 12rem minmax(0, 1fr);
+    grid-template-columns: clamp(17rem, 24vw, 21rem) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
   }

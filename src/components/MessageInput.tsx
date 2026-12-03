@@ -59,7 +59,7 @@ export function MessageInput({
   } else if (queueing) {
     helperText = '新需求将排队，当前任务结束本轮后处理。';
   } else if (guiding) {
-    helperText = '输入时 Enter 换行，点击“引导”后在下一次 Agent 决策前生效。';
+    helperText = 'Enter 发送引导，Shift+Enter 换行；引导将在下一次 Agent 决策前生效。';
   } else if (isRunning) {
     helperText = '消息会在当前步骤结束后处理。';
   } else if (isPaused) {
@@ -82,6 +82,11 @@ export function MessageInput({
           ref={inputRef}
           value={text}
           onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+            event.preventDefault();
+            event.currentTarget.form?.requestSubmit();
+          }}
           aria-label={inputHint}
           aria-controls={historyPanelId}
           placeholder={inputHint ?? placeholder}
