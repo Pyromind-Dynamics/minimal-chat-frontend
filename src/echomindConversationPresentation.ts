@@ -161,15 +161,13 @@ export function mainAgentToolbars(
     ? [[item.item_id, item.status] as const] : []));
   const isSent = (message: MainAgentMessage) => message.delivery_status !== 'pending'
     && (settledMessages.get(message.id) ?? 'completed') === 'completed';
-  const sent = sentMessageKeys();
   const laterReplies = sentMessageKeys();
-  for (const entry of entries) {
-    if (entry.kind === 'reply' && isSent(entry.message)) sent.add(entry.message);
-  }
   const history: MainAgentEntry[] = [];
   const live: ChatEvent[][] = [];
-  const active = !snapshot?.capabilities.read_only && ['running', 'waiting_for_input', 'waiting_for_confirmation'].includes(status);
   const run = snapshot?.active_run_id;
+  const active = !snapshot?.capabilities.read_only
+    && ['running', 'waiting_for_input', 'waiting_for_confirmation', 'waiting_for_external_task'].includes(status)
+    && (status !== 'waiting_for_external_task' || Boolean(run));
   const task = run ? snapshot?.task_runs?.[run]?.task_id : undefined;
 
   for (const entry of entries.toReversed()) {
@@ -186,9 +184,8 @@ export function mainAgentToolbars(
       const observation = observations.get(action.id);
       const completed = observation && observation.observation.operation_status !== 'running';
       const belongsToActiveRun = active && (!run || action.run_id === run || (!action.run_id && task && action.task_id === task));
-      const destination = belongsToActiveRun && (!completed || (run && !laterReplies.matches(action))) ? current
-        : completed && sent.matches(action) ? archived : undefined;
-      destination?.push(action);
+      const destination = belongsToActiveRun && (!completed || (run && !laterReplies.matches(action))) ? current : archived;
+      destination.push(action);
       if (observation) destination?.push(observation);
     }
     if (archived.length) history.push({ ...entry, events: archived });
