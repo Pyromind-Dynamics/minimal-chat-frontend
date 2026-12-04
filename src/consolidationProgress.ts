@@ -1,8 +1,13 @@
-import type { ConsolidationGeneration, ConsolidationJob, ConsolidationStage, ConsolidationTaskIds } from './echomindRuntime';
+import type { ConsolidationGeneration, ConsolidationJob, ConsolidationReview, ConsolidationStage, ConsolidationTaskIds } from './echomindRuntime';
 import type { ConversationSnapshot } from './types';
 
 type ExternalTask = NonNullable<ConversationSnapshot['external_tasks']>[number];
 export const CONSOLIDATION_STAGES = ['dataset', 'train', 'eval'] as const;
+
+export function canApplyConsolidation(review: ConsolidationReview | null | undefined): boolean {
+  return !!review?.draft && !!review.proposal_sha256 && !review.issue && !review.blockers?.length
+    && CONSOLIDATION_STAGES.every(stage => review.stages?.some(row => row.stage === stage && row.status === 'ready'));
+}
 
 export function restoreConsolidationRequest(serialized: string | null): {taskIds: ConsolidationTaskIds; reviewOnly: true} | null {
   try {

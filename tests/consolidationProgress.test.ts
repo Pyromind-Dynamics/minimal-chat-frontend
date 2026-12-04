@@ -4,7 +4,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import {latestGraphConsolidationJob, type ConsolidationJob, type ConsolidationReview, type ConsolidationState} from '../src/echomindRuntime.ts';
-import {consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest} from '../src/consolidationProgress.ts';
+import {CONSOLIDATION_STAGES, canApplyConsolidation, consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest} from '../src/consolidationProgress.ts';
 
 function state(): ConsolidationState {
   const job = (id: string, plan: number, created: string): ConsolidationJob => ({
@@ -28,6 +28,28 @@ test('consolidation progress selects the newest job within the current plan', ()
   const snapshot = state();
   assert.equal(latestGraphConsolidationJob(snapshot)?.job_id, 'current');
   assert.equal(latestGraphConsolidationJob({...snapshot, plan_sequence: 3}), null);
+});
+
+test('a complete static plan can be adopted without Dataset replay evidence', () => {
+  const review: ConsolidationReview = {
+    context: {evidence_sha256: 'evidence', base_model: '/workspace/base', validation_dataset: '/workspace/val.jsonl',
+      evidence: {dataset: {task_id: '71', definition_sha256: 'dataset'}, train: {task_id: '72', definition_sha256: 'train'},
+        eval: {task_id: '73', definition_sha256: 'eval'}}},
+    proposal_path: '/recipe', proposal_sha256: 'proposal', issue: null, blockers: [],
+    stages: CONSOLIDATION_STAGES.map(stage => ({stage, status: 'ready', verification: 'static'})),
+    draft: {schema_version: 1, source_project_id: 'project', source_graph_id: 'graph', source_graph_digest: 'digest',
+      nodes: [], edges: [], assumptions: [], issues: [], content_sha256: 'contract'},
+  };
+  assert.equal(canApplyConsolidation(review), true);
+  assert.equal(canApplyConsolidation({...review, stages: review.stages!.map(row => row.stage === 'dataset'
+    ? {...row, verification: 'replayed', verification_local_run_ids: ['sample']} : row)}), true);
+  const invalid: Array<ConsolidationReview | null> = [
+    null, {...review, draft: null}, {...review, proposal_sha256: null}, {...review, issue: 'Missing binding'},
+    {...review, blockers: [{stage: 'dataset', code: 'binding', message: 'Missing binding'}]},
+    {...review, stages: review.stages!.slice(0, 2)},
+    {...review, stages: review.stages!.map(row => row.stage === 'dataset' ? {...row, status: 'blocked'} : row)},
+  ];
+  for (const value of invalid) assert.equal(canApplyConsolidation(value), false);
 });
 
 test('reopening an interrupted generation reads the same task selection without submitting again', () => {
@@ -117,6 +139,11 @@ test('progress distinguishes stage delivery from execution checks and offers res
         blockers: []}, canApply: true});
     assert.match(ready, /校验通过，可采用执行方案/);
     assert.doesNotMatch(ready, /aria-current="step"|等待平台回调|待补齐|已发布/);
+    const staticPlan = fallback({repair: null, canApply: true, review: {...review, blockers: [],
+      stages: CONSOLIDATION_STAGES.map(stage => ({stage, status: 'ready', verification: 'static'}))}});
+    assert.match(staticPlan, /静态校验通过，可采用执行方案/);
+    assert.match(staticPlan, /实际执行可在采用后的调试中验证/);
+    assert.doesNotMatch(staticPlan, /已在会话沙箱验证|已用新批次回放验证|回放已核验|已核验 2 批|生产验证通过|已发布/);
     for (const status of ['ready', 'blocked']) {
       const starting = fallback({state: {...running, jobs: {current: {...running.jobs.current, status, review, repair_command_id: command}}},
         requestLabel: '正在核对新任务', canApply: true});

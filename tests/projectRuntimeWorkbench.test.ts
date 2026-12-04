@@ -99,7 +99,7 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
       onApply: async () => {}, renderDraft: () => null,
     }));
     assert.match(consolidation, /从研发成果生成执行方案/);
-    assert.match(consolidation, /生成并验证执行方案/);
+    assert.match(consolidation, /<button[^>]*>生成执行方案<\/button>/);
     assert.doesNotMatch(consolidation, /使用 Agent 编写的配方|配方路径|复制编写任务/);
     assert.doesNotMatch(consolidation, /读取研发成果/);
     assert.doesNotMatch(consolidation, /图片输入/);

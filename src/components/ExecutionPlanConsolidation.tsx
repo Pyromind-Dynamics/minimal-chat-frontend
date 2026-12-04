@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../api';
 import { latestGraphConsolidationJob, type ConsolidationGeneration, type ConsolidationJob, type ConsolidationReview, type ConsolidationState, type ConsolidationTaskIds, type DatasetReplayEvidence, type FullProjectInfo, type RuntimeContractUpgradeDraft } from '../echomindRuntime';
 import type { ProductClient } from '../productClient';
-import { CONSOLIDATION_STAGES as STAGES, consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest } from '../consolidationProgress';
+import { CONSOLIDATION_STAGES as STAGES, canApplyConsolidation, consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest } from '../consolidationProgress';
 import type { ConversationSnapshot } from '../types';
 
 const LABELS = {dataset: 'Dataset', train: 'Train', eval: 'Eval'};
@@ -37,7 +37,8 @@ export function ConsolidationProgress({ state, review: reviewProp, repair: repai
   const tasks = repairPlatformTasks(externalTasks, job ? job.repair_command_id : repair?.command_id);
   const awaitingTask = tasks.some(task => ['pending', 'running', 'waiting'].includes(task.status));
   const issues = review?.blockers?.length ? review.blockers : job?.blockers ?? [];
-  const status = requestLabel ?? (canApply ? '校验通过，可采用执行方案'
+  const staticOnly = canApply && review?.stages?.every(row => row.verification === 'static');
+  const status = requestLabel ?? (canApply ? staticOnly ? '静态校验通过，可采用执行方案' : '校验通过，可采用执行方案'
     : review?.issue && (!job || job.status === 'ready') ? '需要处理阻塞项'
     : job ? JOB_LABELS[job.status]
     : repair?.status === 'working' ? (awaitingTask ? '等待平台回调' : repair.command_id ? '正在补齐与复核' : '等待当前会话')
@@ -50,6 +51,7 @@ export function ConsolidationProgress({ state, review: reviewProp, repair: repai
       {job && ACTIVE_JOB_STATES.has(job.status) && <button type="button" disabled={disabled} className={BUTTON} onClick={() => onControl(job, 'pause')}>暂停固化任务</button>}
       {job && ['paused', 'blocked', 'budget_limited'].includes(job.status) && <button type="button" disabled={disabled} className={BUTTON} onClick={() => onControl(job, 'resume')}>继续固化任务</button>}
     </div>
+    {staticOnly && <p>方案已完成静态校验，实际执行可在采用后的调试中验证。</p>}
     {reason && reason !== status && !issues.some(issue => issue.message === reason) && <p className="whitespace-pre-line">{reason}</p>}
     {review?.issue && <p role="alert" className="whitespace-pre-line break-words text-amber-900">{review.issue}</p>}
     {(job?.status === 'waiting_input' || (!job && repair?.status === 'needs_input')) && <p>请在当前 Project 的「待确认」中回复 Agent。</p>}
@@ -224,9 +226,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
   const review = currentJob ? currentJob.review ?? null : generatedReview;
   const blocked = disabled || !!request || applying || !!currentJob && ACTIVE_JOB_STATES.has(currentJob.status);
   const source = review?.context.source_batch ?? review?.context.image_directory;
-  const canApply = !!review?.draft && !review.issue && (currentJob ? currentJob.status === 'ready' : !repair) && !review.blockers?.length
-    && review.stages?.some(stage => stage.stage === 'dataset' && stage.verification === 'replayed')
-    && !review.stages.some(stage => stage.status === 'blocked') && !!review.proposal_sha256;
+  const canApply = canApplyConsolidation(review) && (currentJob ? currentJob.status === 'ready' : !repair);
   const retryCommandId = currentJob ? currentJob.status === 'blocked' && currentJob.repair_command_id || undefined
     : repair?.status === 'blocked' && repair.command_id || undefined;
   const start = () => {
@@ -311,7 +311,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
       {canApply
         ? <button type="button" disabled={blocked} className={`${BUTTON} border-blue-700 bg-blue-700 text-white`} onClick={() => void apply()}>{applying ? '正在采用…' : '确认采用执行方案'}</button>
         : <button type="button" disabled={blocked} className={`${BUTTON} bg-white text-blue-800`} onClick={start}>
-          {request ? request.reviewOnly ? '正在读取执行方案' : '生成与验证进行中' : retryCommandId ? '重试该节点' : error || repair?.status === 'blocked' ? '重新检查执行方案' : '生成并验证执行方案'}
+          {request ? request.reviewOnly ? '正在读取执行方案' : '生成与校验进行中' : retryCommandId ? '重试该节点' : error || repair?.status === 'blocked' ? '重新检查执行方案' : '生成执行方案'}
         </button>}
     </div>
   </section>;
