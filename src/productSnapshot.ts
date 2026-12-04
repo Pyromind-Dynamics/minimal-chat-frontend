@@ -1,5 +1,6 @@
 import { groupSubagentOperations, subagentDisplay } from './subagentPresentation.ts';
 import { answeredUserInput } from './userInput.ts';
+import type { ExperimentExecution } from './experimentExecutions.ts';
 import type {
   ActionEvent,
   BaseObservation,
@@ -13,14 +14,31 @@ import type {
   TimelineOperation,
 } from './types';
 
-export function pausedProjectAction(snapshot: ConversationSnapshot): 'resumeQueue' | 'reask' | undefined {
-  if (snapshot.status !== 'paused' || snapshot.pending_inputs?.length || snapshot.pending_permissions.length) return;
-  const last = snapshot.timeline.findLast(item => item.kind === 'operation' || item.kind === 'message');
-  if (last?.kind === 'operation' && isObject(last.details)) {
-    const input = last.details.user_input;
-    if (isObject(input) && input.status === 'interrupted') return 'reask';
+export function pausedProjectAction(snapshot: ConversationSnapshot): 'resumeQueue' | 'reask' | 'continue' | undefined {
+  if (!['idle', 'paused'].includes(snapshot.status) || snapshot.capabilities?.read_only
+      || snapshot.pending_inputs?.length || snapshot.pending_permissions.length) return;
+  if (snapshot.status === 'paused') {
+    const last = snapshot.timeline.findLast(item => item.kind === 'operation' || item.kind === 'message');
+    if (last?.kind === 'operation' && isObject(last.details)) {
+      const input = last.details.user_input;
+      if (isObject(input) && input.status === 'interrupted') return 'reask';
+    }
+    if (snapshot.experiment_queue?.some(task => task.kind === 'requirement')) return 'resumeQueue';
   }
-  if (snapshot.experiment_queue?.some(task => task.kind === 'requirement')) return 'resumeQueue';
+  const project = snapshot.project;
+  if (!project || snapshot.experiment_queue?.length || snapshot.external_tasks?.some(task =>
+    ['pending', 'running', 'waiting'].includes(task.status))) return;
+  const latest = new Map<string, ExperimentExecution>();
+  for (const run of snapshot.experiment_executions ?? []) {
+    if (run.project_id !== project.project_id || run.plan_sequence !== project.plan_sequence || run.role_id !== 'main') continue;
+    const previous = latest.get(run.task_id);
+    if (!previous || (run.plan_attempt ?? 0) > (previous.plan_attempt ?? 0)) latest.set(run.task_id, run);
+  }
+  const unfinished = [...latest.values()].filter(run => ['preparing', 'needs_input'].includes(run.state)
+    && !run.platform_task_id && !run.platform_task_ids?.length);
+  if (unfinished.length === 1 && unfinished[0].state === 'needs_input'
+      && unfinished[0].blockers?.includes('unsubmitted_turn_paused')
+      && unfinished[0].waiting_reason?.trim()) return 'continue';
 }
 
 export function snapshotToChatEvents(

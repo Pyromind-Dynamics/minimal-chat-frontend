@@ -550,7 +550,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       };
       const receipt = await client.command(id, action === 'cancel'
         ? { type: 'cancel', command_id: commandId }
-        : { type: 'user_message', command_id: commandId, content: [{ type: 'text', text: resumeMessages[action] }] }, options);
+        : { type: 'user_message', command_id: commandId, ...(action === 'continue' ? {immediate: true} : {}),
+          content: [{ type: 'text', text: resumeMessages[action] }] }, options);
       if (receipt.status === 'failed' || receipt.response.accepted === false) throw new Error(JSON.stringify(receipt.response));
       if (action === 'cancel' && receipt.response.cancelled === false) throw new Error('中断未生效，请重试。');
       await refresh();

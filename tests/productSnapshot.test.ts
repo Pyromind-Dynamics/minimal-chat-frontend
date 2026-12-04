@@ -112,3 +112,34 @@ test('archived sessions use the archive banner instead of a server error card', 
   };
   assert.deepEqual(snapshotToChatEvents(snapshot), []);
 });
+
+
+test('an idle project offers continuation only for its uniquely paused unsubmitted step', () => {
+  const run = {
+    run_id: 'p:dataset:1', project_id: 'p', plan_sequence: 2, task_id: 'dataset',
+    role_id: 'main', state: 'needs_input', plan_attempt: 1, platform_task_id: null,
+    blockers: ['unsubmitted_turn_paused'], waiting_reason: '本轮未提交，可继续当前步骤。',
+  };
+  const snapshot = {
+    status: 'idle', capabilities: {read_only: false}, pending_permissions: [], timeline: [],
+    project: {project_id: 'p', plan_sequence: 2}, experiment_executions: [run],
+  } as unknown as ConversationSnapshot;
+  assert.equal(pausedProjectAction(snapshot), 'continue');
+  assert.equal(pausedProjectAction({...snapshot, status: 'running'}), undefined);
+  assert.equal(pausedProjectAction({...snapshot, capabilities: {...snapshot.capabilities, read_only: true}}), undefined);
+  assert.equal(pausedProjectAction({...snapshot, pending_permissions: [{}]} as ConversationSnapshot), undefined);
+  assert.equal(pausedProjectAction({...snapshot, pending_inputs: [{request_id: 'ask', questions: []}]}), undefined);
+  assert.equal(pausedProjectAction({...snapshot, experiment_queue: [{task_id: 'next', kind: 'project_continue'}]} as ConversationSnapshot), undefined);
+  assert.equal(pausedProjectAction({...snapshot, external_tasks: [{task_id: '7', status: 'running'}]} as ConversationSnapshot), undefined);
+  for (const changed of [
+    {...run, blockers: ['business_label_review']}, {...run, platform_task_id: '7'},
+    {...run, platform_task_ids: ['7']}, {...run, plan_sequence: 1},
+    {...run, project_id: 'other'}, {...run, waiting_reason: null},
+  ]) {
+    assert.equal(pausedProjectAction({...snapshot, experiment_executions: [changed]} as ConversationSnapshot), undefined);
+  }
+  assert.equal(pausedProjectAction({...snapshot, experiment_executions: [run,
+    {...run, run_id: 'p:other:1', task_id: 'other'}]} as ConversationSnapshot), undefined);
+  assert.equal(pausedProjectAction({...snapshot, experiment_executions: [run,
+    {...run, run_id: 'p:dataset:2', plan_attempt: 2, state: 'succeeded'}]} as ConversationSnapshot), undefined);
+});
