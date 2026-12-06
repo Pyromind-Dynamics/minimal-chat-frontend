@@ -25,6 +25,7 @@ export interface StageReportLink {
   title: string;
   historical: boolean;
   attribution: boolean;
+  href?: string;
 }
 
 export function stageReportLinks(projectId: string, node: ObservationNode, subject: string,
@@ -54,6 +55,21 @@ export function stageReportLinks(projectId: string, node: ObservationNode, subje
     if (job.stage_id === node.id && job.status === 'ready' && job.report_version_id) {
       add(job.report_version_id, '阶段汇总报告', true);
     }
+  }
+  const current = new Set<string>();
+  const ordered = [...(node.evaluation_attempts ?? [])].reverse()
+    .sort((a, b) => Number(b.status === 'completed') - Number(a.status === 'completed'));
+  for (const attempt of ordered) {
+    const url = attempt.platform_url;
+    if (!url || !/^https:\/\//i.test(url)) continue;
+    const id = `platform-eval:${url}`;
+    if (links.has(id)) continue;
+    const key = JSON.stringify([attempt.kind, attempt.step, attempt.model]);
+    const historical = current.has(key);
+    current.add(key);
+    const label = attempt.step == null ? '平台评测' : `平台评测 · Checkpoint ${attempt.step}`;
+    const title = historical && attempt.run_id != null ? `${label} · Run ${attempt.run_id}` : label;
+    links.set(id, { id, title, href: url, historical, attribution: false });
   }
   return Array.from(links.values());
 }

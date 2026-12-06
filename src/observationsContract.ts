@@ -46,7 +46,14 @@ export interface StageAnalysis {
     artifacts: { artifact_id: string; name: string; kind: string; storage_ref: string }[];
   } | null;
 }
+export interface PlatformEvaluationAttempt {
+  id: string; kind: 'baseline' | 'checkpoint' | 'test'; step: number | null;
+  attempt: number; status: string; model: string; dataset: string;
+  metrics: Array<{ index: number; name?: string; eval: Record<string, unknown> }>;
+  run_id: number | string | null; platform_url: string | null; report_path: string | null; error: string | null;
+}
 export interface ObservationNode {
+  evaluation_attempts?: PlatformEvaluationAttempt[];
   id: string; title: string; type: string; business_status: string; current_run_ids: string[];
   report_version_ids?: string[];
   analysis_report_version_ids?: string[];

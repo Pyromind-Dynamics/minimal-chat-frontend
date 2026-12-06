@@ -183,3 +183,18 @@ test('stage links expose each registered report once and separate older attempts
   assert.equal(baseline.filter(x => x.id === 'v3').length, 1);
   assert.equal(baseline.find(x => x.id === 'v3')?.attribution, true);
 });
+
+test('the existing report list adds one platform link per Evaluation run', () => {
+  const url = 'https://pre2.pyromind.ai/evaluation/runs/72';
+  const attempt = { id: 'attempt-1', kind: 'checkpoint' as const, step: 32,
+    attempt: 1, status: 'running', model: '', dataset: '', metrics: [], run_id: 72,
+    platform_url: url, report_path: null, error: null };
+  const node = { id: 'eval', title: 'Evaluation', type: 'eval', business_status: 'running',
+    current_run_ids: [], report_version_ids: ['v2'], evaluation_attempts: [
+      attempt, { ...attempt, id: 'duplicate' }, { ...attempt, id: 'pending', platform_url: null },
+    ] };
+  const links = stageReportLinks('p', node, '评测', [], []);
+  assert.deepEqual(links.map(({ title, href }) => [title, href]), [
+    ['评测报告', undefined], ['平台评测 · Checkpoint 32', url],
+  ]);
+});
