@@ -50,6 +50,7 @@ export function projectTimelineEvents(
       message = {
         ...message, status: 'completed', completed_seq: event.seq,
         content: 'content' in event.payload ? content(event.payload.content) : message.content,
+        preparation_reply: typeof event.payload.preparation_reply === 'string' ? event.payload.preparation_reply : message.preparation_reply,
         project_reply: typeof projectReply === 'string' || projectReply === null ? projectReply : message.project_reply,
       };
     }

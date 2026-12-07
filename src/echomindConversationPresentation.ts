@@ -50,9 +50,14 @@ export function publicChatEvents(events: ChatEvent[]): ChatEvent[] {
 
 export function preparationChatEvents(events: ChatEvent[]): ChatEvent[] {
   return publicChatEvents(events.filter(event => {
-    if (event.kind === 'MessageEvent' && event.user_input_exchange?.length) return true;
-    return !event.task_id && !isImmediateMessage(event)
-      && (event.kind !== 'MessageEvent' || !event.project_reply);
+    if (event.kind === 'MessageEvent' && (event.user_input_exchange?.length || event.preparation_reply)) return true;
+    if (isImmediateMessage(event)) return false;
+    if (event.task_id) {
+      const callback = event.task_id.startsWith('preparation-evidence:') || event.task_id.startsWith('preparation-review:');
+      return callback && ((event.kind === 'MessageEvent' && event.source === 'user' && Boolean(event.command_id))
+        || (event.kind === 'ServerErrorEvent' && event.severity === 'error'));
+    }
+    return event.kind !== 'MessageEvent' || !event.project_reply;
   }));
 }
 

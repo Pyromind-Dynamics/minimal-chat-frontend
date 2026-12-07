@@ -217,6 +217,52 @@ test('Main Agent project activity groups related calls and keeps live work separ
   ]);
 });
 
+test('a public preparation callback ends the turn with a visible assistant message on stream and reload', () => {
+  const task = 'preparation-evidence:baseline';
+  const initial = snapshot([message('user', 1, 'user', 'turn')], { through_seq: 1 });
+  const text = '评分失败，证书链不受信任。';
+  const content = [{ type: 'text' as const, text }];
+  const live = projectTimelineEvents(initial, [{
+    schema_version: 1, event_id: 'completed', conversation_id: 'session', seq: 2,
+    occurred_at: '2026-12-03T09:23:44Z', type: 'message.completed', task_id: task, run_id: 'callback',
+    payload: { role: 'assistant', message_id: 'reason', content, preparation_reply: text },
+  }]);
+  const loaded = snapshot([...initial.timeline, {
+    ...message('reason', 2, 'assistant', 'callback'), task_id: task, preparation_reply: text, content,
+  }]);
+  for (const state of [live, loaded]) {
+    const messages = preparationChatEvents(snapshotToChatEvents(state));
+    assert.deepEqual(groupEchoMindTurns(messages, [], state).turns[0].messages.map(e => e.id), ['user', 'reason']);
+  }
+});
+
+test('a user follow-up received inside a preparation callback owns its tool failure and final explanation', () => {
+  const task_id = 'preparation-evidence:baseline';
+  const turn_id = 'follow-up';
+  const state = snapshot([
+    message('original', 1, 'user', 'first'),
+    {...message('steered', 2, 'user', 'callback'), task_id, turn_id, command_id: turn_id},
+    {...operation('plan', 3, 'callback', {name: 'set_preparation_plan', status: 'failed'}), task_id, turn_id},
+    {...message('explanation', 4, 'assistant', 'callback'), task_id, turn_id, preparation_reply: 'explanation'},
+  ]);
+  const events = snapshotToChatEvents(state);
+  const {turns, background} = groupEchoMindTurns(preparationChatEvents(events), visibleExecutionEvents(events), state);
+  assert.deepEqual(turns.at(-1)?.messages.map(e => e.id), ['steered', 'explanation']);
+  assert.ok(turns.at(-1)?.execution.some(e => e.id === 'plan'));
+  assert.ok(!background.some(e => e.id === 'plan'));
+});
+
+test('a preparation callback that stops before replying still shows its error on the user turn', () => {
+  const turn_id = 'user-turn';
+  const state = snapshot([
+    {...message('user', 1, 'user', 'run'), turn_id},
+    {kind: 'notice', item_id: 'failure', started_seq: 2, severity: 'error',
+      code: 'model_error', message: '模型请求超时', task_id: 'preparation-review:batch', turn_id},
+  ]);
+  const messages = preparationChatEvents(snapshotToChatEvents(state));
+  assert.deepEqual(groupEchoMindTurns(messages, [], state).turns[0].messages.map(e => e.id), ['user', 'failure']);
+});
+
 test('answered ask_user renders one confirmation card in preparation and Main Agent history', async () => {
   const asking = { ...operation('confirmation', 2, 'run', {
     name: 'ask_user',

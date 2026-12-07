@@ -36,6 +36,7 @@ export interface MessageEvent {
   source: 'user' | 'agent';
   run_id?: string | null;
   command_id?: string | null;
+  preparation_reply?: boolean;
   project_reply?: boolean;
   user_input_exchange?: UserInputExchange[];
   delivery_status?: PendingOutboundMessage['status'];
@@ -267,6 +268,7 @@ export type ProductContent =
 export interface TimelineMessage {
   kind: 'message';
   command_id?: string | null;
+  preparation_reply?: string | null;
   project_reply?: string | null;
   execution_notice?: ExecutionNoticeLink;
   item_id: string;
