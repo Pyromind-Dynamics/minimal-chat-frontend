@@ -1,20 +1,22 @@
 import { useEffect, useState } from 'react';
 import type { RequestOptions } from '../api';
-import { modelReportCases, modelReportDocument, modelReportMedia, refreshModelReport, type EvaluationCase, type EvaluationCasePage } from '../echomindOperations';
+import { modelReportCases, modelReportDocument, modelReportMedia, refreshModelReport, type EvaluationCase, type EvaluationCasePage, type ModelEvaluationRecord } from '../echomindOperations';
 
 const button = 'rounded border bg-white px-3 py-1.5 text-xs disabled:opacity-40';
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function ProjectReportViewer({ projectId, candidateId, requestOptions, onClose, readOnly = false }: {
+export function ProjectReportViewer({ projectId, candidateId, requestOptions, onClose, readOnly = false, provider }: {
   projectId: string; candidateId: string; requestOptions: RequestOptions; onClose: () => void; readOnly?: boolean;
+  provider?: ModelEvaluationRecord['provider'];
 }) {
+  const native = provider === 'pyromind.platform.evaluation';
   const [html, setHtml] = useState('');
   const [documentError, setDocumentError] = useState('');
   const [documentRevision, setDocumentRevision] = useState(0);
   const [documentLoading, setDocumentLoading] = useState(true);
   const [page, setPage] = useState<EvaluationCasePage | null>(null);
   const [caseError, setCaseError] = useState('');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!native);
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState<{cursor: string | null; query: string}>({cursor: null, query: ''});
   const [mediaPage, setMediaPage] = useState<typeof selection | null>(null);
@@ -37,29 +39,30 @@ export function ProjectReportViewer({ projectId, candidateId, requestOptions, on
 
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
     setCaseError('');
     setPage(null);
+    if (native) { setLoading(false); return; }
+    setLoading(true);
     void modelReportCases(projectId, candidateId, selection.cursor, selection.query, requestOptions)
       .then(result => { if (!cancelled) setPage(result); })
       .catch(error => { if (!cancelled) setCaseError(messageOf(error)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [projectId, candidateId, requestOptions, selection]);
+  }, [projectId, candidateId, requestOptions, selection, native]);
 
   return <section className="mt-3 rounded border border-blue-200 bg-slate-50 p-3" aria-label="评测报告详情">
     <div className="flex items-center justify-between gap-2"><h4 className="text-sm font-semibold">评测报告 · {candidateId.slice(0, 8)}</h4><button className={button} onClick={onClose}>关闭报告</button></div>
     {documentLoading && <p role="status" className="mt-2 text-xs">正在读取报告概览…</p>}
     {documentError && <div className="mt-2 text-xs text-amber-800"><p>报告概览尚未读取：{documentError}</p><button className={`${button} mt-2`} disabled={documentLoading} onClick={() => setDocumentRevision(value => value + 1)}>{readOnly ? '重新读取' : '读取原始报告并重试'}</button></div>}
-    {html && <details className="mt-3"><summary className="cursor-pointer text-xs text-blue-700">打开原始报告概览</summary>
+    {html && <details open={native} className="mt-3"><summary className="cursor-pointer text-xs text-blue-700">打开原始报告概览</summary>
       <iframe title="原始评测报告概览" sandbox="allow-scripts" referrerPolicy="no-referrer" className="mt-2 h-[32rem] w-full rounded border bg-white"
         srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'">${html}`} />
     </details>}
-    <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); setSelection({cursor: null, query: query.trim()}); }}>
+    {!native && <form className="mt-3 flex flex-wrap gap-2" onSubmit={event => { event.preventDefault(); setSelection({cursor: null, query: query.trim()}); }}>
       <input aria-label="搜索样本 ID" placeholder="搜索样本 ID" className="rounded border p-2 text-xs" value={query} onChange={event => setQuery(event.target.value)} />
       <button className={button} disabled={loading}>搜索 / 重新读取</button>
       {selection.cursor && <button className={button} type="button" disabled={loading} onClick={() => setSelection(current => ({...current, cursor: null}))}>回到第一页</button>}
-    </form>
+    </form>}
     {caseError && <p role="alert" className="mt-2 text-xs text-red-700">{caseError}</p>}
     {loading && <p role="status" className="mt-2 text-xs">正在读取样本明细…</p>}
     {page && <>

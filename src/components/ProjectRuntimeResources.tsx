@@ -16,14 +16,19 @@ import {
   getRuntimeResourceProposal,
   isPlatformTracerScript,
   listCollectionSimulations,
+  requestRuntimeResourceRepair,
+  resourceProposalCanApply,
+  resourceRepairActive,
   resumeCollectionSimulation,
   setTracerAdminKey,
   startBatchSampleRun,
   type BatchSampleSelection,
   type CollectionSimulation,
+  type InferenceModelPreparation,
   type ProjectRuntimeSlot,
   type RuntimeResourceHealth,
   type RuntimeResourceProposal,
+  type RuntimeResourceRepair,
 } from '../echomindResources';
 
 const SLOT_STATUS = {
@@ -34,9 +39,41 @@ const HEALTH_STATUS = {
   unknown: '待检查', healthy: '健康', unhealthy: '异常',
 } satisfies Record<RuntimeResourceHealth['status'], string>;
 
+const MODEL_PREPARATION_STATUS = {
+  preparing: '正在准备权重合并', running: '正在合并模型权重', succeeded: '模型权重合并完成',
+  failed: '模型权重合并失败', uncertain: '正在确认权重合并任务',
+} satisfies Record<InferenceModelPreparation['status'], string>;
+
 const inputClass = 'mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-xs disabled:bg-slate-50';
 const buttonClass = 'rounded border px-3 py-1.5 text-xs font-medium disabled:opacity-40';
-const RESOURCE_PROPOSAL_REQUEST = '请为当前 Project 的执行方案准备常驻 Inference 和 Tracer 的搭建方案。先复用对话里已确认的模型路径、模型名和 GPU 规格；缺少的参数请向我确认。把方案交给我审阅。';
+export const RESOURCE_PROPOSAL_REQUEST = '请为当前 Project 的执行方案准备常驻 Inference 和 Tracer 的搭建方案。常驻 Inference 默认使用已批准的基模，省略 model_path；仅当我在主对话明确指定 Train 模型时才使用该训练模型。如为 LoRA adapter，请先准备模型合并工作流，用 validate_workflow_dsl 校验，将验证图路径 workflow_path 和完整模型输出 output_model_path 写入 model_preparation。由工程执行已确认的方案，无需直接通过 SDK 创建平台任务或另建 Eval。沿用已确认的模型名和 GPU 规格；缺少的参数请向我确认。把方案交给我审阅。';
+
+export function ModelPreparationStatus({ preparation }: {preparation?: InferenceModelPreparation | null}) {
+  if (!preparation) return null;
+  return <div className="mt-2 rounded border border-slate-200 p-2 text-xs text-slate-600">
+    <p role="status" className="font-medium">{MODEL_PREPARATION_STATUS[preparation.status]}{preparation.task_id ? ` · 任务 ${preparation.task_id}` : ''}</p>
+    <p className="mt-1 break-all">训练产物 {preparation.source_uri}</p>
+    {preparation.base_model_uri && <p className="mt-1 break-all">Project 基模 {preparation.base_model_uri}</p>}
+    <p className="mt-1 break-all">合并输出 {preparation.output_uri}</p>
+    {preparation.error && <p role="alert" className="mt-1 break-words text-amber-800">{preparation.error}</p>}
+  </div>;
+}
+
+export function ResourceRepairStatus({ repair, disabled = false, onRetry }: {
+  repair?: RuntimeResourceRepair | null;
+  disabled?: boolean;
+  onRetry?: () => void;
+}) {
+  if (!repair) return null;
+  return <div className="mt-2 rounded border border-blue-200 bg-blue-50 p-3 text-xs text-slate-700">
+    <p role="status" className="font-medium">{repair.status === 'awaiting_review'
+      ? '资源修订方案待确认' : repair.status === 'blocked' ? '资源修订需要处理'
+        : repair.status === 'pending' ? '已交给 Main Agent 修订资源方案' : 'Main Agent 正在修订资源方案'}</p>
+    <p className="mt-1 break-words">{repair.message}</p>
+    {repair.status === 'blocked' && onRetry && <button type="button" className={`${buttonClass} mt-2`}
+      disabled={disabled} onClick={onRetry}>让 Agent 修订资源方案</button>}
+  </div>;
+}
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -79,15 +116,26 @@ export function ProjectRuntimeResources({
   const [loadedRelease, setLoadedRelease] = useState<string | null>(null);
   const [resourceError, setResourceError] = useState<string | null>(null);
   const [collectionError, setCollectionError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<'setup' | 'health' | 'admin' | 'collection' | null>(null);
+  const [busy, setBusy] = useState<'setup' | 'repair' | 'health' | 'admin' | 'collection' | null>(null);
   const [reload, setReload] = useState(0);
   const generation = useRef(0);
-  useEffect(() => () => { generation.current += 1; }, [projectId, releaseId]);
+  useEffect(() => {
+    setBusy(null);
+    setSetupAttempt(null);
+    setSetupPollExpired(false);
+    return () => { generation.current += 1; };
+  }, [projectId, releaseId]);
   const reportedRun = useRef<string | null>(null);
 
   const matchesRelease = slot?.active_release_id === releaseId;
-  const ready = !!releaseId && matchesRelease && slot?.status === 'ready';
+  const modelPreparation = matchesRelease ? slot?.model_preparation : null;
+  const modelPreparationPending = !!modelPreparation && ['preparing', 'running', 'uncertain'].includes(modelPreparation.status);
+  const resourceRepair = matchesRelease ? slot?.resource_repair : null;
+  const repairPending = resourceRepairActive(resourceRepair);
+  const ready = !!releaseId && matchesRelease && slot?.status === 'ready' && !modelPreparationPending && !resourceRepair;
   const currentProposal = proposal?.release_id === releaseId ? proposal : null;
+  const canApplyProposal = resourceProposalCanApply(slot, currentProposal);
+  const repairPolling = repairPending || (resourceRepair?.status === 'awaiting_review' && !canApplyProposal);
   const setupPending = setupAttempt !== null;
   const readyForPublication = ready && loadedRelease === releaseId && !loading && busy !== 'health';
   const setupInitializing = matchesRelease && slot?.status === 'initializing';
@@ -213,6 +261,33 @@ export function ProjectRuntimeResources({
   }, [canRunCollectionBatch, projectId, publishedReleaseId, releaseId, requestOptions, setupAttempt, setupInitializing, setupPending, setupPollExpired]);
 
   useEffect(() => {
+    if (!releaseId || !repairPolling) return;
+    let disposed = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const [nextSlot, nextProposal] = await Promise.all([
+          getRuntimeSlot(projectId, requestOptions), getRuntimeResourceProposal(projectId, requestOptions),
+        ]);
+        if (disposed) return;
+        if (nextSlot?.active_release_id !== releaseId) return;
+        setSlot(nextSlot);
+        setLoadedRelease(releaseId);
+        const matchingProposal = nextProposal?.release_id === releaseId ? nextProposal : null;
+        setProposal(matchingProposal);
+        if (resourceRepairActive(nextSlot.resource_repair)
+          || (nextSlot.resource_repair?.status === 'awaiting_review' && !resourceProposalCanApply(nextSlot, matchingProposal))) {
+          timer = window.setTimeout(() => void poll(), 3000);
+        }
+      } catch (error) {
+        if (!disposed) setResourceError(messageOf(error));
+      }
+    };
+    timer = window.setTimeout(() => void poll(), 1500);
+    return () => { disposed = true; window.clearTimeout(timer); };
+  }, [projectId, releaseId, repairPolling, resourceRepair?.failure_id, reload, requestOptions]);
+
+  useEffect(() => {
     if (!activeSimulationId) return;
     let disposed = false;
     let timer: number | undefined;
@@ -272,22 +347,45 @@ export function ProjectRuntimeResources({
   }
 
   async function applyProposal() {
-    if (!proposal || proposal.release_id !== releaseId) return;
+    if (!currentProposal || !canApplyProposal) return;
+    const epoch = generation.current;
     setBusy('setup');
     setResourceError(null);
     try {
-      await applyRuntimeResourceProposal(projectId, proposal.digest, requestOptions);
+      await applyRuntimeResourceProposal(projectId, currentProposal.digest, requestOptions);
+      if (generation.current !== epoch) return;
       setSetupPollExpired(false);
       setSetupAttempt({previousSlotUpdatedAt: matchesRelease ? slot?.updated_at : undefined});
     } catch (error) {
-      setResourceError(messageOf(error));
+      if (generation.current === epoch) {
+        setResourceError(messageOf(error));
+        setReload(value => value + 1);
+      }
     } finally {
-      setBusy(null);
+      if (generation.current === epoch) setBusy(null);
+    }
+  }
+
+  async function requestResourceRepair() {
+    if (!resourceRepair || busy !== null || repairPending) return;
+    const epoch = generation.current;
+    setBusy('repair');
+    setResourceError(null);
+    try {
+      const nextSlot = await requestRuntimeResourceRepair(projectId, resourceRepair.failure_id, requestOptions);
+      if (generation.current === epoch) {
+        setSlot(nextSlot);
+        setSetupAttempt(null);
+      }
+    } catch (error) {
+      if (generation.current === epoch) setResourceError(messageOf(error));
+    } finally {
+      if (generation.current === epoch) setBusy(null);
     }
   }
 
   async function requestProposal() {
-    if (!onRequestResourceProposal || proposalPending) return;
+    if (!onRequestResourceProposal || proposalPending || repairPending) return;
     setResourceError(null);
     setProposalPending(true);
     if (!await onRequestResourceProposal(RESOURCE_PROPOSAL_REQUEST)) {
@@ -374,7 +472,10 @@ export function ProjectRuntimeResources({
       {loading && <p role="status" className="mt-2 text-xs text-slate-500">正在读取资源状态…</p>}
       {resourceError && <p role="alert" className="mt-2 break-words text-xs text-red-700">{resourceError}</p>}
       {!setupPending && slot?.error && <p className="mt-2 break-words text-xs text-amber-800">{slot.error}</p>}
-      {setupPending && <p role="status" className="mt-2 text-xs text-slate-600">正在搭建 Inference 和 Tracer，可稍后回来查看。</p>}
+      <ResourceRepairStatus repair={resourceRepair} disabled={busy !== null} onRetry={() => void requestResourceRepair()} />
+      {setupPending && !repairPending && <p role="status" className="mt-2 text-xs text-slate-600">{modelPreparationPending
+        ? `${MODEL_PREPARATION_STATUS[modelPreparation.status]}，完成后继续搭建 Inference 和 Tracer。`
+        : '正在搭建 Inference 和 Tracer，可稍后回来查看。'}</p>}
       {!ready && (currentProposal || onRequestResourceProposal) && <div className="mt-3 rounded border border-slate-200 p-3 text-xs text-slate-700">
         {currentProposal ? <>
           <h4 className="font-semibold">Agent 的资源搭建方案</h4>
@@ -382,19 +483,25 @@ export function ProjectRuntimeResources({
             ? `${currentProposal.setup.serving_inference_create.model_name} · ${currentProposal.setup.serving_inference_create.model_path} · ${currentProposal.setup.serving_inference_create.gpu_count} × ${currentProposal.setup.serving_inference_create.gpu_card}`
             : `绑定 Inference ${currentProposal.setup.serving_inference_id}`}</p>
           <p className="mt-1">{currentProposal.setup.attach_existing_tracer_id ? `绑定 Tracer ${currentProposal.setup.attach_existing_tracer_id}` : '创建 Tracer'} · 每批 {currentProposal.setup.tracer.training_batch_size} 条</p>
+          {currentProposal.setup.model_preparation && <div className="mt-2 break-all text-slate-600">
+            <p>模型准备工作流 {currentProposal.setup.model_preparation.workflow_path}</p>
+            <p className="mt-1">完整模型输出 {currentProposal.setup.model_preparation.output_model_path}</p>
+          </div>}
           <button type="button" className={`${buttonClass} mt-2 border-emerald-700 bg-emerald-700 text-white`}
-            disabled={busy !== null || setupPending} onClick={() => void applyProposal()}>{setupInitializing || setupPollExpired || slot?.status === 'degraded' || slot?.status === 'failed' ? '继续搭建资源' : '确认并搭建资源'}</button>
+            disabled={busy !== null || setupPending || !canApplyProposal} onClick={() => void applyProposal()}>{resourceRepair?.status === 'awaiting_review'
+              ? '采用修订并继续' : setupInitializing || setupPollExpired || slot?.status === 'degraded' || slot?.status === 'failed' ? '继续搭建资源' : '确认并搭建资源'}</button>
         </> : <>
           <p role={proposalPending || resourceProposalDisabled ? 'status' : undefined}>{proposalPending
             ? resourceProposalDisabled ? '正在发送搭建请求…' : '已请 Agent 准备资源方案。若需要确认模型或 GPU，Agent 会在当前对话询问。'
             : resourceProposalDisabled ? '对话正在加载或发送消息，稍后可发起搭建。'
-              : '请 Agent 根据当前执行方案准备 Inference 和 Tracer。确认搭建方案后才会提交资源。'}</p>
+              : '常驻 Inference 默认使用已批准的基模。如需 Train 模型，请在主对话明确指定；Agent 准备模型合并工作流，确认方案后由系统执行并部署。'}</p>
           {!proposalPending && <button type="button" className={`${buttonClass} mt-2 border-blue-700 bg-blue-700 text-white`}
-            disabled={resourceProposalDisabled || busy !== null} onClick={() => void requestProposal()}>让 Agent 准备搭建方案</button>}
+            disabled={resourceProposalDisabled || busy !== null || repairPending} onClick={() => void requestProposal()}>让 Agent 准备搭建方案</button>}
         </>}
       </div>}
       {slot && <>
-        <p className="mt-2 text-xs font-medium text-slate-600">{setupPending ? SLOT_STATUS.initializing : matchesRelease ? SLOT_STATUS[slot.status] : '资源尚未绑定当前执行方案'}</p>
+        <p className="mt-2 text-xs font-medium text-slate-600">{modelPreparationPending ? MODEL_PREPARATION_STATUS[modelPreparation.status] : setupPending ? SLOT_STATUS.initializing : matchesRelease ? SLOT_STATUS[slot.status] : '资源尚未绑定当前执行方案'}</p>
+        <ModelPreparationStatus preparation={modelPreparation} />
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           <ResourceSummary title="在线推理 Inference" id={slot.serving_inference?.resource_id} health={slot.serving_inference?.health} detail={slot.serving_inference?.model_uri} />
           <ResourceSummary title="轨迹采集 Tracer" id={slot.tracer?.resource_id} health={slot.tracer?.health} detail={slot.tracer?.endpoint} />
@@ -413,7 +520,7 @@ export function ProjectRuntimeResources({
           </form>
         </details>}
       </>}
-      {!loading && !ready && !setupPending && !setupInitializing && loadedRelease === releaseId && <details className="mt-3 rounded border border-slate-200 p-3 text-xs">
+      {!loading && !ready && !setupPending && !setupInitializing && !repairPending && loadedRelease === releaseId && <details className="mt-3 rounded border border-slate-200 p-3 text-xs">
         <summary className="cursor-pointer font-medium">绑定已有资源</summary>
         <form onSubmit={event => void setupResources(event)} key={slot?.tracer?.resource_id ?? 'new'} className="mt-3 space-y-3">
         <p className="text-xs text-slate-600">绑定已部署的 Inference。可使用已指向它的 Tracer，也可为当前 Project 创建 Tracer。</p>

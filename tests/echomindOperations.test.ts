@@ -68,6 +68,17 @@ test('Project model operations preserve evaluation and manual deployment boundar
       ]) assert.equal(deployable(candidate(changes)), false);
     });
 
+    await t.test('completed native evaluations can deploy without treating low or negative scores as failures', () => {
+      const native = candidate({provider: 'pyromind.platform.evaluation', evaluation_status: 'completed',
+        metrics_uri: '/workspace/reports/metrics.json', metrics: {score: 0.1, delta: -0.2},
+        comparison_group: null, dataset_sha256: null, evaluation_config_sha256: null});
+      assert.equal(deployable(native), true);
+      assert.equal(comparable(native, native), false);
+      assert.equal(deployable({...native, evaluation_status: 'validated'}), false);
+      assert.equal(deployable({...native, execution_mode: 'debug'}), false);
+      assert.equal(deployable({...native, report_status: 'pending'}), false);
+    });
+
     await t.test('report card shows actual rules and distinguishes sample threshold from deployment policy', async () => {
       const {ModelReportCard} = await server.ssrLoadModule('/src/components/ProjectModelOperations.tsx');
       const render = (record: ModelEvaluationRecord) => renderToStaticMarkup(createElement(ModelReportCard, {
@@ -101,6 +112,15 @@ test('Project model operations preserve evaluation and manual deployment boundar
       assert.match(html, /预测与确认标签不同/);
       assert.match(html, /&lt;script&gt;wrong\(\)&lt;\/script&gt;/);
       assert.doesNotMatch(html, /<script>/);
+    });
+
+    await t.test('native reports do not offer the legacy cases panel', async () => {
+      const {ProjectReportViewer} = await server.ssrLoadModule('/src/components/ProjectReportViewer.tsx');
+      const render = (provider?: ModelEvaluationRecord['provider']) => renderToStaticMarkup(createElement(ProjectReportViewer, {
+        projectId: 'project-a', candidateId: 'candidate-a', requestOptions: {}, provider, onClose() {},
+      }));
+      assert.match(render(), /搜索样本 ID/);
+      assert.doesNotMatch(render('pyromind.platform.evaluation'), /搜索样本 ID|正在读取样本明细/);
     });
   } finally {
     await server.close();

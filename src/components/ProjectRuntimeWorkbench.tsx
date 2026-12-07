@@ -524,6 +524,7 @@ export function ProjectRuntimeWorkbench({
           </>}
           report={reportCandidateId && openReportId === reportCandidateId && <ProjectReportViewer
             readOnly={!!historicalRun} key={reportCandidateId} projectId={projectId} candidateId={reportCandidateId}
+            provider={sharedEvidence?.report_provider ?? reportCatalog?.reports.find(report => report.candidate_id === reportCandidateId)?.provider}
             requestOptions={requestOptions} onClose={() => setOpenReportId(null)} />}
           onOpenRun={() => flywheelRun && openRunRecord(flywheelRun.run_id)} />}
         {draft && <section aria-label="Runtime Contract" className="min-w-0 rounded-lg border bg-white p-4">

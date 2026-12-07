@@ -142,7 +142,9 @@ export function ProjectModelOperations({ projectId, requestOptions, onOpenRun, o
         onRead={() => void act('read-report', () => readReport(candidate.candidate_id))}
         onView={() => setOpenReport(candidate.candidate_id)}
         onRun={() => onOpenRun(candidate.run_id)} onDeploy={() => setDeploymentChoice({candidate_id: candidate.candidate_id})} />)}</div>
-      {openReport && <ProjectReportViewer key={openReport} projectId={projectId} candidateId={openReport} requestOptions={requestOptions} onClose={() => setOpenReport(null)} />}
+      {openReport && <ProjectReportViewer key={openReport} projectId={projectId} candidateId={openReport}
+        provider={candidates.find(item => item.candidate_id === openReport)?.provider}
+        requestOptions={requestOptions} onClose={() => setOpenReport(null)} />}
       {compared.length === 2 && (canCompare ? <div className="mt-3 overflow-x-auto rounded border p-3">
         <h4 className="mb-2 text-xs font-semibold">所选模型对比 · 相同评测口径</h4>
         <table className="w-full text-left text-xs"><thead><tr><th>指标</th>{compared.map(item => <th key={item.candidate_id}>第 {item.round_no} 轮 · {item.candidate_id.slice(0, 8)}</th>)}</tr></thead>

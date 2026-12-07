@@ -54,6 +54,7 @@ export interface LineageRunDetail {
     attempts: LineageAttempt[];
   }[];
   report_candidate_id: string | null;
+  report_provider?: 'pyromind.platform.evaluation' | null;
   archive_uri: string | null;
   restore_status?: string;
   report_status?: string | null;

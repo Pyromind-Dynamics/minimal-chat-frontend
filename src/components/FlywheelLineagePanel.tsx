@@ -121,7 +121,7 @@ export function FlywheelLineagePanel({lineage, client, projectId, options, visib
     <FlywheelObservationModules detail={detail} client={client} projectId={projectId} options={options} resources={resources}
       evaluationReport={candidateId && <div className="mt-2">
         {openReport === candidateId
-          ? <ProjectReportViewer readOnly key={candidateId} projectId={projectId} candidateId={candidateId} requestOptions={options} onClose={() => setOpenReport(null)} />
+          ? <ProjectReportViewer readOnly key={candidateId} projectId={projectId} candidateId={candidateId} provider={detail?.report_provider} requestOptions={options} onClose={() => setOpenReport(null)} />
           : <button className="observation-report-retry" type="button" onClick={() => setOpenReport(candidateId)}>查看本轮评测报告</button>}
       </div>} />
     {detail && <details key={detail.run.run_id} className="my-3 text-sm">

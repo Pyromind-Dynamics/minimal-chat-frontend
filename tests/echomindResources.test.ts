@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 
 test('resource setup passes an Inference job ID and collection can seal without launching a GraphRun', async t => {
@@ -14,7 +16,7 @@ test('resource setup passes an Inference job ID and collection can seal without 
     else Reflect.deleteProperty(globalThis, 'localStorage');
   });
   try {
-    const {applyRuntimeResourceProposal, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript, startBatchSampleRun, batchSampleSourcePath} = await server.ssrLoadModule('/src/echomindResources.ts');
+    const {applyRuntimeResourceProposal, requestRuntimeResourceRepair, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript, startBatchSampleRun, batchSampleSourcePath} = await server.ssrLoadModule('/src/echomindResources.ts');
     const projectId = '6742edad-2fd1-419e-9e6c-979847463fe2';
     const scriptPath = `/app/trigger/echomind-project-${projectId}-${'a'.repeat(64)}.sh`;
     assert.equal(isPlatformTracerScript(projectId, scriptPath), true);
@@ -28,6 +30,7 @@ test('resource setup passes an Inference job ID and collection can seal without 
       time_per_round_seconds: 60, training_rounds: 1, training_save_path: 'storage://traces', execution_mode: 'manual'};
     await ensureRuntimeSlot('project', {serving_inference_id: 'inference-a', tracer}, {});
     await applyRuntimeResourceProposal('project', 'sha256:reviewed', {});
+    await requestRuntimeResourceRepair('project', 'failed-resource-1', {});
     await setTracerAdminKey('project', 'mock-admin-key', {});
     const source = {train_uri: 'storage://samples.jsonl', val_uri: 'storage://samples.jsonl', image_root: 'storage://images'};
     const result = await startCollectionSimulation('project', 'check-1', source, 10, false, {});
@@ -40,6 +43,9 @@ test('resource setup passes an Inference job ID and collection can seal without 
     }, {
       path: '/api/echomind/projects/project/runtime-slot/proposal/apply',
       body: {expected_digest: 'sha256:reviewed'},
+    }, {
+      path: '/api/echomind/projects/project/runtime-slot/repair',
+      body: {expected_failure_id: 'failed-resource-1'},
     }, {
       path: '/api/echomind/projects/project/runtime-slot/tracer-admin',
       body: {admin_key: 'mock-admin-key'},
@@ -84,5 +90,89 @@ test('resource setup passes an Inference job ID and collection can seal without 
     assert.equal(new URL(demoUrl, 'http://localhost').pathname, '/api/echomind/projects/project/demo-collection');
     assert.equal(demoRequest.method, 'POST');
     assert.deepEqual(JSON.parse(demoRequest.body), range);
+  } finally { await server.close(); }
+});
+
+test('resource proposals default to the approved base and model preparation shows merge progress', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {ModelPreparationStatus, RESOURCE_PROPOSAL_REQUEST} = await server.ssrLoadModule('/src/components/ProjectRuntimeResources.tsx');
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /默认使用已批准的基模，省略 model_path/);
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /仅当我在主对话明确指定 Train 模型/);
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /用 validate_workflow_dsl 校验/);
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /workflow_path 和完整模型输出 output_model_path 写入 model_preparation/);
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /无需直接通过 SDK 创建平台任务或另建 Eval/);
+    const preparation = {
+      source_uri: '/workspace/train/adapter', base_model_uri: '/workspace/models/base',
+      output_uri: '/workspace/deployment/merged', task_name: 'merge-model', task_id: '2100',
+      submission_pending: false, attempt: 1,
+    };
+    for (const [status, label] of [
+      ['preparing', '正在准备权重合并'], ['running', '正在合并模型权重'],
+      ['succeeded', '模型权重合并完成'], ['failed', '模型权重合并失败'], ['uncertain', '正在确认权重合并任务'],
+    ]) {
+      const html = renderToStaticMarkup(createElement(ModelPreparationStatus, {preparation: {...preparation, status}}));
+      assert.ok(html.includes(label));
+      assert.match(html, /任务 2100/);
+      assert.ok(html.includes(preparation.source_uri));
+      assert.ok(html.includes(preparation.base_model_uri));
+      assert.ok(html.includes(preparation.output_uri));
+    }
+    const failed = renderToStaticMarkup(createElement(ModelPreparationStatus, {
+      preparation: {...preparation, status: 'failed', error: '合并任务失败，请检查任务日志。'},
+    }));
+    assert.match(failed, /role="alert"/);
+    assert.match(failed, /合并任务失败，请检查任务日志/);
+    assert.equal(renderToStaticMarkup(createElement(ModelPreparationStatus, {})), '');
+    assert.equal(renderToStaticMarkup(createElement(ModelPreparationStatus, {preparation: null})), '');
+  } finally { await server.close(); }
+});
+
+test('resource repair blocks the failed proposal and waits for the revised digest', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {resourceProposalCanApply, resourceRepairActive} = await server.ssrLoadModule('/src/echomindResources.ts');
+    const proposal = {release_id: 'release', digest: 'sha256:failed'};
+    const updated = {...proposal, digest: 'sha256:revised'};
+    const failure = {failure_id: 'failure', proposal_digest: proposal.digest};
+    const slot = {active_release_id: 'release', status: 'failed', resource_failure: failure};
+    assert.equal(resourceProposalCanApply(null, proposal), true);
+    assert.equal(resourceProposalCanApply(slot, null), false);
+    assert.equal(resourceProposalCanApply(slot, proposal), false);
+    for (const status of ['pending', 'working', 'blocked']) {
+      const repair = {failure_id: 'failure', status};
+      assert.equal(resourceProposalCanApply({...slot, resource_repair: repair}, proposal), false);
+      assert.equal(resourceProposalCanApply({...slot, resource_repair: repair}, updated), false);
+      assert.equal(resourceRepairActive(repair), status !== 'blocked');
+    }
+    const review = {...slot, resource_repair: {failure_id: 'failure', status: 'awaiting_review'}};
+    assert.equal(resourceProposalCanApply(review, proposal), false);
+    assert.equal(resourceProposalCanApply(review, updated), true);
+    assert.equal(resourceRepairActive(review.resource_repair), false);
+    assert.equal(resourceProposalCanApply({...review, active_release_id: 'older-release'}, proposal), true);
+    assert.equal(resourceRepairActive(null), false);
+  } finally { await server.close(); }
+});
+
+test('resource repair displays progress and offers a retry only when blocked', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {ResourceRepairStatus} = await server.ssrLoadModule('/src/components/ProjectRuntimeResources.tsx');
+    for (const status of ['pending', 'working', 'awaiting_review', 'blocked']) {
+      const html = renderToStaticMarkup(createElement(ResourceRepairStatus, {
+        repair: {failure_id: 'failure', status, message: '已保留任务号，修订当前资源方案。'},
+        disabled: true,
+        onRetry: () => {},
+      }));
+      assert.match(html, /role="status"/);
+      assert.match(html, /已保留任务号，修订当前资源方案/);
+      assert.equal(html.includes('让 Agent 修订资源方案'), status === 'blocked');
+      if (status === 'blocked') assert.match(html, /disabled=""/);
+      if (status === 'awaiting_review') assert.match(html, /资源修订方案待确认/);
+    }
+    assert.equal(renderToStaticMarkup(createElement(ResourceRepairStatus, {})), '');
   } finally { await server.close(); }
 });

@@ -15,6 +15,41 @@ interface RuntimeResource {
   health: RuntimeResourceHealth;
 }
 
+export interface InferenceModelPreparation {
+  source_uri: string;
+  base_model_uri?: string | null;
+  output_uri: string;
+  task_name: string;
+  task_id?: string | null;
+  status: 'preparing' | 'running' | 'succeeded' | 'failed' | 'uncertain';
+  submission_pending: boolean;
+  attempt: number;
+  error?: string | null;
+}
+
+export interface RuntimeResourceFailure {
+  failure_id: string;
+  proposal_digest: string;
+  phase: string;
+  code: string;
+  message: string;
+  details: Record<string, unknown>;
+}
+
+export interface RuntimeResourceRepair {
+  failure_id: string;
+  command_id?: string | null;
+  status: 'pending' | 'working' | 'awaiting_review' | 'blocked';
+  message: string;
+}
+
+export interface RuntimeModelPreparationPlan {
+  workflow_path: string;
+  workflow_sha256: string;
+  workflow: Record<string, unknown>;
+  output_model_path: string;
+}
+
 export function isPlatformTracerScript(projectId: string, scriptPath?: string | null): boolean {
   const scriptProjectId = scriptPath?.match(/^\/app\/trigger\/echomind-project-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-[0-9a-f]{64}\.sh$/)?.[1];
   return scriptProjectId !== undefined && scriptProjectId.replaceAll('-', '') === projectId.replaceAll('-', '').toLowerCase();
@@ -28,6 +63,9 @@ export interface ProjectRuntimeSlot {
   serving_inference?: (RuntimeResource & {model_uri?: string | null}) | null;
   serving_inference_create?: ServingInferenceCreateConfig | null;
   serving_inference_submission_pending?: boolean;
+  model_preparation?: InferenceModelPreparation | null;
+  resource_failure?: RuntimeResourceFailure | null;
+  resource_repair?: RuntimeResourceRepair | null;
   tracer_submission_pending?: boolean;
   tracer?: (RuntimeResource & {
     target_inference_resource_id?: string | null;
@@ -55,6 +93,7 @@ interface ServingInferenceCreateConfig {
 export interface RuntimeSlotSetup {
   serving_inference_id?: string | null;
   serving_inference_create?: ServingInferenceCreateConfig | null;
+  model_preparation?: RuntimeModelPreparationPlan | null;
   tracer: {
     origin_model: string;
     training_model: string;
@@ -89,6 +128,18 @@ export interface RuntimeResourceProposal {
   release_id: string;
   setup: RuntimeSlotSetup;
   digest: string;
+}
+
+export function resourceRepairActive(repair?: RuntimeResourceRepair | null): boolean {
+  return repair?.status === 'pending' || repair?.status === 'working';
+}
+
+export function resourceProposalCanApply(slot: ProjectRuntimeSlot | null, proposal: RuntimeResourceProposal | null): boolean {
+  if (!proposal) return false;
+  if (slot?.active_release_id !== proposal.release_id) return true;
+  if (slot.resource_failure?.proposal_digest === proposal.digest) return false;
+  if (slot.resource_repair) return slot.resource_repair.status === 'awaiting_review';
+  return slot.model_preparation?.status !== 'failed';
 }
 
 export interface CollectionSampleSource {
@@ -159,6 +210,12 @@ export function getRuntimeResourceProposal(projectId: string, options: RequestOp
 export function applyRuntimeResourceProposal(projectId: string, digest: string, options: RequestOptions) {
   return productRequest<{status: 'accepted'}>(resourcesUrl(projectId, 'runtime-slot/proposal/apply'), {
     method: 'POST', body: JSON.stringify({expected_digest: digest}),
+  }, options);
+}
+
+export function requestRuntimeResourceRepair(projectId: string, failureId: string, options: RequestOptions) {
+  return productRequest<ProjectRuntimeSlot>(resourcesUrl(projectId, 'runtime-slot/repair'), {
+    method: 'POST', body: JSON.stringify({expected_failure_id: failureId}),
   }, options);
 }
 

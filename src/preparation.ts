@@ -62,6 +62,7 @@ const platformQueueNames: Readonly<Record<string, string>> = {
   workflow_run: '工作流任务',
   workflow_debug: '工作流调试',
   echomind_debug_repair: '工作流调试修复',
+  echomind_resource_repair: '常驻资源方案修订',
   data_preparation: '数据准备',
   data_cleaning: '数据清洗',
   environment_processing: '环境处理',

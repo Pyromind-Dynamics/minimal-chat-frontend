@@ -20,6 +20,8 @@ export interface ModelEvaluationRecord {
   deployment_model_uri: string | null;
   training_base_uri: string | null;
   report_uri: string;
+  provider?: 'pyromind.platform.evaluation' | null;
+  metrics_uri?: string | null;
   report_html_uri: string | null;
   evaluation_dataset_uri: string | null;
   created_at: string;
@@ -154,11 +156,16 @@ export function rankCandidates(candidates: ModelEvaluationRecord[], group: strin
 }
 
 function hasComparisonEvidence(candidate: ModelEvaluationRecord): boolean {
-  return candidate.report_status === 'ready' && candidate.evaluation_status === 'validated'
+  return evaluationCompleted(candidate)
     && !!candidate.comparison_group && !!candidate.dataset_sha256 && !!candidate.evaluation_config_sha256;
 }
 
 export function deployable(candidate: ModelEvaluationRecord): boolean {
-  return candidate.report_status === 'ready' && candidate.evaluation_status === 'validated'
+  return evaluationCompleted(candidate)
     && candidate.execution_mode === 'published' && !!candidate.deployment_model_uri?.trim();
+}
+
+function evaluationCompleted(candidate: ModelEvaluationRecord): boolean {
+  const status = candidate.provider === 'pyromind.platform.evaluation' ? 'completed' : 'validated';
+  return candidate.report_status === 'ready' && candidate.evaluation_status === status;
 }
