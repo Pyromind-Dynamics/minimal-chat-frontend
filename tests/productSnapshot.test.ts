@@ -114,7 +114,7 @@ test('archived sessions use the archive banner instead of a server error card', 
 });
 
 
-test('an idle project offers continuation only for its uniquely paused unsubmitted step', () => {
+test('an idle project offers continuation for a unique paused step or an unsubmitted blocked Dataset', () => {
   const run = {
     run_id: 'p:dataset:1', project_id: 'p', plan_sequence: 2, task_id: 'dataset',
     role_id: 'main', state: 'needs_input', plan_attempt: 1, platform_task_id: null,
@@ -125,6 +125,14 @@ test('an idle project offers continuation only for its uniquely paused unsubmitt
     project: {project_id: 'p', plan_sequence: 2}, experiment_executions: [run],
   } as unknown as ConversationSnapshot;
   assert.equal(pausedProjectAction(snapshot), 'continue');
+  const blockedDataset = {
+    ...run, stage_snapshot: {id: 'dataset', kind: 'dataset', name: 'Dataset'},
+    blockers: [], waiting_reason: 'Dataset source verification failed',
+  };
+  assert.equal(pausedProjectAction({...snapshot, experiment_executions: [blockedDataset]}), 'continue');
+  assert.equal(pausedProjectAction({...snapshot, experiment_executions: [
+    {...blockedDataset, stage_snapshot: {id: 'train', kind: 'train', name: 'Train'}},
+  ]}), undefined);
   assert.equal(pausedProjectAction({...snapshot, status: 'running'}), undefined);
   assert.equal(pausedProjectAction({...snapshot, capabilities: {...snapshot.capabilities, read_only: true}}), undefined);
   assert.equal(pausedProjectAction({...snapshot, pending_permissions: [{}]} as ConversationSnapshot), undefined);

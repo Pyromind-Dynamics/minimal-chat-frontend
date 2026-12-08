@@ -36,9 +36,10 @@ export function pausedProjectAction(snapshot: ConversationSnapshot): 'resumeQueu
   }
   const unfinished = [...latest.values()].filter(run => ['preparing', 'needs_input'].includes(run.state)
     && !run.platform_task_id && !run.platform_task_ids?.length);
-  if (unfinished.length === 1 && unfinished[0].state === 'needs_input'
-      && unfinished[0].blockers?.includes('unsubmitted_turn_paused')
-      && unfinished[0].waiting_reason?.trim()) return 'continue';
+  const [run] = unfinished;
+  if (unfinished.length !== 1 || run.state !== 'needs_input' || !run.waiting_reason?.trim()) return;
+  if (run.blockers?.includes('unsubmitted_turn_paused')
+      || (run.stage_snapshot?.kind === 'dataset' && !run.blockers?.length)) return 'continue';
 }
 
 export function snapshotToChatEvents(
