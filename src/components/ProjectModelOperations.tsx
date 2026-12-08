@@ -3,14 +3,16 @@ import type { RequestOptions } from '../api';
 import { ProjectReportViewer } from './ProjectReportViewer';
 import { getRuntimeSlot, type ProjectRuntimeSlot } from '../echomindResources';
 import {
-  comparable, deployable, deploymentActive, deploymentHistory,
-  deploymentStatusLabel, modelReports, rankCandidates, refreshModelReport,
+  candidateLabel, comparable, deployable, deploymentActive, deploymentHistory,
+  deploymentStatusLabel, modelReports, rankCandidates, readableReport, refreshModelReport,
   startDeployment, type DeploymentRecord, type ModelEvaluationRecord,
 } from '../echomindOperations';
 
 const button = 'rounded border bg-white px-3 py-1.5 text-xs disabled:opacity-40';
 const section = 'min-w-0 rounded-lg border bg-white p-4 xl:col-span-2';
 const reportLabels = {pending: '待读取', ready: '已归档', invalid: '评测无效', unavailable: '读取失败'};
+const checkpointLabels = {waiting: '等待评测', running: '正在评测', completed: '评测完成', failed: '评测失败', canceled: '评测已取消'};
+const reportVersion = (item: ModelEvaluationRecord) => `${item.candidate_id}:${item.checkpoint_attempt ?? 0}:${item.metrics_uri ?? item.report_uri ?? ''}`;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 export function ProjectModelOperations({ projectId, requestOptions, onOpenRun, onReportsChanged }: {
@@ -73,9 +75,9 @@ export function ProjectModelOperations({ projectId, requestOptions, onOpenRun, o
   }, [projectId, requestOptions]);
 
   useEffect(() => {
-    const candidate = candidates.find(item => item.report_status === 'pending' && !hydrated.current.has(item.candidate_id));
+    const candidate = candidates.find(item => item.report_status === 'pending' && readableReport(item) && !hydrated.current.has(reportVersion(item)));
     if (!candidate) return;
-    hydrated.current.add(candidate.candidate_id);
+    hydrated.current.add(reportVersion(candidate));
     const epoch = generation.current;
     void readReport(candidate.candidate_id).catch(error => {
       if (epoch === generation.current) setErrors(current => ({...current, [candidate.candidate_id]: messageOf(error)}));
@@ -100,6 +102,8 @@ export function ProjectModelOperations({ projectId, requestOptions, onOpenRun, o
   const visible = group ? rankCandidates(candidates, group, metric, ascending) : candidates;
   const compared = selected.map(id => candidates.find(item => item.candidate_id === id)).filter((item): item is ModelEvaluationRecord => !!item);
   const canCompare = compared.length === 2 && comparable(compared[0], compared[1]);
+  const deploymentCandidate = deploymentChoice && 'candidate_id' in deploymentChoice
+    ? candidates.find(item => item.candidate_id === deploymentChoice.candidate_id) : undefined;
 
   async function deploy() {
     if (!deploymentChoice) return;
@@ -147,7 +151,7 @@ export function ProjectModelOperations({ projectId, requestOptions, onOpenRun, o
         requestOptions={requestOptions} onClose={() => setOpenReport(null)} />}
       {compared.length === 2 && (canCompare ? <div className="mt-3 overflow-x-auto rounded border p-3">
         <h4 className="mb-2 text-xs font-semibold">所选模型对比 · 相同评测口径</h4>
-        <table className="w-full text-left text-xs"><thead><tr><th>指标</th>{compared.map(item => <th key={item.candidate_id}>第 {item.round_no} 轮 · {item.candidate_id.slice(0, 8)}</th>)}</tr></thead>
+        <table className="w-full text-left text-xs"><thead><tr><th>指标</th>{compared.map(item => <th key={item.candidate_id}>{candidateLabel(item)}</th>)}</tr></thead>
           <tbody>{[...new Set(compared.flatMap(item => Object.keys(item.metrics)))].map(name => <tr key={name}><td className="py-1">{name}</td>{compared.map(item => <td key={item.candidate_id}>{formatMetric(item.metrics[name])}</td>)}</tr>)}</tbody>
         </table>
       </div> : <p role="status" className="mt-3 rounded bg-amber-50 p-2 text-xs">所选版本的评测口径不同或指纹不完整，不进行分数比较。</p>)}
@@ -168,7 +172,7 @@ export function ProjectModelOperations({ projectId, requestOptions, onOpenRun, o
         {item.cleanup_status === 'released' && <p className="mt-1 text-slate-500">失败候选资源已释放。</p>}
       </li>)}</ul>
       {deploymentChoice && <div role="group" aria-label="确认模型切换" className="mt-3 rounded border border-blue-200 bg-blue-50 p-3 text-xs">
-        <p>即将{'candidate_id' in deploymentChoice ? `部署候选 ${deploymentChoice.candidate_id.slice(0, 8)}` : '恢复所选部署之前的模型'}。只有切换验证成功后才更新线上版本。</p>
+        <p>即将{'candidate_id' in deploymentChoice ? `部署 ${deploymentCandidate ? candidateLabel(deploymentCandidate) : deploymentChoice.candidate_id.slice(0, 8)}` : '恢复所选部署之前的模型'}。只有切换验证成功后才更新线上版本。</p>
         <div className="mt-2 flex gap-2"><button className={button} disabled={!!busy || !!activeDeployment} onClick={() => void act('deploy', deploy)}>确认切换</button><button className={button} disabled={!!busy} onClick={() => setDeploymentChoice(null)}>取消</button></div>
       </div>}
       {errors.action && <p role="alert" className="mt-3 text-xs text-red-700">{errors.action}</p>}
@@ -189,9 +193,9 @@ export function ModelReportCard({candidate, selected, current, busy, error, onSe
   return <article className="rounded border p-3 text-xs">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <label className="flex items-center gap-2"><input type="checkbox" checked={selected} onChange={onSelect} />
-        <span className="font-medium">第 {candidate.round_no} 轮 · {candidate.candidate_id.slice(0, 8)}{candidate.execution_mode === 'debug' ? ' · 调试' : ''}</span>
+        <span className="font-medium">{candidateLabel(candidate)}{candidate.execution_mode === 'debug' ? ' · 调试' : ''}</span>
       </label>
-      <span>{reportLabels[candidate.report_status]}{current ? ' · 当前线上模型' : ''}</span>
+      <span>{candidate.checkpoint_status ? `${checkpointLabels[candidate.checkpoint_status]} · ` : ''}{reportLabels[candidate.report_status]}{current ? ' · 当前线上模型' : ''}</span>
     </div>
     <p className="mt-2 text-slate-500">{new Date(candidate.created_at).toLocaleString()} · 批次 {candidate.source_batch_id ?? '手动运行'}</p>
     <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1">{Object.entries(candidate.metrics).slice(0, 8).map(([name, value]) => <div key={name}><dt className="inline text-slate-500">{name} </dt><dd className="inline font-medium">{formatMetric(value)}</dd></div>)}</dl>
@@ -199,7 +203,7 @@ export function ModelReportCard({candidate, selected, current, busy, error, onSe
       <p className="mt-2 break-all text-slate-500">训练起点：{candidate.training_base_uri ?? '未记录'}</p>
       <p className="mt-1 break-all text-slate-500">模型：{candidate.model_uri}</p>
       <p className="mt-1 break-all text-slate-500">验证集：{candidate.evaluation_dataset_uri ?? '未记录'}</p>
-      <p className="mt-1 break-all text-slate-500">报告：{candidate.report_html_uri ?? candidate.report_uri}</p>
+      <p className="mt-1 break-all text-slate-500">报告：{candidate.report_html_uri ?? candidate.report_uri ?? '尚未生成'}</p>
       <p className="mt-1 text-slate-500">规则指纹：{candidate.evaluation_config_sha256 ?? '待核验'} · 数据指纹：{candidate.dataset_sha256 ?? '待核验'}</p>
       {candidate.pass_threshold !== null && <p className="mt-2">样本通过阈值：{candidate.pass_threshold}（不代表模型上线标准）</p>}
       <ul className="mt-2 space-y-1">{candidate.rubrics.map(rule => <li key={rule.name}>{rule.criterion} · 权重 {rule.weight}{rule.required ? ' · 必须通过' : ''}</li>)}</ul>
@@ -209,8 +213,8 @@ export function ModelReportCard({candidate, selected, current, busy, error, onSe
     {candidate.issues.length > 0 && <p role="status" className="mt-2 text-amber-800">{candidate.issues.join(' · ')}</p>}
     {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
     <div className="mt-3 flex flex-wrap gap-2">
-      <button className={button} disabled={busy} onClick={onRead}>读取评测报告</button>
-      {onView && <button className={button} disabled={candidate.report_status === 'pending'} onClick={onView}>查看报告与样本</button>}
+      <button className={button} disabled={busy || !readableReport(candidate)} onClick={onRead}>读取评测报告</button>
+      {onView && <button className={button} disabled={!readableReport(candidate) || candidate.report_status === 'pending'} onClick={onView}>查看报告与样本</button>}
       <button className={button} onClick={onRun}>查看执行记录</button>
       <button className={button} disabled={busy || current || !deployable(candidate)} onClick={onDeploy}>部署到 Inference</button>
     </div>

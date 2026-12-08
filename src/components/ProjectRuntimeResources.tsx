@@ -139,6 +139,9 @@ export function ProjectRuntimeResources({
   const setupPending = setupAttempt !== null;
   const readyForPublication = ready && loadedRelease === releaseId && !loading && busy !== 'health';
   const setupInitializing = matchesRelease && slot?.status === 'initializing';
+  const slotStatusLabel = slot?.status === 'degraded' && (!slot.tracer || !slot.serving_inference)
+    ? '待继续搭建'
+    : slot ? SLOT_STATUS[slot.status] : SLOT_STATUS.uninitialized;
   const batchSize = slot?.tracer?.buffer_config.batch_size ?? demoSeed?.requested_samples ?? 10;
   const platformBatchTrigger = isPlatformTracerScript(projectId, slot?.tracer?.custom_runtime_script_path);
   const batchExecutionAvailable = canRunCollectionBatch && slot?.batch_execution_available === true;
@@ -500,7 +503,7 @@ export function ProjectRuntimeResources({
         </>}
       </div>}
       {slot && <>
-        <p className="mt-2 text-xs font-medium text-slate-600">{modelPreparationPending ? MODEL_PREPARATION_STATUS[modelPreparation.status] : setupPending ? SLOT_STATUS.initializing : matchesRelease ? SLOT_STATUS[slot.status] : '资源尚未绑定当前执行方案'}</p>
+        <p className="mt-2 text-xs font-medium text-slate-600">{modelPreparationPending ? MODEL_PREPARATION_STATUS[modelPreparation.status] : setupPending ? SLOT_STATUS.initializing : matchesRelease ? slotStatusLabel : '资源尚未绑定当前执行方案'}</p>
         <ModelPreparationStatus preparation={modelPreparation} />
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
           <ResourceSummary title="在线推理 Inference" id={slot.serving_inference?.resource_id} health={slot.serving_inference?.health} detail={slot.serving_inference?.model_uri} />

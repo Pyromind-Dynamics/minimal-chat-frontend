@@ -96,6 +96,31 @@ test('Project model operations preserve evaluation and manual deployment boundar
       assert.match(render(candidate({report_status: 'invalid'})), /<button[^>]* disabled=""[^>]*>部署到 Inference/);
     });
 
+    await t.test('checkpoint siblings retain separate labels and successful models remain deployable', async () => {
+      const {ModelReportCard} = await server.ssrLoadModule('/src/components/ProjectModelOperations.tsx');
+      const {candidateLabel, readableReport} = await server.ssrLoadModule('/src/echomindOperations.ts');
+      const completed = candidate({candidate_id: 'checkpoint-a', provider: 'pyromind.platform.evaluation',
+        checkpoint_step: 55, checkpoint_status: 'completed', checkpoint_attempt: 1,
+        evaluation_status: 'completed', metrics_uri: '/workspace/eval/55/metrics.json'});
+      const failed = candidate({...completed, candidate_id: 'checkpoint-b', checkpoint_step: 95,
+        checkpoint_status: 'failed', evaluation_status: 'failed', report_status: 'invalid',
+        report_uri: null, report_html_uri: null, metrics_uri: null, deployment_model_uri: null});
+      const render = (record: ModelEvaluationRecord) => renderToStaticMarkup(createElement(ModelReportCard, {
+        candidate: record, selected: false, current: false, busy: false,
+        onSelect() {}, onRead() {}, onRun() {}, onDeploy() {}, onView() {},
+      }));
+      assert.equal(candidateLabel(completed), '第 1 轮 · checkpoint-55');
+      assert.equal(deployable(completed), true);
+      assert.equal(readableReport(completed), true);
+      assert.match(render(completed), /第 1 轮 · checkpoint-55/);
+      assert.doesNotMatch(render(completed), /<button[^>]* disabled=""[^>]*>部署到 Inference/);
+      assert.match(render(failed), /第 1 轮 · checkpoint-95/);
+      assert.match(render(failed), /评测失败/);
+      assert.match(render(failed), /<button[^>]* disabled=""[^>]*>读取评测报告/);
+      assert.equal(readableReport(failed), false);
+      assert.equal(deployable({...failed, report_status: 'ready', evaluation_status: 'completed'}), false);
+    });
+
     await t.test('case details preserve the reference and failed rubric without interpreting model output as HTML', async () => {
       const {EvaluationCaseCard} = await server.ssrLoadModule('/src/components/ProjectReportViewer.tsx');
       const html = renderToStaticMarkup(createElement(EvaluationCaseCard, {

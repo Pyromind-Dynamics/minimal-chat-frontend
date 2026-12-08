@@ -19,7 +19,10 @@ export interface ModelEvaluationRecord {
   model_uri: string;
   deployment_model_uri: string | null;
   training_base_uri: string | null;
-  report_uri: string;
+  report_uri: string | null;
+  checkpoint_step?: number | null;
+  checkpoint_status?: 'waiting' | 'running' | 'completed' | 'failed' | 'canceled' | null;
+  checkpoint_attempt?: number | null;
   provider?: 'pyromind.platform.evaluation' | null;
   metrics_uri?: string | null;
   report_html_uri: string | null;
@@ -167,5 +170,16 @@ export function deployable(candidate: ModelEvaluationRecord): boolean {
 
 function evaluationCompleted(candidate: ModelEvaluationRecord): boolean {
   const status = candidate.provider === 'pyromind.platform.evaluation' ? 'completed' : 'validated';
-  return candidate.report_status === 'ready' && candidate.evaluation_status === status;
+  return (!candidate.checkpoint_status || candidate.checkpoint_status === 'completed')
+    && candidate.report_status === 'ready' && candidate.evaluation_status === status;
+}
+
+export function candidateLabel(candidate: ModelEvaluationRecord): string {
+  return `第 ${candidate.round_no} 轮 · ${candidate.checkpoint_step == null
+    ? candidate.candidate_id.slice(0, 8) : `checkpoint-${candidate.checkpoint_step}`}`;
+}
+
+export function readableReport(candidate: ModelEvaluationRecord): boolean {
+  return (!candidate.checkpoint_status || candidate.checkpoint_status === 'completed')
+    && !!candidate.report_uri && (candidate.provider !== 'pyromind.platform.evaluation' || !!candidate.metrics_uri);
 }

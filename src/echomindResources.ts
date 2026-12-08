@@ -34,6 +34,7 @@ export interface RuntimeResourceFailure {
   code: string;
   message: string;
   details: Record<string, unknown>;
+  retryable?: boolean;
 }
 
 export interface RuntimeResourceRepair {
@@ -137,7 +138,7 @@ export function resourceRepairActive(repair?: RuntimeResourceRepair | null): boo
 export function resourceProposalCanApply(slot: ProjectRuntimeSlot | null, proposal: RuntimeResourceProposal | null): boolean {
   if (!proposal) return false;
   if (slot?.active_release_id !== proposal.release_id) return true;
-  if (slot.resource_failure?.proposal_digest === proposal.digest) return false;
+  if (slot.resource_failure?.proposal_digest === proposal.digest) return slot.resource_failure.retryable === true;
   if (slot.resource_repair) return slot.resource_repair.status === 'awaiting_review';
   return slot.model_preparation?.status !== 'failed';
 }

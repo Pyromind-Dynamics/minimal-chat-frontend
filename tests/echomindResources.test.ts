@@ -141,15 +141,22 @@ test('resource repair blocks the failed proposal and waits for the revised diges
     assert.equal(resourceProposalCanApply(null, proposal), true);
     assert.equal(resourceProposalCanApply(slot, null), false);
     assert.equal(resourceProposalCanApply(slot, proposal), false);
+    assert.equal(resourceProposalCanApply({...slot, resource_failure: {...failure, retryable: false}}, proposal), false);
+    const retryable = {...slot, resource_failure: {...failure, retryable: true}};
+    assert.equal(resourceProposalCanApply(retryable, proposal), true);
     for (const status of ['pending', 'working', 'blocked']) {
       const repair = {failure_id: 'failure', status};
       assert.equal(resourceProposalCanApply({...slot, resource_repair: repair}, proposal), false);
       assert.equal(resourceProposalCanApply({...slot, resource_repair: repair}, updated), false);
+      assert.equal(resourceProposalCanApply({...retryable, resource_repair: repair}, proposal), true);
       assert.equal(resourceRepairActive(repair), status !== 'blocked');
     }
     const review = {...slot, resource_repair: {failure_id: 'failure', status: 'awaiting_review'}};
     assert.equal(resourceProposalCanApply(review, proposal), false);
     assert.equal(resourceProposalCanApply(review, updated), true);
+    assert.equal(resourceProposalCanApply({...retryable, resource_repair: review.resource_repair}, proposal), true);
+    assert.equal(resourceProposalCanApply({active_release_id: 'release', model_preparation: {status: 'failed'}}, proposal), false);
+    assert.equal(resourceProposalCanApply({active_release_id: 'release', model_preparation: {status: 'uncertain'}}, proposal), true);
     assert.equal(resourceRepairActive(review.resource_repair), false);
     assert.equal(resourceProposalCanApply({...review, active_release_id: 'older-release'}, proposal), true);
     assert.equal(resourceRepairActive(null), false);
