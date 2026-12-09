@@ -219,11 +219,22 @@ test('production flywheel keeps the active release and shows live and final stag
       sourcePath: '/workspace/input', batchSize: 5, disabled: false, onStart: () => assert.fail('render must not submit'),
     }));
     assert.equal(form.match(/<input /g)?.length, 3);
-    assert.match(form, /name="source_path"[^>]*value="\/workspace\/input"/);
+    assert.match(form, /name="source_path"[^>]*value=""/);
     assert.match(form, /name="limit"[^>]*value="5"/);
     assert.match(form, /name="first_group"[^>]*value="1"/);
+    assert.match(form, /<option value="tracer" selected="">Tracer JSONL采集<\/option>/);
+    assert.match(form, /<option value="graph">直接调试Graph<\/option>/);
+    assert.match(form, /单个 JSONL 文件/);
+    assert.match(form, /每批 5 条，采集条数须为整批的倍数/);
+    assert.match(form, /system_prompt.*user_prompt.*images.*gt/);
+    assert.match(form, /images 可选，gt 必填/);
+    assert.match(form, /无需填写 Eval/);
     assert.match(form, /采集并运行一轮/);
-    assert.doesNotMatch(form, /\s(?:readonly|disabled)=|JSONL|验证集/i);
+    assert.doesNotMatch(form, /\s(?:readonly|disabled)=|name="(?:eval|validation_dataset)"/i);
+    const jsonlForm = renderToStaticMarkup(createElement(BatchSampleCollection, {
+      sourcePath: '/workspace/samples.jsonl', batchSize: 5, disabled: false, onStart: () => assert.fail('render must not submit'),
+    }));
+    assert.match(jsonlForm, /name="source_path"[^>]*value="\/workspace\/samples.jsonl"/);
     const run = {
       run_id: 'production-run',
       release_id: 'production-release',

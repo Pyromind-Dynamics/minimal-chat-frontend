@@ -22,6 +22,7 @@ import {
   resumeCollectionSimulation,
   setTracerAdminKey,
   startBatchSampleRun,
+  type BatchSampleMode,
   type BatchSampleSelection,
   type CollectionSimulation,
   type InferenceModelPreparation,
@@ -428,12 +429,11 @@ export function ProjectRuntimeResources({
     }
   }
 
-  async function collect(selection: BatchSampleSelection, requestId: string) {
+  async function collect(selection: BatchSampleSelection, requestId: string, mode: BatchSampleMode) {
     const epoch = generation.current;
     setCollectionError(null);
-    const tracer = tracerDirectory && ready && batchExecutionAvailable ? {directory: tracerDirectory, batchSize} : undefined;
     try {
-      const result = await startBatchSampleRun(projectId, requestId, selection, requestOptions, tracer, () => onSamplingChanged?.(true));
+      const result = await startBatchSampleRun(projectId, requestId, selection, requestOptions, undefined, () => onSamplingChanged?.(true), mode);
       if (generation.current !== epoch) return;
       if ('run_id' in result) {
         setSubmittedRun(result);
@@ -548,7 +548,7 @@ export function ProjectRuntimeResources({
           {ready && simulation.status === 'paused' && <button type="button" className={buttonClass} disabled={busy !== null || (simulation.auto_start_graph_run && !batchExecutionAvailable)} onClick={() => void resumeCollection()}>继续本次采集</button>}
         </div>}
         {submittedRun && <p role="status" className="mt-2 break-words text-xs text-slate-600">已提交第 {submittedRun.round_no} 轮 · {submittedRun.run_id}</p>}
-        <BatchSampleCollection sourcePath={defaultSourcePath} batchSize={batchSize}
+        <BatchSampleCollection key={`${projectId}:${publishedReleaseId}`} sourcePath={defaultSourcePath} batchSize={batchSize}
           disabled={loading || busy !== null || !canRunCollectionBatch || active || graphRunActive} onStart={collect} />
       </div>}
     </>}

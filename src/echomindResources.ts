@@ -268,11 +268,26 @@ export interface BatchSampleSelection {
   offset: number;
 }
 
+export type BatchSampleMode = 'tracer' | 'graph';
+
+export function batchSampleRequest(
+  selection: BatchSampleSelection, mode: BatchSampleMode, previous: {params: string; id: string} | null,
+): {params: string; id: string} {
+  const params = JSON.stringify({mode, ...selection});
+  return previous?.params === params ? previous : {params, id: crypto.randomUUID()};
+}
+
 export async function startBatchSampleRun(
   projectId: string, requestId: string, selection: BatchSampleSelection, options: RequestOptions,
-  tracer?: {directory: string; batchSize: number}, onSampling?: () => void,
+  tracer?: {directory: string; batchSize: number}, onSampling?: () => void, mode?: BatchSampleMode,
 ): Promise<GraphRun | CollectionSimulation> {
-  if (tracer && selection.limit === tracer.batchSize
+  if (mode === 'tracer') {
+    onSampling?.();
+    return productRequest<CollectionSimulation>(resourcesUrl(projectId, 'tracer-collections'), {
+      method: 'POST', body: JSON.stringify({request_id: requestId, ...selection}),
+    }, options);
+  }
+  if (mode === undefined && tracer && selection.limit === tracer.batchSize
     && selection.source_path.replace(/\/+$/, '') === tracer.directory.replace(/\/+$/, '')) {
     return startDemoCollection(projectId, {
       request_id: requestId, image_directory: tracer.directory, offset: selection.offset, limit: selection.limit,
