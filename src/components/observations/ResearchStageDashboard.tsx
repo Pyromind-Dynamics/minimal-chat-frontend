@@ -38,6 +38,7 @@ export function ResearchStageDashboard({node, bindings, reports, currentReport, 
   const controls = currentSelection && <ArtifactDeliveryNotice {...{node, client, projectId, options}} onRegistered={onDeliveryRetry} />;
   if (!['dataset', 'train', 'eval'].includes(node.type)) return <>{children}</>;
   return <>{selectionControl}<StageDashboardSlot {...{client, projectId, options, query, visible, controls}}
+    automaticGeneration={currentSelection}
     dashboardDisabledReason={currentSelection ? dashboardDisabledReason : '历史执行只供回看，请选择当前执行后修订看板。'}
     onRequestDashboard={onRequestDashboard && (() => onRequestDashboard(dashboardAuthoringPrompt(projectId, query)))}
   >{currentSelection ? children : <p className="rsi-detail-help" role="status">

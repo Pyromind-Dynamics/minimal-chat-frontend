@@ -14,8 +14,8 @@ interface ScopeProps {
   visible?: boolean;
 }
 
-export function StageDashboardSlot({children, controls, onRequestDashboard, dashboardDisabledReason, enabled = true, ...scope}: ScopeProps & {
-  children: ReactNode; controls?: ReactNode; onRequestDashboard?: () => Promise<boolean>; dashboardDisabledReason?: string; enabled?: boolean;
+export function StageDashboardSlot({children, controls, onRequestDashboard, dashboardDisabledReason, automaticGeneration = false, enabled = true, ...scope}: ScopeProps & {
+  children: ReactNode; controls?: ReactNode; onRequestDashboard?: () => Promise<boolean>; dashboardDisabledReason?: string; automaticGeneration?: boolean; enabled?: boolean;
 }) {
   const {projectId, client, visible} = scope;
   const {project_node_id, run_id, report_version_id, analysis_job_id, graph_run_id, stage_run_id, candidate_id} = scope.query;
@@ -53,18 +53,20 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
   const view = loaded?.identity === identity ? loaded.view : undefined;
   const authoring = onRequestDashboard && <DashboardAuthoringAction key={identity} onRequest={onRequestDashboard}
     revision={!!view?.template} disabledReason={dashboardDisabledReason} />;
+  const automaticNotice = automaticGeneration && !view?.template && <p className="rsi-detail-help">
+    看板随研发流程自动生成；未就绪时先显示标准详情。
+  </p>;
   if (!view) return <>
     {view === undefined && <p className="rsi-detail-help" role="status">正在读取节点看板…</p>}
-    {authoring}{children}
+    {automaticNotice}{children}{authoring}
   </>;
   if (!view.template || view.template.sdk_version !== 'rsi-html-v1' || failed) return <>
     {failed && <p className="rsi-detail-help" role="status">动态看板暂不可用，已显示标准详情。
       <button type="button" className="observation-report-retry" onClick={() => {setLoaded(null); setRetry(value => value + 1);}}>重新加载看板</button>
     </p>}
-    {authoring}
-    {children}
+    {automaticNotice}{children}{authoring}
   </>;
-  return <>{controls}{authoring}<StageDashboardFrame key={`${identity}:${view.template.id}`} {...scope} view={view} onFailure={setFailed} onReload={() => {setLoaded(null); setRetry(value => value + 1);}} /></>;
+  return <>{controls}<StageDashboardFrame key={`${identity}:${view.template.id}`} {...scope} view={view} onFailure={setFailed} onReload={() => {setLoaded(null); setRetry(value => value + 1);}} />{authoring}</>;
 }
 
 export function DashboardAuthoringAction({onRequest, revision, disabledReason}: {
@@ -84,12 +86,13 @@ export function DashboardAuthoringAction({onRequest, revision, disabledReason}: 
       setSending(false);
     }
   }
-  return <div className="rsi-dashboard-authoring">
+  return <details className="rsi-dashboard-authoring">
+    <summary className="rsi-detail-help">看板调整</summary>
     <button type="button" className="observation-report-retry" disabled={sending || !!disabledReason}
-      onClick={() => void request()}>{sending ? '正在发送…' : revision ? '让 Agent 修订看板' : '让 Agent 生成看板'}</button>
+      onClick={() => void request()}>{sending ? '正在发送…' : revision ? '修订看板' : '重新生成看板'}</button>
     {disabledReason && <p className="rsi-detail-help">{disabledReason}</p>}
     {message && <p role="status" className="rsi-detail-help">{message}</p>}
-  </div>;
+  </details>;
 }
 
 export function StageDashboardFrame({client, projectId, query, options, visible = true, view, onFailure, onReload}: ScopeProps & {

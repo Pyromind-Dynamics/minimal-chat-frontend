@@ -44,13 +44,20 @@ test('host delivery retry and dashboard authoring remain independent of template
       onRequest:async () => false, revision:true, disabledReason:'请先处理当前对话的待授权操作。',
     }));
     assert.match(disabled, /disabled=""/);
-    assert.match(disabled, /让 Agent 修订看板/);
+    assert.match(disabled, /修订看板/);
+    assert.match(disabled, /<details class="rsi-dashboard-authoring">/);
+    assert.match(disabled, /<summary[^>]*>看板调整<\/summary>/);
     assert.match(disabled, /待授权操作/);
     const loading = renderToStaticMarkup(createElement(StageDashboardSlot, {
-      projectId:'project-a', client:{}, query:{project_node_id:'dataset'}, options:{},
+      projectId:'project-a', client:{}, query:{project_node_id:'dataset'}, options:{}, automaticGeneration:true,
+      onRequestDashboard:async () => assert.fail('模板查询不应触发生成请求'),
     }, createElement('button', {}, '保留原始报告入口')));
     assert.match(loading, /正在读取节点看板/);
     assert.match(loading, /保留原始报告入口/);
+    assert.match(loading, /看板随研发流程自动生成/);
+    assert.match(loading, /重新生成看板/);
+    assert.ok(loading.indexOf('保留原始报告入口') < loading.indexOf('看板调整'));
+    assert.doesNotMatch(loading, /让 Agent 生成看板|details[^>]+ open/);
     const prompt = dashboardAuthoringPrompt('project-a', {project_node_id:'dataset', analysis_job_id:'analysis-a'});
     assert.match(prompt, /inspect_dashboard/);
     assert.match(prompt, /register_dashboard/);
@@ -98,12 +105,13 @@ test('research history keeps its selector and never falls back to the current na
     assert.match(history, /old-task/);
     assert.match(history, /此历史执行动态看板不可用/);
     assert.match(history, /disabled=""/);
-    assert.doesNotMatch(history, /当前原生训练报告/);
+    assert.doesNotMatch(history, /当前原生训练报告|看板随研发流程自动生成/);
     const current = renderToStaticMarkup(createElement(ResearchStageDashboard, {
       ...props, bindings:[{run_id:'current-run', task_id:'current-task'}],
     }, createElement('p', {}, '当前原生训练报告')));
     assert.match(current, /执行／报告/);
     assert.match(current, /当前原生训练报告/);
+    assert.match(current, /看板随研发流程自动生成/);
     assert.doesNotMatch(current, /此历史执行动态看板不可用/);
   } finally {await server.close();}
 });
