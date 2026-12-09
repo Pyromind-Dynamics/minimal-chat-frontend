@@ -20,7 +20,7 @@ import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
 import { MessageInput } from './MessageInput';
 import { ECHOMIND_MESSAGE_PLACEHOLDER, mainAgentMessages, mainAgentProjectEntries, mainAgentToolbars, mergeChatHistory, preparationChatEvents, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
-import { summarizeToolActivity } from '../toolActivityPresentation';
+import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
 import { pausedProjectAction, snapshotToChatEvents } from '../productSnapshot';
 import { EchoMindAgentChat } from './EchoMindAgentChat';
 import { deriveDisplayConnectionState } from '../productStreamState';
@@ -53,7 +53,7 @@ function ActivityDate({ value }: { value?: string | null }) {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return <time dateTime={value} title={`更新时间：${date.toLocaleString()}`}>{activityDateFormat.format(date)}</time>;
+  return <time dateTime={value} title={`对话时间：${date.toLocaleString()}`}>{activityDateFormat.format(date)}</time>;
 }
 
 function workbenchUrl(projectId: string | null, conversationId: string | null, runtime?: RuntimeWorkbenchLocation | null) {
@@ -140,7 +140,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const createRequest = useRef<{conversation: string; revision: number; command: string} | null>(null);
   const reviewRequest = useRef<{conversation: string; revision: number; command: string} | null>(null);
 
-  const apply = useCallback((snapshot: ConversationSnapshot, chatUpdatedAt?: string | null) => {
+  const apply = useCallback((snapshot: ConversationSnapshot, chatMessageAt?: string | null) => {
     if (activeId.current !== snapshot.conversation_id || deletedConversations.current.has(snapshot.conversation_id)) return;
     dispatch({ type: 'SET_PRODUCT_SNAPSHOT', snapshot });
     setSubagentUpdates(events => events.filter(e => e.conversation_id === snapshot.conversation_id && e.seq > snapshot.through_seq));
@@ -149,7 +149,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       status: snapshot.status,
       through_seq: snapshot.through_seq,
       created_at: snapshot.created_at,
-      updated_at: latestActivityAt(snapshot.updated_at, chatUpdatedAt),
+      updated_at: snapshot.updated_at ?? null,
+      last_message_at: latestActivityAt(snapshot.last_message_at, chatMessageAt),
       title: snapshot.project_identity?.name ?? snapshot.project?.plan.goal ?? snapshot.preparation?.plan?.goal ?? null,
       project_id: snapshot.project?.project_id ?? null,
       cluster: snapshot.project_identity?.cluster ?? snapshot.project?.cluster ?? null,
@@ -159,16 +160,16 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       if (existing && existing.through_seq > summary.through_seq) return current;
       const next = { ...summary, title: summary.title ?? existing?.title ?? null,
         created_at: summary.created_at ?? existing?.created_at,
-        updated_at: latestActivityAt(summary.updated_at, existing?.updated_at) };
+        last_message_at: latestActivityAt(summary.last_message_at, existing?.last_message_at) };
       if (!existing) return [...current, next];
       return current.map(item => item === existing ? next : item);
     });
   }, [dispatch]);
 
-  const recordChatActivity = useCallback((managerId: string, updatedAt: string) => {
+  const recordChatActivity = useCallback((managerId: string, messageAt: string) => {
     if (activeId.current !== managerId) return;
     setConversations(current => current.map(item => item.conversation_id === managerId
-      ? { ...item, updated_at: latestActivityAt(item.updated_at, updatedAt) } : item));
+      ? { ...item, last_message_at: latestActivityAt(item.last_message_at, messageAt) } : item));
   }, []);
 
   const resetRequests = useCallback(() => {
@@ -267,7 +268,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       if (signal.aborted) return;
       activeId.current = id;
       dispatch({ type: 'RESET_CONVERSATION' });
-      apply(snapshot, chat?.updated_at);
+      apply(snapshot, chat?.last_message_at);
       setSavedChat(chat === undefined ? null : {
         managerId: id, projectId: snapshot.project?.project_id, snapshot: chat, options: chatOptions,
       });
@@ -329,7 +330,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
           const latest = !listed || item.through_seq >= listed.through_seq ? item : listed;
           byId.set(item.conversation_id, { ...latest, title: latest.title ?? listed?.title ?? item.title,
             created_at: latest.created_at ?? listed?.created_at ?? item.created_at,
-            updated_at: latestActivityAt(item.updated_at, listed?.updated_at) });
+            last_message_at: latestActivityAt(item.last_message_at, listed?.last_message_at) });
         }
         return [...byId.values()];
       });
@@ -677,10 +678,14 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     [state.events, state.snapshot?.capabilities.read_only, projectTools, projectMessages, preparationMessages]);
   const mainAgentHistory = useMemo(() => projectEntries.flatMap(entry =>
     entry.kind === 'reply' ? [entry.message] : entry.kind === 'conversation' ? entry.events : []), [projectEntries]);
-  const activeRunId = state.status === 'running' ? state.snapshot?.active_run_id : undefined;
+  const canShowLiveActivity = !workspaceUnavailable && !snapshot?.capabilities.read_only;
+  const conversationWorking = canShowLiveActivity && state.status === 'running';
+  const platformWorking = canShowLiveActivity && state.status === 'waiting_for_external_task'
+    && platformTaskRunning && !executionSuspended;
   const { history: projectTimeline, live: liveProjectTools } = useMemo(() =>
     mainAgentToolbars(projectEntries, state.snapshot, state.status), [projectEntries, state.snapshot, state.status]);
-  const liveProjectActivity = summarizeToolActivity(liveProjectTools);
+  const projectWorkingText = conversationWorking ? '正在执行项目…' : platformWorking ? '项目任务运行中…' : undefined;
+  const liveProjectActivity = liveToolActivity(summarizeToolActivity(liveProjectTools), projectWorkingText);
   const archivedExecution = useMemo(() => {
     if (!isProject || !state.snapshot?.capabilities.read_only) return [];
     const shownInMainAgent = new Set(preparationMessages.concat(projectTools.preparation));
@@ -900,7 +905,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                   {projectTimeline.map(entry => {
                     if (entry.kind === 'conversation') return <EchoMindConversationTimeline key={`conversation:${entry.id}`}
                       events={entry.events} executionEvents={entry.tools} snapshot={state.snapshot}
-                      options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={activeRunId} showToolResponses />;
+                      options={options} onOpenConfirmation={() => openConfirmation()} showToolResponses />;
                     if (entry.kind === 'reply') return <ChatEventList key={`message:${entry.message.id}`}
                       events={[entry.message]} requestOptions={options} />;
                     const activity = summarizeToolActivity(entry.events);
@@ -908,7 +913,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                       summary={activity?.text ?? '工具活动'} events={entry.events} options={options} showResponses />;
                   })}
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
-                    summary={liveProjectActivity.text} running={liveProjectActivity.status === 'running'}
+                    summary={liveProjectActivity.text} running={liveProjectActivity.running}
                     events={liveProjectTools} options={options} showResponses />}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
@@ -957,9 +962,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
           {state.snapshot && <ChatPanel
             autoScroll="follow" logLabel="EchoMind 对话记录" emptyText="向 EchoMind 描述任务或补充需求。"
             events={history} pendingOutboundMessages={state.pendingOutboundMessages} status={state.status} requestOptions={options} conversationId={state.conversationId}
-            timeline={(history.length > 0 || conversationExecutionEvents.length > 0) && <EchoMindConversationTimeline
+            timeline={(conversationWorking || history.length > 0 || conversationExecutionEvents.length > 0) && <EchoMindConversationTimeline
               events={history} executionEvents={conversationExecutionEvents} snapshot={state.snapshot}
-              options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={activeRunId} />}
+              options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={snapshot?.active_run_id}
+              workingText={conversationWorking ? '正在准备项目…' : undefined} />}
             pendingInputs={state.snapshot.pending_inputs} pendingPermission={state.snapshot.pending_permissions[0]}
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}

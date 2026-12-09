@@ -1,33 +1,38 @@
 import { Fragment, useMemo } from 'react';
 import type { RequestOptions } from '../api';
 import { groupEchoMindTurns, type EchoMindTurn } from '../echomindConversationPresentation';
-import { summarizeToolActivity } from '../toolActivityPresentation';
+import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
 import type { ChatEvent, ConversationSnapshot } from '../types';
 import { ChatEventList } from './ChatPanel';
 import { ExecutionDetails } from './ExecutionDetails';
 
 export function EchoMindConversationTimeline({
-  events, executionEvents, snapshot, options, onOpenConfirmation, activeRunId, projectChat, readOnly, showToolResponses = false,
+  events, executionEvents, snapshot, options, onOpenConfirmation, activeRunId, workingText, projectChat, readOnly, showToolResponses = false,
 }: {
   events: ChatEvent[];
   snapshot: ConversationSnapshot | null;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
   activeRunId?: string | null;
+  workingText?: string;
   readOnly?: boolean;
   showToolResponses?: boolean;
 } & ({ projectChat: true; executionEvents?: never } | { projectChat?: false; executionEvents: ChatEvent[] })) {
   const { entries, turns, background } = useMemo(() => groupEchoMindTurns(events, executionEvents ?? [], snapshot, projectChat),
     [events, executionEvents, snapshot, projectChat]);
   const backgroundActivity = summarizeToolActivity(background);
+  const currentWork = readOnly || snapshot?.capabilities.read_only ? undefined : workingText;
   // Guidance starts a new turn inside the original run. Its first turn ID
   // can still equal activeRunId after later messages have been consumed.
-  const activeTurn = activeRunId && turns.findLast(turn => turn.id === activeRunId
-    || turn.messages.some(event => event.kind === 'MessageEvent' && event.run_id === activeRunId && event.delivery_status !== 'pending')
-    || turn.execution.some(event => event.kind === 'ActionEvent' && event.run_id === activeRunId));
-  const executionReadOnly = readOnly || snapshot?.capabilities.read_only === true;
-  const unboundRunActive = snapshot?.status === 'running' && !activeRunId;
-  const activeBackground = Boolean(activeRunId && background.some(event => event.kind === 'ActionEvent' && event.run_id === activeRunId));
+  const activeTurn = currentWork && turns.findLast(turn => activeRunId
+    ? turn.id === activeRunId
+      || turn.messages.some(event => event.kind === 'MessageEvent' && event.run_id === activeRunId && event.delivery_status !== 'pending')
+      || turn.execution.some(event => event.kind === 'ActionEvent' && event.run_id === activeRunId)
+    : summarizeToolActivity(turn.execution)?.status === 'running');
+  const activeBackground = !activeTurn && (activeRunId
+    ? background.some(event => event.kind === 'ActionEvent' && event.run_id === activeRunId)
+    : backgroundActivity?.status === 'running');
+  const backgroundStatus = liveToolActivity(backgroundActivity, activeBackground ? currentWork : undefined);
   return <>
     {entries.map(entry => {
       if (entry.kind === 'notice' || !entry.turn || entry.messages[0] !== entry.turn.messages[0]) {
@@ -37,31 +42,28 @@ export function EchoMindConversationTimeline({
       return <Fragment key={entry.id}>
         <ChatEventList events={entry.messages.slice(0, 1)} requestOptions={options} />
         <TurnExecution turn={entry.turn} options={options} onOpenConfirmation={onOpenConfirmation}
-          readOnly={executionReadOnly} unboundRunActive={unboundRunActive} showToolResponses={showToolResponses}
-          active={entry.turn === activeTurn} />
+          workingText={entry.turn === activeTurn ? currentWork : undefined} showToolResponses={showToolResponses} />
         <ChatEventList events={entry.messages.slice(1)} requestOptions={options} />
       </Fragment>;
     })}
     {background.length > 0 && <ExecutionDetails label="会话执行记录"
-      summary={backgroundActivity ? `会话执行记录 · ${backgroundActivity.text}` : '会话执行记录'}
-      running={!executionReadOnly && (activeBackground
-        ? !!backgroundActivity && backgroundActivity.status !== 'waiting'
-        : unboundRunActive && backgroundActivity?.status === 'running')}
+      summary={backgroundStatus ? `会话执行记录 · ${backgroundStatus.text}` : '会话执行记录'}
+      running={backgroundStatus?.running}
       events={background} options={options} showResponses={showToolResponses} />}
+    {currentWork && !activeTurn && !activeBackground && <ExecutionDetails label="实时工具活动"
+      summary={currentWork} running events={[]} options={options} />}
   </>;
 }
 
-function TurnExecution({ turn, options, onOpenConfirmation, active, readOnly, unboundRunActive, showToolResponses }: {
+function TurnExecution({ turn, options, onOpenConfirmation, workingText, showToolResponses }: {
   turn: EchoMindTurn;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
-  active: boolean;
-  readOnly: boolean;
-  unboundRunActive: boolean;
+  workingText?: string;
   showToolResponses: boolean;
 }) {
   const { execution: events, progress, needsConfirmation } = turn;
-  if (!progress.length && !events.length && !needsConfirmation) return null;
+  if (!progress.length && !events.length && !needsConfirmation && !workingText) return null;
   const activity = summarizeToolActivity(events);
   const attention = progress.filter(item => item.needsAttention);
   const primary = progress.find(item => !item.needsAttention && !item.settled)
@@ -71,13 +73,12 @@ function TurnExecution({ turn, options, onOpenConfirmation, active, readOnly, un
   const hasDetails = taskDetails.length > 0 || explanations.length > 0;
   const progressText = primary && `${primary.stage ?? primary.title} · ${primary.status}`;
   const pendingProgress = primary?.settled ? undefined : progressText;
-  const summary = activity && (active || activity.status !== 'finished') ? activity.text : pendingProgress ?? activity?.text ?? progressText ?? '执行详情';
-  const running = !readOnly && (active
-    ? !!activity && activity.status !== 'waiting'
-    : unboundRunActive && activity?.status === 'running');
+  const live = workingText ? liveToolActivity(activity, workingText) : null;
+  const summary = live?.text ?? (activity?.status === 'running' || activity?.status === 'waiting'
+    ? activity.text : pendingProgress ?? activity?.text) ?? progressText ?? '执行详情';
   return <section aria-label="本轮执行" className="min-w-0">
     {primary && !events.length && !hasDetails && <p className="mb-2 break-words text-xs text-slate-600">{progressText}</p>}
-    <ExecutionDetails label="执行详情" summary={summary} running={running} events={events} options={options} showResponses={showToolResponses}>
+    <ExecutionDetails label="执行详情" summary={summary} running={live?.running} events={events} options={options} showResponses={showToolResponses}>
       {hasDetails && <>
         {taskDetails.length > 0 && <ul className="mb-2 space-y-1 text-xs text-slate-700">
           {taskDetails.map(item => <li key={item.id} className="break-words">

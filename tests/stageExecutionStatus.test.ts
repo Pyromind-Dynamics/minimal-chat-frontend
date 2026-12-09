@@ -234,26 +234,38 @@ test('Main Agent keeps current tools below sent progress and archives them after
         started_seq: 6, status: 'completed', task_id: 'project-start',
       }],
     };
-    const render = (state: typeof initialSnapshot) => renderToStaticMarkup(createElement(ChatProvider, {initialSnapshot: state},
+    const render = (state: typeof initialSnapshot & {external_tasks?: {task_id: string; status: string}[]}) =>
+      renderToStaticMarkup(createElement(ChatProvider, {initialSnapshot: state},
       createElement(ProductPlanningChat, {client: {}, chatClient: {}, title: 'EchoMind', storageNamespace: 'test'})))
       .replaceAll('<!-- -->', '');
     const html = render(initialSnapshot);
     const main = html.match(/<section aria-label="Main Agent 消息"[\s\S]*?<\/section>/)?.[0];
     assert.ok(main);
-    assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*工具返回 · READ_LINE_1 · READ_LINE_2.*PUBLIC_PROGRESS_SECOND.*PUBLIC_PROGRESS_THIRD.*正在运行命令…/);
+    assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*PUBLIC_PROGRESS_SECOND.*PUBLIC_PROGRESS_THIRD.*正在运行命令…/);
     assert.equal(main.match(/data-tool-running-indicator/g)?.length, 1);
     const toolGroups = main.match(/<details\b[^>]*>.*?<\/details>/g) ?? [];
     assert.equal(toolGroups.length, 2);
     for (const group of toolGroups) assert.doesNotMatch(group, /<details[^>]*\bopen\b/);
-    assert.doesNotMatch(main, /RUNNING_COMMAND|READ_COMMAND|RUNNING_LINE_1|RUNNING_LINE_2/);
+    assert.doesNotMatch(main, /工具返回|RUNNING_COMMAND|READ_COMMAND|RUNNING_LINE_[12]|READ_LINE_[12]/);
     assert.doesNotMatch(html, /PRIVATE_MODEL_REASONING|Studio 任务 #|工具执行日志/);
     assert.match(html, /调试与发布/);
+
+    const beforeTools = render({...initialSnapshot, timeline: []});
+    assert.match(beforeTools, /role="status" aria-label="Main Agent 实时工具活动"[^>]*>.*data-tool-running-indicator.*title="正在执行项目…"/);
+    assert.doesNotMatch(beforeTools, /暂无消息/);
+    const platformWait = {...initialSnapshot, timeline: [], status: 'waiting_for_external_task'};
+    assert.match(render({...platformWait, external_tasks: [{task_id: 'train', status: 'running'}]}),
+      /data-tool-running-indicator.*title="项目任务运行中…"/);
+    assert.doesNotMatch(render({...platformWait, external_tasks: [{task_id: 'train', status: 'pending'}]}), /data-tool-running-indicator/);
 
     const settledTools = initialSnapshot.timeline.map(item => item.item_id === 'terminal' ? {...item, status: 'failed'} : item);
     const streaming = render({...initialSnapshot, timeline: settledTools.map(item =>
       item.item_id === 'progress-third' ? {...item, status: 'streaming'} : item)});
-    assert.match(streaming, /PUBLIC_PROGRESS_THIRD.*工具调用失败 1 次/);
-    const finished = render({...initialSnapshot, timeline: settledTools});
+    assert.match(streaming, /PUBLIC_PROGRESS_THIRD.*data-tool-running-indicator.*正在执行项目… · 工具调用失败 1 次/);
+    assert.doesNotMatch(streaming, /工具返回|RUNNING_LINE_[12]|READ_LINE_[12]/);
+    const finishing = render({...initialSnapshot, timeline: settledTools});
+    assert.match(finishing, /PUBLIC_PROGRESS_SECOND.*工具调用失败 1 次.*PUBLIC_PROGRESS_THIRD.*data-tool-running-indicator/);
+    const finished = render({...initialSnapshot, status: 'finished', timeline: settledTools});
     const history = finished.match(/<section aria-label="Main Agent 消息"[\s\S]*?<\/section>/)?.[0];
     assert.ok(history);
     assert.match(history, /PUBLIC_PROGRESS_SECOND.*工具调用失败 1 次.*PUBLIC_PROGRESS_THIRD/);

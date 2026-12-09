@@ -415,6 +415,7 @@ export interface ConversationSummary {
   through_seq: number;
   created_at?: string | null;
   updated_at: string | null;
+  last_message_at?: string | null;
   title: string | null;
   project_id: string | null;
   cluster: string | null;
@@ -437,6 +438,7 @@ export interface ConversationSnapshot {
   through_seq: number;
   created_at?: string | null;
   updated_at?: string | null;
+  last_message_at?: string | null;
   status: ExecutionStatus;
   active_run_id?: string | null;
   capabilities: HarnessCapabilities;

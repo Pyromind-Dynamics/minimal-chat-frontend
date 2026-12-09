@@ -52,7 +52,7 @@ function AgentChat({
       setStream({ managerId: id, afterSeq: snapshot.through_seq });
     }
     dispatch({ type: 'SET_PRODUCT_SNAPSHOT', snapshot });
-    if (snapshot.updated_at) onActivity?.(id, snapshot.updated_at);
+    if (snapshot.last_message_at) onActivity?.(id, snapshot.last_message_at);
   }, [dispatch, onActivity]);
 
   useEffect(() => {
@@ -95,7 +95,7 @@ function AgentChat({
     flushDeltas();
     if (event.type === 'message.started' || event.type === 'message.completed') {
       dispatch({ type: 'APPLY_MESSAGE_EVENTS', events: [event] });
-      if (event.type === 'message.completed') onActivity?.(managerId, event.occurred_at);
+      if (event.type === 'message.completed') void refresh().catch(failure => setError(String(failure)));
       return;
     }
     if (event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
@@ -105,7 +105,7 @@ function AgentChat({
       || (event.type === 'operation.completed' && event.payload.name === 'queue_echomind_requirement')) {
       void refresh().catch(failure => setError(String(failure)));
     }
-  }, [dispatch, flushDeltas, managerId, onActivity, refresh]);
+  }, [dispatch, flushDeltas, refresh]);
 
   const eventsUrl = useCallback((_: string, afterSeq: number) => (
     stream ? client.eventsUrl(stream.managerId, afterSeq) : ''
@@ -190,19 +190,17 @@ function AgentChat({
 
   const events = useMemo(() => projectChatEvents(state.events), [state.events]);
   const messages = useMemo(() => publicChatEvents(events), [events]);
+  const replying = state.status === 'running' && !state.snapshot?.capabilities.read_only;
   return <ProjectChatDrawer
     history={expanded => <>
       <ChatPanel active={expanded} autoScroll="follow" logLabel="EchoMind 对话记录" emptyText="可以继续提问或补充需求。"
         events={messages} requestOptions={options} status={state.status}
-        timeline={events.length > 0 && <EchoMindConversationTimeline projectChat
+        timeline={(replying || events.length > 0) && <EchoMindConversationTimeline projectChat
           events={events} snapshot={state.snapshot} options={options}
-          activeRunId={state.status === 'running' ? state.snapshot?.active_run_id : undefined} />}
+          activeRunId={state.snapshot?.active_run_id} workingText={replying ? '正在回复…' : undefined} />}
         conversationId={state.conversationId} isCondensing={state.isCondensing}
         pendingOutboundMessages={state.pendingOutboundMessages} />
       {error && <p role="alert" className="px-4 py-2 text-sm text-red-700">{error}</p>}
-      {state.status === 'running' && !busy && <p role="status" className="px-4 py-2 text-xs text-gray-500">
-        正在回复…
-      </p>}
     </>}
     composer={panel => (
       <MessageInput compact placeholder={ECHOMIND_MESSAGE_PLACEHOLDER}
