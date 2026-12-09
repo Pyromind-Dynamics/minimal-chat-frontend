@@ -96,6 +96,36 @@ const reportIssueMessages: Record<ObservationReportIssue['code'], string> = {
   invalid_report: '报告格式无效或超出读取上限',
 };
 
+export function ArtifactDeliveryNotice({node, client, projectId, options, onRegistered}: {
+  node: ObservationNode; client: ProductClient; projectId: string; options: RequestOptions;
+  onRegistered?: (reportVersionId?: string) => void;
+}) {
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState(false);
+  if (node.delivery_status === 'pending') return statusText('结果已返回，等待提交报告');
+  if (node.delivery_status === 'registering') return statusText('正在登记产物');
+  if (node.delivery_status !== 'failed') return null;
+  async function retry() {
+    setRetrying(true);
+    setRetryError(false);
+    try {
+      const result = await client.retryArtifactDelivery(projectId, node.id, options);
+      onRegistered?.(result.report_version_id ?? undefined);
+    } catch {
+      setRetryError(true);
+    } finally {
+      setRetrying(false);
+    }
+  }
+  return <div className="observation-delivery-notice">
+    {statusText(`产物登记失败。 ${deliveryErrorMessages[node.delivery_error ?? ''] ?? '请检查当前执行的产物。'}`)}
+    {node.delivery_error_field && <p className="observation-muted">失败字段 <code>{node.delivery_error_field}</code></p>}
+    {retryError && <p role="alert" className="observation-error">登记未完成，请核对连接设置和已登记的报告来源。</p>}
+    <button type="button" className="observation-report-retry" disabled={retrying}
+      onClick={() => void retry()}>{retrying ? '正在登记' : '重试登记'}</button>
+  </div>;
+}
+
 export function ObservationFormSection(props: SectionProps) {
   const { section, node, status, currentReport, bindings, panel, configVersion, projectId, client, options } = props;
   const [selectedValue, setSelectedValue] = useState<string>();
@@ -142,15 +172,12 @@ export function ObservationFormSection(props: SectionProps) {
       setRetrying(false);
     }
   }
-  const deliveryNotice = section.selection !== 'task_id' && (
-    node.delivery_status === 'pending' ? statusText('结果已返回，等待提交报告') :
-    node.delivery_status === 'registering' ? statusText('正在登记产物') :
-    node.delivery_status === 'failed' ? <>
-      {statusText(`产物登记失败。 ${deliveryErrorMessages[node.delivery_error ?? ''] ?? '请检查当前执行的产物。'}`)}
-      {node.delivery_error_field && <p className="observation-muted">失败字段 <code>{node.delivery_error_field}</code></p>}
-      {retryControl('重试登记')}
-    </> : null
-  );
+  const deliveryNotice = section.selection !== 'task_id' &&
+    ['pending', 'registering', 'failed'].includes(node.delivery_status ?? '') &&
+    <ArtifactDeliveryNotice {...{node, client, projectId, options}} onRegistered={reportVersionId => {
+      if (reportVersionId) setSelectedValue(reportVersionId);
+      props.onDeliveryRetry?.();
+    }} />;
 
   function retryControl(label: string, reportVersionId?: string) {
     return <>

@@ -1,3 +1,4 @@
+import { dashboardQueryString, type DashboardQuery, type DashboardView, type DashboardContext } from './dashboardContract';
 import type { LineageRunDetail, LineageRunPage } from './projectLineage';
 import type { ObservationOverview, ObservationReportDetails, ObservationReportQuery, SeriesPage, SeriesQuery } from './observationsContract';
 import { productRequest, type RequestOptions } from './api';
@@ -180,6 +181,19 @@ export function createProductClient(path: string) {
     cancelGraphRun: (projectId: string, runId: string, options: RequestOptions) => productRequest<GraphRun>(`${graphRunBase(projectId, runId)}/cancel`, { method: 'POST' }, options),
     inputHtml: (id: string, requestId: string, options: RequestOptions, questionId?: string) => productRequest<{html: string}>(`${base}/${encodeURIComponent(id)}/pending-inputs/${encodeURIComponent(requestId)}/html${questionId ? `?question_id=${encodeURIComponent(questionId)}` : ''}`, {}, options),
     inputMedia: (id: string, requestId: string, contentIndex: number, imageIndex: number, options: RequestOptions) => productRequest<{url: string}>(`${base}/${encodeURIComponent(id)}/pending-inputs/${encodeURIComponent(requestId)}/media/${contentIndex}/${imageIndex}`, {}, options),
+    dashboard: (id: string, query: DashboardQuery, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<DashboardView>(`${projectBase(id)}/observations/dashboard?${dashboardQueryString(query)}`, options, '阶段看板', signal),
+    dashboardState: (id: string, query: DashboardQuery, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<{context: DashboardContext}>(`${projectBase(id)}/observations/dashboard-state?${dashboardQueryString(query)}`, options, '节点状态', signal),
+    dashboardSeries: (id: string, query: DashboardQuery, metrics: {keys?: string[]; cursor?: string; limit?: number}, options: RequestOptions, signal?: AbortSignal) => {
+      const params = new URLSearchParams(dashboardQueryString(query));
+      for (const key of metrics.keys ?? []) params.append('keys', key);
+      if (metrics.cursor) params.set('cursor', metrics.cursor);
+      params.set('limit', String(metrics.limit ?? 1000));
+      return productRequest<SeriesPage>(`${projectBase(id)}/observations/dashboard-series?${params}`, {signal, cache:'no-store'}, options);
+    },
+    dashboardReport: (id: string, query: DashboardQuery, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<unknown>(`${projectBase(id)}/observations/dashboard-report?${dashboardQueryString(query)}`, options, '阶段报告', signal),
     observations: (id: string, options: RequestOptions, signal?: AbortSignal) => productRequest<ObservationOverview>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/overview`, { signal, cache: 'no-store' }, options),
     retryArtifactDelivery: (id: string, nodeId: string, options: RequestOptions, reportVersionId?: string) =>
       productRequest<{ status: 'accepted'; report_version_id?: string }>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/retry-artifact-delivery`, {

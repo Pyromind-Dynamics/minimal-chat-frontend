@@ -52,3 +52,31 @@ test('history renders the frozen node IDs and every attempt, with individual pre
 
   } finally { await server.close(); }
 });
+
+test('historical stage fallback preserves its attempt and never shows the latest report files or metrics', async () => {
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {FlywheelNodeDetails} = await server.ssrLoadModule('/src/components/observations/FlywheelObservationModules.tsx');
+    const {FlywheelStageDashboard} = await server.ssrLoadModule('/src/components/observations/FlywheelStageDashboard.tsx');
+    const old = {stage_run_id:'old-attempt', attempt:1, status:'failed', inputs:[], task_ids:['old-task'],
+      outputs:[{role:'dataset', uri:'/old/train.jsonl', preservation:'reference_only'}]};
+    const node = {node_id:'dataset', node_type:'dataset', attempts:[old]};
+    const report = {summaries:['最新报告不应出现在历史尝试'], metrics:[{label:'最新指标', value:99}], files:[{path:'/latest/train.jsonl'}]};
+    const detail = {run, report_status:'ready', nodes:[node]};
+    const html = renderToStaticMarkup(createElement(FlywheelNodeDetails, {
+      node, detail, report, historical:true, client:{}, projectId:'project-a', options:{},
+    }));
+    assert.match(html, /历史尝试仅显示本次已登记/);
+    assert.match(html, /old-task/);
+    assert.match(html, /\/old\/train.jsonl/);
+    assert.doesNotMatch(html, /最新报告不应|最新指标|\/latest\/train.jsonl|正在读取本轮/);
+    const fallback = renderToStaticMarkup(createElement(FlywheelStageDashboard, {
+      node:{...node, attempts:[old, {...old, stage_run_id:'new-attempt', attempt:2}]},
+      detail, client:{}, projectId:'project-a', options:{}, visible:true,
+    }, () => createElement('p', {}, '标准详情仍可读取')));
+    assert.match(fallback, /执行尝试/);
+    assert.match(fallback, /尝试 1/);
+    assert.match(fallback, /尝试 2/);
+    assert.match(fallback, /标准详情仍可读取/);
+  } finally {await server.close();}
+});

@@ -118,11 +118,11 @@ export function FlywheelLineagePanel({lineage, client, projectId, options, visib
       : !error && <p role="status" className="my-3 text-sm text-slate-600">
       {lineage.loading || lineage.selectedId ? '正在读取飞轮记录…' : lineage.collectionPending ? '正在采集，封批后将显示本轮执行。' : '等待第一批数据。'}
     </p>}
-    <FlywheelObservationModules detail={detail} client={client} projectId={projectId} options={options} resources={resources}
+    <FlywheelObservationModules visible={visible} detail={detail} client={client} projectId={projectId} options={options} resources={resources}
       evaluationReport={candidateId && <div className="mt-2">
         {openReport === candidateId
           ? <ProjectReportViewer readOnly key={candidateId} projectId={projectId} candidateId={candidateId} provider={detail?.report_provider} requestOptions={options} onClose={() => setOpenReport(null)} />
-          : <button className="observation-report-retry" type="button" onClick={() => setOpenReport(candidateId)}>查看本轮评测报告</button>}
+          : <button className="observation-report-retry" type="button" onClick={() => setOpenReport(candidateId)}>查看本轮最新评测报告</button>}
       </div>} />
     {detail && <details key={detail.run.run_id} className="my-3 text-sm">
       <summary className="cursor-pointer font-medium">本轮血缘与归档</summary>

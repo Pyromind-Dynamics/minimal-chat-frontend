@@ -211,14 +211,14 @@ export async function productRequest<T>(
   return response.json() as Promise<T>;
 }
 
-export async function productBlobRequest(url: string, options?: RequestOptions): Promise<Blob> {
+export async function productBlobRequest(url: string, options?: RequestOptions, signal?: AbortSignal): Promise<Blob> {
   await prepareProductRequest(options);
   const response = await fetch(url, {
     credentials: 'include',
     headers: getProductRequestHeaders(options),
-    signal: AbortSignal.timeout(30_000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
   });
-  if (!response.ok) throw new Error(formatApiError(response.status, await response.text()));
+  if (!response.ok) throw new ProductApiError(response.status, formatApiError(response.status, await response.text()));
   return response.blob();
 }
 

@@ -10,6 +10,7 @@ import { ModuleGrid, ModuleRow } from './ModuleGrid';
 import { DatasetResultPanel } from './DatasetResultPanel';
 import { ReportMetrics } from './ReportMetrics';
 import { TrainingMetricPanel } from './TrainingMetricPanel';
+import { FlywheelStageDashboard } from './FlywheelStageDashboard';
 import { InferenceObservationRow, TracerObservationRow } from './FlywheelResourceRows';
 
 type RoundNode = LineageRunDetail['nodes'][number];
@@ -69,10 +70,37 @@ function RoundTraining({node, panel, detail, ...scope}: RequestScope & {node: Ro
   </>;
 }
 
-export function FlywheelObservationModules({detail, evaluationReport, resources, ...scope}: RequestScope & {
+export function FlywheelNodeDetails({node, report, detail, historical, ...scope}: RequestScope & {
+  node: RoundNode; report?: RoundReport; detail: LineageRunDetail; historical: boolean;
+}) {
+  const attempt = node.attempts.at(-1);
+  if (historical) return <>
+    <p className="rsi-detail-help">历史尝试仅显示本次已登记的状态和产物；标准报告详情以最新尝试为准。</p>
+    {attempt && <>
+      <p>尝试 {attempt.attempt} · {stageStatuses[attempt.status]}</p>
+      {attempt.task_ids.length > 0 && <p>平台任务 {attempt.task_ids.join('、')}</p>}
+      {attempt.outputs.length > 0 ? <ul>{attempt.outputs.map((asset, index) => <li key={index} className="break-all">
+        {asset.role} · {asset.uri}
+      </li>)}</ul> : <p className="rsi-detail-help">本次尝试未登记产物。</p>}
+    </>}
+  </>;
+  return <>
+    {node.node_type === 'dataset' && <DatasetFiles {...scope} node={node} report={report} graphRunId={detail.run.run_id} />}
+    {node.node_type === 'train' && <RoundTraining {...scope} node={node} detail={detail}
+      panel={detail.training_panels?.find(panel => panel.project_node_id === node.node_id)} />}
+    {report?.summaries?.map((summary, i) => <p key={i}>{summary}</p>)}
+    {!!report?.metrics.length && <ReportMetrics metrics={report.metrics} groups={[]} asTable />}
+    {['eval', 'evaluator'].includes(node.node_type) && (detail.report_status === 'invalid'
+      ? <p role="status" className="rsi-detail-help">本轮评测报告无效。</p>
+      : !report?.metrics.length && <p className="rsi-detail-help">本轮尚无已登记的评测指标。</p>)}
+  </>;
+}
+
+export function FlywheelObservationModules({detail, evaluationReport, resources, visible = true, ...scope}: RequestScope & {
   detail: LineageRunDetail | null;
   evaluationReport?: ReactNode;
   resources: FlywheelResourceObservations;
+  visible?: boolean;
 }) {
   return <ModuleGrid>{(module, expanded, toggle) => {
     if (module.id === 'tracer') return <TracerObservationRow key={module.id} {...{module, expanded, toggle, detail, resources}} />;
@@ -100,13 +128,9 @@ export function FlywheelObservationModules({detail, evaluationReport, resources,
         const report = detail.observation_reports?.[node.node_id];
         return <section key={`${run.run_id}:${node.node_id}`} className="observation-card">
           {nodes.length > 1 && <h4>{node.title ?? node.node_id}</h4>}
-          {module.id === 'dataset' && <DatasetFiles {...scope} node={node} report={report} graphRunId={run.run_id} />}
-          {module.id === 'train' && <RoundTraining {...scope} node={node} detail={detail} panel={detail.training_panels?.find(p => p.project_node_id === node.node_id)} />}
-          {report?.summaries?.map((summary, i) => <p key={i}>{summary}</p>)}
-          {!!report?.metrics.length && <ReportMetrics metrics={report.metrics} groups={[]} asTable />}
-          {module.id === 'eval' && (detail.report_status === 'invalid'
-            ? <p role="status" className="rsi-detail-help">本轮评测报告无效。</p>
-            : !report?.metrics.length && <p className="rsi-detail-help">本轮尚无已登记的评测指标。</p>)}
+          <FlywheelStageDashboard {...scope} node={node} detail={detail} visible={visible}>{(selectedNode, historical) =>
+            <FlywheelNodeDetails {...scope} node={selectedNode} {...{report, detail, historical}} />
+          }</FlywheelStageDashboard>
         </section>;
       })}
       {module.id === 'train' && detail.training_base_uri && <p className="break-all">本轮训练基模 · {detail.training_base_uri}</p>}

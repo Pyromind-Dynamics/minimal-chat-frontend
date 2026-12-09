@@ -19,6 +19,7 @@ interface AgentChatProps {
   options: RequestOptions;
   initialSnapshot?: ConversationSnapshot | null;
   onActivity?: (managerId: string, updatedAt: string) => void;
+  onImmediateSender?: (sender: ((text: string) => Promise<boolean>) | null) => void;
 }
 
 export function EchoMindAgentChat(props: AgentChatProps) {
@@ -26,7 +27,7 @@ export function EchoMindAgentChat(props: AgentChatProps) {
 }
 
 function AgentChat({
-  client, managerId, managerClient, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity,
+  client, managerId, managerClient, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity, onImmediateSender,
 }: AgentChatProps) {
   const { state, dispatch } = useChatContext();
   const [stream, setStream] = useState<{ managerId: string; afterSeq: number } | null>(() =>
@@ -148,7 +149,7 @@ function AgentChat({
     }
   };
 
-  const sendImmediate = async (text: string) => {
+  const sendImmediate = useCallback(async (text: string) => {
     if (!text.trim() || immediateInFlight.current || busy || immediateDisabled || !allowImmediate) return false;
     const previous = retryImmediate.current;
     const entry = previous?.text === text ? previous : { id: IMMEDIATE_COMMAND_PREFIX + crypto.randomUUID(), text };
@@ -172,7 +173,12 @@ function AgentChat({
       immediateInFlight.current = false;
       setBusy(false);
     }
-  };
+  }, [allowImmediate, busy, immediateDisabled, managerClient, managerId, options]);
+
+  useEffect(() => {
+    onImmediateSender?.(sendImmediate);
+    return () => onImmediateSender?.(null);
+  }, [onImmediateSender, sendImmediate]);
 
   const interrupt = async () => {
     if (!stream || busy) return;

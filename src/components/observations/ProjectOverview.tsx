@@ -23,6 +23,7 @@ import { observationSections } from '../../observationForms';
 import { ModuleGrid, ModuleRow } from './ModuleGrid';
 import { ObservationFormSection } from './ObservationFormSection';
 import { StageReportLinks } from './StageReportLinks';
+import { ResearchStageDashboard } from './ResearchStageDashboard';
 
 type Props = {
   client: ProductClient;
@@ -30,6 +31,8 @@ type Props = {
   snapshot?: ConversationSnapshot | null;
   options: RequestOptions;
   hidden?: boolean;
+  onRequestDashboard?: (text: string) => Promise<boolean>;
+  dashboardDisabledReason?: string;
 };
 const stageSubjects: Record<Module['id'], string> = {
   baseline: '基线评估', tracer: 'Tracer', dataset: '数据准备',
@@ -83,11 +86,11 @@ export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { 
     </header>
     {open && (lineage.view === 'flywheel' ?
       <FlywheelLineagePanel key={props.projectId} projectId={props.projectId} client={props.client} options={props.options} lineage={lineage} visible={!hidden && !inert} /> :
-      <ProjectObservationContent key={props.projectId} {...props} />)}
+      <ProjectObservationContent key={props.projectId} {...props} visible={!hidden && !inert} />)}
   </aside>;
 }
 
-function ProjectObservationContent({ client, projectId, snapshot, options }: Props) {
+function ProjectObservationContent({ client, projectId, snapshot, options, visible, onRequestDashboard, dashboardDisabledReason }: Props & {visible: boolean}) {
   const { overview, error, refresh } = useProjectObservations(client, projectId, options, observationEvidenceVersion(snapshot, projectId));
   return <div className="rsi-toolbar project-observations">
     <div className="rsi-phase-row"><span>Project phase</span><strong>{overview ? projectPhase(overview.nodes) : '—'}</strong></div>
@@ -127,10 +130,13 @@ function ProjectObservationContent({ client, projectId, snapshot, options }: Pro
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
             return <Fragment key={stage.id}>
               {details.length > 1 && <h3>{stage.id}</h3>}
+              <ResearchStageDashboard node={stage} {...{bindings, reports, currentReport, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason}}
+                onDeliveryRetry={refresh}>
               {sections.map(section => <ObservationFormSection key={`${section.id}:${section.selection}`}
                 section={section} node={stage} status={status} reports={reports} currentReport={currentReport}
                 bindings={bindings} panel={panel} configVersion={overview.config_version}
                 client={client} projectId={projectId} options={options} onDeliveryRetry={refresh} />)}
+              </ResearchStageDashboard>
               <StageReportLinks nodeId={stage.id}
                 links={stageReportLinks(projectId, stage, stageSubjects[module.id], snapshot?.experiment_executions ?? [], reports, currentReport)} />
             </Fragment>;
