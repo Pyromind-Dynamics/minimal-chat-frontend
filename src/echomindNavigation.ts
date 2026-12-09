@@ -1,6 +1,6 @@
 import type { ConversationSummary } from './types';
 
-type ActivityDates = { updated_at?: string | null; created_at?: string | null };
+type ActivityDates = { last_message_at?: string | null; created_at?: string | null };
 
 function activityTime(value?: string | null) {
   const time = Date.parse(value ?? '');
@@ -8,7 +8,7 @@ function activityTime(value?: string | null) {
 }
 
 export function conversationActivityAt(item: ActivityDates) {
-  if (activityTime(item.updated_at) !== -Infinity) return item.updated_at;
+  if (activityTime(item.last_message_at) !== -Infinity) return item.last_message_at;
   return item.created_at;
 }
 

@@ -62,6 +62,15 @@ export function summarizeToolActivity(events: ChatEvent[]): { text: string; stat
   return parts.length ? { text: parts.join(' · '), status: 'finished' } : null;
 }
 
+export function liveToolActivity(activity: ReturnType<typeof summarizeToolActivity>, workingText?: string) {
+  if (!workingText) return activity ? { text: activity.text, running: false } : null;
+  if (!activity) return { text: workingText, running: true };
+  return {
+    text: activity.status === 'finished' ? `${workingText} · ${activity.text}` : activity.text,
+    running: activity.status !== 'waiting',
+  };
+}
+
 function activityLabel(event: ActionEvent): string {
   const { name, arguments: raw } = event.tool_call;
   if (name === 'training_analysis') {

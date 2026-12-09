@@ -109,13 +109,55 @@ test('running indicator follows the latest turn in a shared run and leaves earli
         const props = projectChat ? {projectChat, events} : {events: publicChatEvents(events),
           executionEvents: events.filter(event => event.kind !== 'MessageEvent')};
         const html = renderToStaticMarkup(createElement(EchoMindConversationTimeline, {
-          ...props, snapshot: state, options: {}, activeRunId: active,
+          ...props, snapshot: state, options: {}, activeRunId: active, workingText: active ? '正在回复…' : undefined,
         }));
         const sections = [...html.matchAll(/<section aria-label="本轮执行"[^>]*>([\s\S]*?)<\/section>/g)];
         assert.equal(sections.length, count / 2);
         assert.deepEqual(sections.flatMap(([section], index) => section.includes('data-tool-running-indicator') ? [index] : []),
           expected === -1 ? [] : [expected]);
       }
+    }
+  } finally { await server.close(); }
+});
+
+test('the current conversation shows one status before and between tools and stops while waiting', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const { EchoMindConversationTimeline } = await server.ssrLoadModule('/src/components/EchoMindConversationTimeline.tsx');
+    const { EchoMindAgentChat } = await server.ssrLoadModule('/src/components/EchoMindAgentChat.tsx');
+    const request = { ...message('request', 1, 'user', 'current'), turn_id: 'current' };
+    const tool = operation('tool', 2, 'current', { name: 'read', turn_id: 'current', status: 'completed' });
+    const ask = operation('ask', 3, 'current', { name: 'ask_user', turn_id: 'current' });
+    for (const projectChat of [false, true]) {
+      const render = (items: TimelineItem[], status: ConversationSnapshot['status'] = 'running', readOnly = false) => {
+        const state = snapshot(items, { status, active_run_id: 'current' });
+        const events = snapshotToChatEvents(state);
+        if (projectChat && !readOnly) return renderToStaticMarkup(createElement(EchoMindAgentChat, {
+          client: {}, managerClient: {}, managerId: 'manager', options: {}, initialSnapshot: state,
+        }));
+        return renderToStaticMarkup(createElement(EchoMindConversationTimeline, {
+          ...(projectChat ? { projectChat, events } : { events: publicChatEvents(events),
+            executionEvents: events.filter(event => event.kind === 'ActionEvent' || event.kind === 'ObservationEvent') }),
+          snapshot: state, activeRunId: 'current', options: {}, readOnly,
+          workingText: status === 'running' ? '正在回复…' : undefined,
+        }));
+      };
+      for (const items of [[], [request]]) {
+        const preparing = render(items);
+        assert.equal(preparing.match(/data-tool-running-indicator/g)?.length, 1);
+        assert.match(preparing, /role="status"[^>]*>.*title="正在回复…"/);
+      }
+      const between = render([request, tool]);
+      assert.equal(between.match(/data-tool-running-indicator/g)?.length, 1);
+      assert.match(between, /title="正在回复… · 读取文件 1 次"/);
+      const waiting = render([request, tool, ask]);
+      assert.match(waiting, /title="等待用户回复…"/);
+      assert.doesNotMatch(waiting, /data-tool-running-indicator/);
+      for (const status of ['idle', 'finished', 'paused', 'waiting_for_confirmation'] as const) {
+        assert.doesNotMatch(render([request, tool], status), /data-tool-running-indicator|正在回复…/);
+      }
+      assert.doesNotMatch(render([request, tool], 'running', true), /data-tool-running-indicator|正在回复…/);
     }
   } finally { await server.close(); }
 });
