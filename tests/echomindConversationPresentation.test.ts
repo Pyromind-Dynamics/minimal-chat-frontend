@@ -278,6 +278,25 @@ test('a public preparation callback ends the turn with a visible assistant messa
   }
 });
 
+test('Prepare displays the Studio Init failure notice and public callback for that evaluation', () => {
+  const initTask = '2505';
+  const projectTask = '2506';
+  const state = snapshot([
+    message('user', 1, 'user', 'turn'),
+    { ...message('external-task:2505:continuation', 2, 'assistant', 'notice'), project_reply: '基模评测失败' },
+    { ...message('internal', 3, 'assistant', 'callback:2505:failed:run'), task_id: initTask },
+    { ...message('init-reply', 4, 'assistant', 'callback:2505:failed:run'), task_id: initTask, project_reply: '已定位原因' },
+    { ...message('project-reply', 5, 'assistant', 'callback:2506:failed:run'), task_id: projectTask, project_reply: '项目任务失败' },
+  ], { external_tasks: [
+    { task_id: initTask, status: 'failed', correlation: { type: 'main', task_kind: 'evaluation' } },
+    { task_id: projectTask, status: 'failed', correlation: {
+      type: 'main', task_kind: 'evaluation', execution: { project_id: 'project', plan_sequence: 1, task_id: 'eval' },
+    } },
+  ] });
+  const events = preparationChatEvents(snapshotToChatEvents(state), state.external_tasks);
+  assert.deepEqual(events.map(event => event.id), ['user', 'external-task:2505:continuation', 'init-reply']);
+});
+
 test('a user follow-up received inside a preparation callback owns its tool failure and final explanation', () => {
   const task_id = 'preparation-evidence:baseline';
   const turn_id = 'follow-up';

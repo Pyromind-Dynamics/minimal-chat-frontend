@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ObservationsConfig } from '../src/observationsContract.ts';
 import { observationSections } from '../src/observationForms.ts';
-import { stageReportLinks, formatMetric, formatTrainingMetric, matchesObservationReportVersions, mergePoints, pointAxis, trainingCurvePath, observationStatusTone, observationBusinessStatus, trainingPanelBindings, observationHeadlineMetric, observationMessage, observationStageMessage, observationReportMessage, observationNodeStatus } from '../src/observationsPresentation.ts';
+import { evaluationSubmissionBlockers, stageReportLinks, formatMetric, formatTrainingMetric, matchesObservationReportVersions, mergePoints, pointAxis, trainingCurvePath, observationStatusTone, observationBusinessStatus, trainingPanelBindings, observationHeadlineMetric, observationMessage, observationStageMessage, observationReportMessage, observationNodeStatus } from '../src/observationsPresentation.ts';
 
 test('detail forms use the published block order and tolerate an older or unsupported layout', () => {
   const config: ObservationsConfig = { schema_version: 1, panels: [], detail_forms: { schema_version: 1, forms: [
@@ -197,4 +197,17 @@ test('the existing report list adds one platform link per Evaluation run', () =>
   assert.deepEqual(links.map(({ title, href }) => [title, href]), [
     ['评测报告', undefined], ['平台评测 · Checkpoint 32', url],
   ]);
+});
+
+test('Eval blockers include attempts without a platform link and clear after retry', () => {
+  const reason = 'Eval 沙箱缺少 Playwright，无法验收评测报告。';
+  const attempt = { id: 'attempt-1', kind: 'checkpoint' as const, step: 49,
+    attempt: 1, status: 'waiting', model: 'checkpoint-49', dataset: '', metrics: [],
+    run_id: null, platform_url: null, report_path: null, error: null, submission_blocker: reason };
+  const node = { id: 'eval', title: 'Evaluation', type: 'eval', business_status: 'waiting', current_run_ids: [] };
+  const attempts = [attempt, { ...attempt, id: 'attempt-2', step: 98, model: 'checkpoint-98' }];
+  assert.deepEqual(evaluationSubmissionBlockers({ ...node, evaluation_attempts: attempts }), [{ reason, steps: [49, 98] }]);
+  assert.deepEqual(evaluationSubmissionBlockers({ ...node, evaluation_attempts: [
+    { ...attempt, id: 'retry', attempt: 2, status: 'running', submission_blocker: null }, ...attempts,
+  ] }), [{ reason, steps: [98] }]);
 });

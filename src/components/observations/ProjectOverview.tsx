@@ -9,6 +9,7 @@ import type { ProductClient } from '../../productClient';
 import type { ConversationSnapshot } from '../../types';
 import { useObservationReport, useProjectObservations } from '../../hooks/useProjectObservations';
 import {
+  evaluationSubmissionBlockers,
   formatMetric,
   matchesObservationReportVersions,
   observationBusinessStatus,
@@ -138,6 +139,10 @@ function ProjectObservationContent({ client, projectId, snapshot, options, visib
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
             return <Fragment key={stage.id}>
               {details.length > 1 && <h3>{stage.id}</h3>}
+              {evaluationSubmissionBlockers(stage).map(({ reason, steps }) =>
+                <p key={reason} className="observation-error" role="alert">
+                  <strong>评测提交受阻</strong>{steps.length > 0 && ` · Checkpoint ${steps.join('、')}`}<br />{reason}
+                </p>)}
               <ResearchStageDashboard node={stage} {...{bindings, reports, currentReport, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
                 onDeliveryRetry={refresh}>
               {sections.map(section => <ObservationFormSection key={`${section.id}:${section.selection}`}

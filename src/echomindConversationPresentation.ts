@@ -48,9 +48,16 @@ export function publicChatEvents(events: ChatEvent[]): ChatEvent[] {
   )).map(presentEchoMindMessage);
 }
 
-export function preparationChatEvents(events: ChatEvent[]): ChatEvent[] {
+export function preparationChatEvents(events: ChatEvent[], externalTasks: ExternalTask[] = []): ChatEvent[] {
+  const initTasks = new Set(externalTasks.filter(task => task.correlation?.type === 'main'
+    && task.correlation.task_kind === 'evaluation' && !task.correlation.execution).map(task => task.task_id));
+  const initNotices = new Set([...initTasks].map(task => `external-task:${task}:continuation`));
   return publicChatEvents(events.filter(event => {
     if (event.kind === 'MessageEvent' && (event.user_input_exchange?.length || event.preparation_reply)) return true;
+    if (event.kind === 'MessageEvent' && event.project_reply && !event.execution_notice && (
+      initNotices.has(event.id) || (event.task_id && initTasks.has(event.task_id)
+        && event.run_id?.startsWith(`callback:${event.task_id}:`))
+    )) return true;
     if (isImmediateMessage(event)) return false;
     if (event.task_id) {
       const callback = event.task_id.startsWith('preparation-evidence:') || event.task_id.startsWith('preparation-review:');

@@ -74,6 +74,23 @@ export function stageReportLinks(projectId: string, node: ObservationNode, subje
   return Array.from(links.values());
 }
 
+export function evaluationSubmissionBlockers(node: ObservationNode) {
+  const latest = new Map<string, NonNullable<ObservationNode['evaluation_attempts']>[number]>();
+  for (const attempt of node.evaluation_attempts ?? []) {
+    const key = JSON.stringify([attempt.training_run_id, attempt.kind, attempt.step, attempt.model]);
+    const previous = latest.get(key);
+    if (!previous || previous.attempt <= attempt.attempt) latest.set(key, attempt);
+  }
+  const blockers = new Map<string, Set<number>>();
+  for (const { submission_blocker: reason, step } of latest.values()) {
+    if (!reason) continue;
+    const steps = blockers.get(reason) ?? new Set<number>();
+    if (step !== null) steps.add(step);
+    blockers.set(reason, steps);
+  }
+  return Array.from(blockers, ([reason, steps]) => ({ reason, steps: [...steps].sort((a, b) => a - b) }));
+}
+
 export function observationHeadlineMetric(stageType: string, metrics?: NonNullable<StageAnalysis['result']>['metrics']) {
   const accuracy = metrics?.find(metric => metric.label === 'result_accuracy');
   if (stageType === 'init') {

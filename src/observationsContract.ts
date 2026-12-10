@@ -51,6 +51,8 @@ export interface PlatformEvaluationAttempt {
   attempt: number; status: string; model: string; dataset: string;
   metrics: Array<{ index: number; name?: string; eval: Record<string, unknown> }>;
   run_id: number | string | null; platform_url: string | null; report_path: string | null; error: string | null;
+  training_run_id?: string;
+  submission_blocker?: string | null;
 }
 export interface ObservationNode {
   evaluation_attempts?: PlatformEvaluationAttempt[];

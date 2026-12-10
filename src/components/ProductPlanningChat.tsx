@@ -668,7 +668,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   ), [isProject, state.events]);
   const conversationExecutionEvents = useMemo(() => executionEvents.filter(event =>
     event.kind === 'ActionEvent' || event.kind === 'ObservationEvent'), [executionEvents]);
-  const preparationMessages = useMemo(() => preparationChatEvents(state.events), [state.events]);
+  const preparationMessages = useMemo(() => preparationChatEvents(state.events, state.snapshot?.external_tasks),
+    [state.events, state.snapshot?.external_tasks]);
   const projectMessages = useMemo(() => mainAgentMessages(state.events, state.snapshot?.active_run_id, state.status),
     [state.events, state.snapshot?.active_run_id, state.status]);
   const projectTools = useMemo(() => splitPreparationTools(preparationMessages, conversationExecutionEvents),
@@ -919,7 +920,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;
-                    const status = tool ?? (agent.phase === 'analysis' ? '正在分析' : '正在整理报告');
+                    const status = tool ?? subagentStatuses[agent.role]
+                      ?? (agent.phase === 'analysis' ? '正在分析' : '正在整理报告');
                     return <ExecutionDetails key={agent.job_id} label={`Subagent · ${role} 工具活动`}
                       summary={`Subagent · ${role} · ${status}`} running events={[]} options={options}>
                       <p className="text-xs leading-5 text-slate-600">{agent.task_name}</p>
@@ -1028,9 +1030,14 @@ function ExecutionActions({ snapshot, onOpenPlan, onOpenConfirmation }: {
 
 const subagentRoles: Record<string, string> = {
   baseline_analysis: 'Baseline', dataset_analysis: 'Dataset', train_analysis: 'Train', evaluation_analysis: 'Eval',
+  checkpoint_evaluation: 'Eval', checkpoint_report_validation: 'Eval', checkpoint_summary: 'Eval',
+};
+const subagentStatuses: Record<string, string> = {
+  checkpoint_evaluation: '准备评测脚本', checkpoint_report_validation: '校验评测报告', checkpoint_summary: '比较 checkpoint 评测结果',
 };
 const subagentTools: Record<string, string> = {
   list_evidence: '查看产物目录', read_evidence: '读取证据', submit_report: '校验并提交报告',
+  submit_checkpoint: '提交 checkpoint 评测', validate_report: '浏览器校验报告',
 };
 function BaselineSummary({ baseline, evidence }: {baseline: PreparationBaseline; evidence?: string | null}) {
   const statuses = {preparing: '正在准备', submitted: '已提交', completed: '已完成', failed: '失败'};
