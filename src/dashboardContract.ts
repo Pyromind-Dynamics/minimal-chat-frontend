@@ -44,6 +44,13 @@ export interface DashboardView {
   unavailable_reason?: string | null;
 }
 
+export interface DashboardAuthoringJob {
+  job_id: string;
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
+  template_id: string | null;
+  error_code: string | null;
+}
+
 export function dashboardQueryString(query: DashboardQuery): string {
   const params = new URLSearchParams();
   for (const key of ['project_node_id', 'run_id', 'report_version_id', 'analysis_job_id', 'graph_run_id', 'stage_run_id', 'candidate_id'] as const) {

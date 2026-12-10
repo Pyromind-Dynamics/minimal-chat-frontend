@@ -1,17 +1,17 @@
 import { useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../../api';
-import type { DashboardQuery } from '../../dashboardContract';
-import { dashboardAuthoringPrompt } from '../../dashboardAuthoring';
+import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery } from '../../dashboardContract';
 import type { ObservationNode, RunBinding, StageAnalysis } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import { ArtifactDeliveryNotice } from './ObservationFormSection';
 import { StageDashboardSlot } from './StageDashboardFrame';
 
-export function ResearchStageDashboard({node, bindings, reports, currentReport, client, projectId, options, visible, children, onDeliveryRetry, onRequestDashboard, dashboardDisabledReason}: {
+export function ResearchStageDashboard({node, bindings, reports, currentReport, client, projectId, options, visible, children, onDeliveryRetry, onRequestDashboard, dashboardDisabledReason, authoringJobs}: {
   node: ObservationNode; bindings: RunBinding[]; reports: StageAnalysis[]; currentReport?: StageAnalysis;
   client: ProductClient; projectId: string; options: RequestOptions; visible: boolean; children: ReactNode;
-  onDeliveryRetry?: () => void; onRequestDashboard?: (text: string) => Promise<boolean>;
+  onDeliveryRetry?: () => void; onRequestDashboard?: (query: DashboardQuery, direction: string) => Promise<DashboardAuthoringJob | false>;
   dashboardDisabledReason?: string;
+  authoringJobs?: Record<string, DashboardAuthoringJob>;
 }) {
   const [choice, setChoice] = useState('');
   const runs = Array.from(new Map(bindings.map(binding => [binding.run_id, binding])).values());
@@ -39,8 +39,9 @@ export function ResearchStageDashboard({node, bindings, reports, currentReport, 
   if (!['dataset', 'train', 'eval'].includes(node.type)) return <>{children}</>;
   return <>{selectionControl}<StageDashboardSlot {...{client, projectId, options, query, visible, controls}}
     automaticGeneration={currentSelection}
+    authoringJob={authoringJobs?.[JSON.stringify([projectId, dashboardQueryString(query)])]}
     dashboardDisabledReason={currentSelection ? dashboardDisabledReason : '历史执行只供回看，请选择当前执行后修订看板。'}
-    onRequestDashboard={onRequestDashboard && (() => onRequestDashboard(dashboardAuthoringPrompt(projectId, query)))}
+    onRequestDashboard={onRequestDashboard && (direction => onRequestDashboard(query, direction))}
   >{currentSelection ? children : <p className="rsi-detail-help" role="status">
     此历史执行动态看板不可用，可切回当前执行查看标准详情，或使用历史报告链接。
   </p>}</StageDashboardSlot></>;

@@ -24,6 +24,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'controlConsolidationJob',
       'create',
       'dashboard',
+      'dashboardAuthoringJob',
       'dashboardReport',
       'dashboardSeries',
       'dashboardState',
@@ -53,6 +54,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'publicationPreflight',
       'publishProject',
       'reopenProject',
+      'requestDashboardAuthoring',
       'requestGraphRepair',
       'resumeGraphRun',
       'retryArtifactDelivery',
@@ -229,5 +231,16 @@ test('workbench client exposes conversation, project, publication, and graph-run
     fetch.mock.resetCalls();
     await client.generateConsolidation('original', {}, {}, undefined, undefined, true);
     assert.deepEqual(JSON.parse(fetch.mock.calls[0].arguments[1].body), {task_ids: {}, background: true});
+    fetch.mock.resetCalls();
+    const dashboardScope = {project_node_id: 'train/id', run_id: 'run/id', report_version_id: 'report/id'};
+    const direction = '  突出 loss 趋势\n保留原始指标  ';
+    await client.requestDashboardAuthoring('project/id', dashboardScope, direction, 'request-1', {});
+    await client.dashboardAuthoringJob('project/id', 'job/id', {});
+    const [submitDashboard, readDashboardJob] = fetch.mock.calls;
+    assert.equal(new URL(submitDashboard.arguments[0], 'http://localhost').pathname, `${PROJECTS_PATH}/project%2Fid/observations/dashboard-authoring`);
+    assert.equal(submitDashboard.arguments[1].method, 'POST');
+    assert.deepEqual(JSON.parse(submitDashboard.arguments[1].body), {...dashboardScope, direction, request_id: 'request-1'});
+    assert.equal(new URL(readDashboardJob.arguments[0], 'http://localhost').pathname, `${PROJECTS_PATH}/project%2Fid/observations/dashboard-authoring/job%2Fid`);
+    assert.equal(readDashboardJob.arguments[1].method ?? 'GET', 'GET');
   } finally { await server.close(); }
 });

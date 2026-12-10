@@ -3,6 +3,7 @@ import type { ProjectLineage } from '../../hooks/useProjectLineage';
 import { FlywheelLineagePanel } from '../FlywheelLineagePanel';
 import { Fragment, useState } from 'react';
 import type { RequestOptions } from '../../api';
+import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery } from '../../dashboardContract';
 import type { ObservationNode, ObservationOverview } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import type { ConversationSnapshot } from '../../types';
@@ -31,7 +32,7 @@ type Props = {
   snapshot?: ConversationSnapshot | null;
   options: RequestOptions;
   hidden?: boolean;
-  onRequestDashboard?: (text: string) => Promise<boolean>;
+  onRequestDashboard?: (query: DashboardQuery, direction: string) => Promise<DashboardAuthoringJob | false>;
   dashboardDisabledReason?: string;
 };
 const stageSubjects: Record<Module['id'], string> = {
@@ -71,6 +72,13 @@ function RegisteredReportMetric({ client, projectId, options, node }: {
 
 export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { inert?: boolean; lineage: ProjectLineage }) {
   const [open, setOpen] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 761px)').matches);
+  const [authoringJobs, setAuthoringJobs] = useState<Record<string, DashboardAuthoringJob>>({});
+  const requestDashboard = props.onRequestDashboard;
+  const onRequestDashboard = requestDashboard && (async (query: DashboardQuery, direction: string) => {
+    const job = await requestDashboard(query, direction);
+    if (job) setAuthoringJobs(current => ({...current, [JSON.stringify([props.projectId, dashboardQueryString(query)])]: job}));
+    return job;
+  });
   return <aside className={`rsi-sidebar${open ? '' : ' is-collapsed'}`} aria-label="RSI Overview" hidden={hidden} inert={inert}>
     <header>
       <button type="button" className="rsi-sidebar-toggle" aria-label={open ? 'Collapse RSI Overview' : 'Expand RSI Overview'} aria-expanded={open} onClick={() => setOpen(value => !value)}>
@@ -86,11 +94,11 @@ export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { 
     </header>
     {open && (lineage.view === 'flywheel' ?
       <FlywheelLineagePanel key={props.projectId} projectId={props.projectId} client={props.client} options={props.options} lineage={lineage} visible={!hidden && !inert} /> :
-      <ProjectObservationContent key={props.projectId} {...props} visible={!hidden && !inert} />)}
+      <ProjectObservationContent key={props.projectId} {...props} {...{authoringJobs, onRequestDashboard}} visible={!hidden && !inert} />)}
   </aside>;
 }
 
-function ProjectObservationContent({ client, projectId, snapshot, options, visible, onRequestDashboard, dashboardDisabledReason }: Props & {visible: boolean}) {
+function ProjectObservationContent({ client, projectId, snapshot, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs }: Props & {visible: boolean; authoringJobs: Record<string, DashboardAuthoringJob>}) {
   const { overview, error, refresh } = useProjectObservations(client, projectId, options, observationEvidenceVersion(snapshot, projectId));
   return <div className="rsi-toolbar project-observations">
     <div className="rsi-phase-row"><span>Project phase</span><strong>{overview ? projectPhase(overview.nodes) : '—'}</strong></div>
@@ -130,7 +138,7 @@ function ProjectObservationContent({ client, projectId, snapshot, options, visib
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
             return <Fragment key={stage.id}>
               {details.length > 1 && <h3>{stage.id}</h3>}
-              <ResearchStageDashboard node={stage} {...{bindings, reports, currentReport, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason}}
+              <ResearchStageDashboard node={stage} {...{bindings, reports, currentReport, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
                 onDeliveryRetry={refresh}>
               {sections.map(section => <ObservationFormSection key={`${section.id}:${section.selection}`}
                 section={section} node={stage} status={status} reports={reports} currentReport={currentReport}

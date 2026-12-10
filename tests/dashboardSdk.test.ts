@@ -1,16 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { dashboardQueryString, sameDashboardScope, type DashboardContext, type DashboardTemplate } from '../src/dashboardContract.ts';
-import { dashboardAuthoringPrompt } from '../src/dashboardAuthoring.ts';
 
 const context: DashboardContext = {
   project_id:'project-a', conversation_id:'chat-a', project_node_id:'train-a', phase:'research', stage_type:'train', run_id:'run-a',
   config_version:'cfg-1', metrics:[{key:'custom/score', title:'评分', unit:'number', axis:'log_step', axis_key:null}],
   capabilities:['getTask','getMetrics','getReport'], execution_status:'running', report_ready:false,
 };
+const flush = async () => {for (let i = 0; i < 8; i++) await Promise.resolve();};
 
 test('dashboard query preserves selected attempts and cannot include arbitrary caller fields', () => {
   const query = dashboardQueryString({project_node_id:'node/a', run_id:'run/b', graph_run_id:'graph/a', report_version_id:'version/1', stage_run_id:'attempt/1', candidate_id:'checkpoint/1'});
@@ -41,29 +42,22 @@ test('host delivery retry and dashboard authoring remain independent of template
     assert.match(html, /重试登记/);
     assert.doesNotMatch(html, /正在读取报告|iframe/);
     const disabled = renderToStaticMarkup(createElement(DashboardAuthoringAction, {
-      onRequest:async () => false, revision:true, disabledReason:'请先处理当前对话的待授权操作。',
+      onRequest:async () => false, revision:true, disabledReason:'历史执行只供回看。',
     }));
     assert.match(disabled, /disabled=""/);
-    assert.match(disabled, /修订看板/);
-    assert.match(disabled, /<details class="rsi-dashboard-authoring">/);
-    assert.match(disabled, /<summary[^>]*>看板调整<\/summary>/);
-    assert.match(disabled, /待授权操作/);
+    assert.match(disabled, /调整展示/);
+    assert.doesNotMatch(disabled, /<details|<summary|<form|textarea/);
+    assert.match(disabled, /历史执行只供回看/);
     const loading = renderToStaticMarkup(createElement(StageDashboardSlot, {
       projectId:'project-a', client:{}, query:{project_node_id:'dataset'}, options:{}, automaticGeneration:true,
       onRequestDashboard:async () => assert.fail('模板查询不应触发生成请求'),
     }, createElement('button', {}, '保留原始报告入口')));
     assert.match(loading, /正在读取节点看板/);
     assert.match(loading, /保留原始报告入口/);
-    assert.match(loading, /看板随研发流程自动生成/);
-    assert.match(loading, /重新生成看板/);
-    assert.ok(loading.indexOf('保留原始报告入口') < loading.indexOf('看板调整'));
+    assert.match(loading, /展示正在生成，完成后自动更新/);
+    assert.match(loading, /调整展示/);
+    assert.ok(loading.indexOf('调整展示') < loading.indexOf('保留原始报告入口'));
     assert.doesNotMatch(loading, /让 Agent 生成看板|details[^>]+ open/);
-    const prompt = dashboardAuthoringPrompt('project-a', {project_node_id:'dataset', analysis_job_id:'analysis-a'});
-    assert.match(prompt, /inspect_dashboard/);
-    assert.match(prompt, /register_dashboard/);
-    assert.match(prompt, /"analysis_job_id":"analysis-a"/);
-    assert.match(prompt, /不提交或重跑 Dataset、Train、Eval/);
-    assert.doesNotMatch(prompt, /project_id=/);
   } finally {await server.close();}
 });
 
@@ -93,25 +87,41 @@ test('context-bound reader rejects identity overrides and preserves real metric 
   } finally {await server.close();}
 });
 
+test('dashboard fallback shows a bounded plain-text reason and retains reload', async () => {
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {DashboardFailureNotice} = await server.ssrLoadModule('/src/components/observations/StageDashboardFrame.tsx');
+    const message = '当前执行绑定已变化 <img src=x onerror=alert(1)>' + 'x'.repeat(1000) + 'outside-limit';
+    const html = renderToStaticMarkup(createElement(DashboardFailureNotice, {
+      message, onReload:() => assert.fail('渲染错误说明不应发起重试'),
+    }));
+    assert.match(html, /展示暂不可用，已显示标准详情/);
+    assert.match(html, /原因：当前执行绑定已变化/);
+    assert.match(html, /重试/);
+    assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+    assert.doesNotMatch(html, /<img|outside-limit/);
+  } finally {await server.close();}
+});
+
 test('research history keeps its selector and never falls back to the current native report', async () => {
   const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
   try {
     const {ResearchStageDashboard} = await server.ssrLoadModule('/src/components/observations/ResearchStageDashboard.tsx');
     const props = {node:{id:'train-a', type:'train', current_run_ids:['current-run'], report_version_ids:['current-report']},
       bindings:[{run_id:'old-run', task_id:'old-task'}], reports:[], client:{}, projectId:'project-a', options:{}, visible:true,
-      onRequestDashboard:async () => true};
+      onRequestDashboard:async () => false};
     const history = renderToStaticMarkup(createElement(ResearchStageDashboard, props, createElement('p', {}, '当前原生训练报告')));
     assert.match(history, /执行／报告/);
     assert.match(history, /old-task/);
     assert.match(history, /此历史执行动态看板不可用/);
     assert.match(history, /disabled=""/);
-    assert.doesNotMatch(history, /当前原生训练报告|看板随研发流程自动生成/);
+    assert.doesNotMatch(history, /当前原生训练报告|展示正在生成/);
     const current = renderToStaticMarkup(createElement(ResearchStageDashboard, {
       ...props, bindings:[{run_id:'current-run', task_id:'current-task'}],
     }, createElement('p', {}, '当前原生训练报告')));
     assert.match(current, /执行／报告/);
     assert.match(current, /当前原生训练报告/);
-    assert.match(current, /看板随研发流程自动生成/);
+    assert.match(current, /展示正在生成，完成后自动更新/);
     assert.doesNotMatch(current, /此历史执行动态看板不可用/);
   } finally {await server.close();}
 });
@@ -156,7 +166,6 @@ test('a template registered after initial fallback is discovered and discovery s
     onError: () => assert.fail('unexpected read error'),
     isVisible: () => true,
   });
-  const flush = async () => {for (let i = 0; i < 8; i++) await Promise.resolve();};
   try {
     await flush(); assert.equal(selected, null); assert.equal(reads, 1);
     template = {id:'new-template', project_node_id:'train-a', sdk_version:'rsi-html-v1', html:'<html><head></head><body></body></html>', sha256:'digest'};
@@ -165,4 +174,141 @@ test('a template registered after initial fallback is discovered and discovery s
     t.mock.timers.tick(60_000); await flush();
     assert.equal(reads, 2);
   } finally {poller.stop();}
+});
+
+test('revision discovery preserves the previous template until a new id is available', async t => {
+  const {startDashboardDiscovery} = await import('../src/dashboardDiscovery.ts');
+  t.mock.timers.enable({apis:['setTimeout', 'Date'], now:0});
+  let id = 'old';
+  let reads = 0;
+  const seen: string[] = [];
+  const poller = startDashboardDiscovery({
+    previousTemplateId:'old', maxAttempts:60, isVisible:() => true,
+    read:async () => {reads++; return {schema_version:1, context, catalog:{}, template:{id, project_node_id:'train-a', sdk_version:'rsi-html-v1', html:'<html><head></head><body></body></html>', sha256:'digest'}};},
+    onData:view => {seen.push(view.template!.id);}, onError:() => assert.fail('unexpected error'),
+  });
+  try {
+    await flush(); t.mock.timers.tick(5000); await flush();
+    assert.deepEqual(seen, ['old', 'old']);
+    id = 'new'; t.mock.timers.tick(5000); await flush();
+    assert.deepEqual(seen, ['old', 'old', 'new']);
+    t.mock.timers.tick(60_000); await flush(); assert.equal(reads, 3);
+  } finally {poller.stop();}
+});
+
+test('revision discovery pauses while hidden and stops at its attempt budget', async t => {
+  const {startDashboardDiscovery} = await import('../src/dashboardDiscovery.ts');
+  t.mock.timers.enable({apis:['setTimeout', 'Date'], now:0});
+  let visible = false;
+  let reads = 0;
+  let exhausted = 0;
+  const poller = startDashboardDiscovery({
+    previousTemplateId:'old', maxAttempts:2, isVisible:() => visible,
+    read:async () => {reads++; return {schema_version:1, context, catalog:{}, template:null};},
+    onData:() => {}, onError:() => assert.fail('unexpected error'), onExhausted:() => {exhausted++;},
+  });
+  try {
+    await flush(); assert.equal(reads, 0);
+    visible = true; poller.visibilityChanged(); await flush(); assert.equal(reads, 1);
+    visible = false; poller.visibilityChanged(); t.mock.timers.tick(60_000); await flush(); assert.equal(reads, 1);
+    visible = true; poller.visibilityChanged(); await flush(); assert.equal(reads, 2); assert.equal(exhausted, 1);
+    t.mock.timers.tick(60_000); await flush(); assert.equal(reads, 2); assert.equal(exhausted, 1);
+  } finally {poller.stop();}
+});
+
+test('terminal authoring jobs stop discovery even when the template id is unchanged', async t => {
+  const {startDashboardDiscovery} = await import('../src/dashboardDiscovery.ts');
+  t.mock.timers.enable({apis:['setTimeout', 'Date'], now:0});
+  for (const terminal of ['succeeded', 'failed', 'superseded']) {
+    let status = 'running';
+    let reads = 0;
+    let errors = 0;
+    const poller = startDashboardDiscovery({
+      previousTemplateId:'old', maxAttempts:60, isVisible:() => true,
+      isComplete:view => status === 'failed' || status === 'superseded' || (status === 'succeeded' && view?.template?.id === 'old'),
+      read:async () => {
+        reads++;
+        if (status === 'failed' || status === 'superseded') throw new Error(status);
+        return {schema_version:1, context, catalog:{}, template:{id:'old', project_node_id:'train-a', sdk_version:'rsi-html-v1', html:'<html><head></head><body></body></html>', sha256:'digest'}};
+      },
+      onData:() => {}, onError:() => {errors++;}, onExhausted:() => assert.fail('terminal job must not exhaust retries'),
+    });
+    try {
+      await flush(); status = terminal;
+      t.mock.timers.tick(5000); await flush(); assert.equal(reads, 2);
+      t.mock.timers.tick(60_000); await flush(); assert.equal(reads, 2);
+      assert.equal(errors, terminal === 'succeeded' ? 0 : 1);
+    } finally {poller.stop();}
+  }
+});
+
+test('injected SDK rejects a previous document connection before accepting its own channel', async () => {
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {dashboardDocument} = await server.ssrLoadModule('/src/dashboardDocument.ts');
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const messages: Record<string, unknown>[] = [];
+    const parent = {postMessage:(value: unknown) => messages.push(structuredClone(value) as Record<string, unknown>)};
+    const page = {
+      pyromind:undefined as {getTask: () => Promise<unknown>} | undefined,
+      addEventListener(type: string, listener: (event: unknown) => void) {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(listener);
+      },
+      removeEventListener(type: string, listener: (event: unknown) => void) {listeners.get(type)?.delete(listener);},
+      dispatchEvent(event: Event) {listeners.get(event.type)?.forEach(listener => listener(event)); return true;},
+    };
+    const template = {id:'template-1', sdk_version:'rsi-html-v1', project_node_id:'train-a', sha256:'digest', html:'<!doctype html><html><head></head><body><script>pyromind.getTask()</script></body></html>'};
+    const html: string = dashboardDocument(template, context, 'current-document');
+    const injection = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    assert.ok(injection);
+    const animations: (() => void)[] = [];
+    let resize = () => assert.fail('尚未连接时不应观察布局');
+    let bodyHeight = 184;
+    const document = {
+      querySelectorAll: () => [],readyState:'complete', body:{getBoundingClientRect:() => ({height:bodyHeight}), get scrollHeight() {return bodyHeight;}},
+      addEventListener:() => {}, removeEventListener:() => {}};
+    class LayoutObserver {
+      constructor(callback: () => void) {resize = callback;}
+      observe() {}
+      disconnect() {}
+    }
+    runInNewContext(injection, {window:page, parent, structuredClone, setTimeout, clearTimeout, DOMException, URL, Blob, Event, CustomEvent,
+      document, ResizeObserver:LayoutObserver, requestAnimationFrame:(callback: () => void) => animations.push(callback),
+      cancelAnimationFrame:() => {}, getComputedStyle:() => ({marginTop:'0', marginBottom:'0'})});
+    assert.equal(messages[0].type, 'rsi-dashboard-ready');
+    assert.equal(messages[0].connection_id, 'current-document');
+    const requests: Record<string, unknown>[] = [];
+    const oldPort = {onmessage:null, postMessage:() => assert.fail('旧文档不应收到数据请求')};
+    const currentPort = {
+      onmessage:null as ((event: {data: Record<string, unknown>}) => void) | null,
+      postMessage:(value: unknown) => requests.push(structuredClone(value) as Record<string, unknown>),
+    };
+    const connect = (connectionId: string, port: object) => listeners.get('message')?.forEach(listener => listener({
+      source:parent, data:{type:'rsi-dashboard-connect', connection_id:connectionId}, ports:[port],
+    }));
+    assert.ok(page.pyromind);
+    const pending = page.pyromind.getTask();
+    connect('previous-document', oldPort);
+    await Promise.resolve();
+    assert.equal(oldPort.onmessage, null);
+    assert.equal(requests.length, 0);
+    assert.equal(animations.length, 0);
+    connect('current-document', currentPort);
+    await Promise.resolve();
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].method, 'getTask');
+    assert.ok(currentPort.onmessage);
+    currentPort.onmessage({data:{id:requests[0].id, ok:true, data:{execution_status:'running'}}});
+    assert.deepEqual(await pending, {execution_status:'running'});
+    animations.shift()?.();
+    assert.deepEqual(requests.at(-1), {type:'layout', height:184});
+    bodyHeight = 800; resize(); animations.shift()?.();
+    assert.deepEqual(requests.at(-1), {type:'layout', height:800});
+    bodyHeight = 120; resize(); animations.shift()?.();
+    assert.deepEqual(requests.at(-1), {type:'layout', height:120});
+    listeners.get('error')?.forEach(listener => listener({message:'Current document error'}));
+    assert.equal(messages.at(-1)?.type, 'rsi-dashboard-error');
+    assert.equal(messages.at(-1)?.connection_id, 'current-document');
+  } finally {await server.close();}
 });

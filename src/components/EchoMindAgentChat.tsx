@@ -19,7 +19,6 @@ interface AgentChatProps {
   options: RequestOptions;
   initialSnapshot?: ConversationSnapshot | null;
   onActivity?: (managerId: string, updatedAt: string) => void;
-  onImmediateSender?: (sender: ((text: string) => Promise<boolean>) | null) => void;
 }
 
 export function EchoMindAgentChat(props: AgentChatProps) {
@@ -27,7 +26,7 @@ export function EchoMindAgentChat(props: AgentChatProps) {
 }
 
 function AgentChat({
-  client, managerId, managerClient, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity, onImmediateSender,
+  client, managerId, managerClient, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity,
 }: AgentChatProps) {
   const { state, dispatch } = useChatContext();
   const [stream, setStream] = useState<{ managerId: string; afterSeq: number } | null>(() =>
@@ -174,11 +173,6 @@ function AgentChat({
       setBusy(false);
     }
   }, [allowImmediate, busy, immediateDisabled, managerClient, managerId, options]);
-
-  useEffect(() => {
-    onImmediateSender?.(sendImmediate);
-    return () => onImmediateSender?.(null);
-  }, [onImmediateSender, sendImmediate]);
 
   const interrupt = async () => {
     if (!stream || busy) return;

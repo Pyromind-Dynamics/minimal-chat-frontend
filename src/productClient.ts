@@ -1,4 +1,4 @@
-import { dashboardQueryString, type DashboardQuery, type DashboardView, type DashboardContext } from './dashboardContract';
+import { dashboardQueryString, type DashboardQuery, type DashboardView, type DashboardContext, type DashboardAuthoringJob } from './dashboardContract';
 import type { LineageRunDetail, LineageRunPage } from './projectLineage';
 import type { ObservationOverview, ObservationReportDetails, ObservationReportQuery, SeriesPage, SeriesQuery } from './observationsContract';
 import { productRequest, type RequestOptions } from './api';
@@ -183,6 +183,12 @@ export function createProductClient(path: string) {
     inputMedia: (id: string, requestId: string, contentIndex: number, imageIndex: number, options: RequestOptions) => productRequest<{url: string}>(`${base}/${encodeURIComponent(id)}/pending-inputs/${encodeURIComponent(requestId)}/media/${contentIndex}/${imageIndex}`, {}, options),
     dashboard: (id: string, query: DashboardQuery, options: RequestOptions, signal?: AbortSignal) =>
       readProduct<DashboardView>(`${projectBase(id)}/observations/dashboard?${dashboardQueryString(query)}`, options, '阶段看板', signal),
+    requestDashboardAuthoring: (id: string, query: DashboardQuery, direction: string, requestId: string, options: RequestOptions) =>
+      productRequest<DashboardAuthoringJob>(`${projectBase(id)}/observations/dashboard-authoring`, {
+        method: 'POST', body: JSON.stringify({...query, direction, request_id: requestId}),
+      }, options),
+    dashboardAuthoringJob: (id: string, jobId: string, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<DashboardAuthoringJob>(`${projectBase(id)}/observations/dashboard-authoring/${encodeURIComponent(jobId)}`, options, '展示调整进度', signal),
     dashboardState: (id: string, query: DashboardQuery, options: RequestOptions, signal?: AbortSignal) =>
       readProduct<{context: DashboardContext}>(`${projectBase(id)}/observations/dashboard-state?${dashboardQueryString(query)}`, options, '节点状态', signal),
     dashboardSeries: (id: string, query: DashboardQuery, metrics: {keys?: string[]; cursor?: string; limit?: number}, options: RequestOptions, signal?: AbortSignal) => {

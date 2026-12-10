@@ -127,10 +127,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const selectedKey = `${storageNamespace}.${userId}.selected`;
   const newKey = `${storageNamespace}.${userId}.new`;
   const activeId = useRef<string | null>(null);
-  const dashboardSender = useRef<((text: string) => Promise<boolean>) | null>(null);
-  const registerDashboardSender = useCallback((sender: ((text: string) => Promise<boolean>) | null) => {
-    dashboardSender.current = sender;
-  }, []);
+  const dashboardRequests = useRef(new Map<string, string>());
   const deletedConversations = useRef(new Set<string>());
   const newConversationButton = useRef<HTMLButtonElement>(null);
   const didRestore = useRef(false);
@@ -958,7 +955,6 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             allowImmediate={isManagerProject} immediateDisabled={!!state.snapshot.pending_permissions.length
               || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
             managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity}
-            onImmediateSender={registerDashboardSender}
             initialSnapshot={preloadedChat?.projectId === currentProjectId ? preloadedChat.snapshot : undefined} />}
         </> : <section ref={chatAreaRef} aria-label="会话工作区" className="flex min-h-0 flex-1 flex-col bg-white">
         {managerStatus}
@@ -995,10 +991,16 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       onConfirm={() => { void deleteConversation(); }} />}
     {currentProjectId && <ProjectOverview snapshot={state.snapshot} client={client} projectId={currentProjectId} options={runtimeOptions} lineage={lineage}
       onRequestDashboard={isManagerProject && !state.snapshot?.capabilities.read_only
-        ? text => dashboardSender.current?.(text) ?? Promise.resolve(false) : undefined}
-      dashboardDisabledReason={workspaceUnavailable ? '工作台暂不可用，请等待当前对话加载完成。'
-        : state.snapshot?.pending_permissions.length ? '请先处理当前对话的待授权操作。'
-        : state.snapshot?.pending_inputs?.some(input => !input.task_run_id) ? '请先回答当前对话的待确认问题。' : undefined}
+        ? async (query, direction) => {
+          if (workspaceUnavailable || !state.snapshot) return false;
+          const key = JSON.stringify([currentProjectId, query, direction]);
+          const requestId = dashboardRequests.current.get(key) ?? crypto.randomUUID();
+          dashboardRequests.current.set(key, requestId);
+          const job = await client.requestDashboardAuthoring(currentProjectId, query, direction, requestId, runtimeOptions);
+          dashboardRequests.current.delete(key);
+          return job;
+        } : undefined}
+      dashboardDisabledReason={workspaceUnavailable ? '工作台暂不可用，请等待当前对话加载完成。' : undefined}
       inert={workspaceUnavailable} />}
     </div>
     {isProject && state.conversationId && <ReportDeliveryPreview key={state.conversationId} managerId={state.conversationId} projectId={currentProjectId} projectClient={client} client={chatClient} options={runtimeOptions} />}

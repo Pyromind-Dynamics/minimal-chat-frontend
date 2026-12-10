@@ -96,9 +96,13 @@ export interface MetricPoint {
   key: string; value: number; unit: string; source_point_id: string; source_run_id: string;
   log_step: number; training_step: number | null; epoch?: number | null; time: number | null;
 }
+export interface TrainingProgress {
+  current_step: number; total_steps: number | null; source: 'trainer_state' | 'task_log';
+}
 export interface SeriesPage {
   graph_run_id?: string;
   project_id: string; project_node_id: string; run_id: string; config_version: string;
+  progress?: TrainingProgress;
   points: MetricPoint[]; next_cursor: string | null; truncated: boolean; gap: boolean;
   observation_status: ObservationStatus; analysis_status: 'not_requested';
   observed_at: string; message: string | null;
