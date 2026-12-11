@@ -9,7 +9,7 @@ export function ReportDeliveryPreview({ managerId, projectId, client, projectCli
 }) {
   const [hash, setHash] = useState(() => typeof window === 'undefined' ? '' : window.location.hash || '');
   const dialog = useRef<HTMLDialogElement>(null);
-  const [preview, setPreview] = useState<{ text?: string; url?: string; error?: boolean; task_source_text?: string; task_source_markdown?: string }>({});
+  const [preview, setPreview] = useState<{ text?: string; html?: string; url?: string; error?: boolean; task_source_text?: string; task_source_markdown?: string }>({});
   const params = new URLSearchParams(hash.slice(1));
   const report = params.get('echomind-report');
   const file = params.get('file');
@@ -37,6 +37,10 @@ export function ReportDeliveryPreview({ managerId, projectId, client, projectCli
         if (!signal.aborted) setPreview(result);
       } else {
         const { text } = await client.report(managerId, id, options, signal);
+        if (/^\s*(?:<!doctype\s+html\b|<html\b)/i.test(text)) {
+          if (!signal.aborted) setPreview({ html: text });
+          return;
+        }
         let body = text;
         if (!readable) {
           try { body = JSON.stringify(JSON.parse(text), null, 2); } catch { /* Keep text reports intact. */ }
@@ -56,7 +60,10 @@ export function ReportDeliveryPreview({ managerId, projectId, client, projectCli
   };
   return <dialog ref={dialog} aria-label={title} onCancel={close} className="baseline-report-dialog">
     <header><h2>{title}{!attributionNode && ' · ' + report}</h2><button type="button" onClick={close}>关闭</button></header>
-    {preview.url ? <iframe title="只读报告" src={preview.url} sandbox="allow-scripts" referrerPolicy="no-referrer"
+    {preview.html !== undefined ? <iframe title="只读报告" sandbox="allow-scripts" referrerPolicy="no-referrer"
+      className="h-[65dvh] w-full border-0"
+      srcDoc={`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'">${preview.html}`} />
+      : preview.url ? <iframe title="只读报告" src={preview.url} sandbox="allow-scripts" referrerPolicy="no-referrer"
       className="h-[65dvh] w-full border-0" /> : preview.task_source_text ? <div className="grid gap-3">
         <p className="text-sm">本次基线任务的归因原稿</p>
         {preview.task_source_markdown ? <MarkdownContent imageClassName="max-w-full">{preview.task_source_markdown}</MarkdownContent>
