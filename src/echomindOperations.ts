@@ -1,6 +1,7 @@
 import { productBlobRequest, productRequest, type RequestOptions } from './api';
 import { BACKEND_URL } from './config';
 import type { ProjectRuntimeSlot } from './echomindResources';
+import type { PublishedGraph } from './echomindRuntime';
 
 export interface EvaluationRubric {
   name: string;
@@ -90,11 +91,18 @@ export interface BatchScheduleState {
 }
 
 export type DeploymentStatus = 'submitting' | 'submission_unknown' | 'waiting_inference'
+  | 'tracer_submitting' | 'tracer_submission_unknown' | 'waiting_tracer'
   | 'switching' | 'verifying' | 'rolling_back' | 'rollback_verifying' | 'succeeded' | 'failed';
-export interface DeploymentTarget { resource_id: string; model_uri: string; endpoint: string | null }
+export interface DeploymentTarget {
+  resource_id: string;
+  model_uri: string;
+  endpoint: string | null;
+  tracer_resource_id?: string | null;
+}
 export interface DeploymentRecord {
   deployment_id: string;
   project_id: string;
+  mode?: 'paired';
   request?: {rollback_deployment_id?: string | null};
   candidate_id: string | null;
   model_uri: string;
@@ -102,6 +110,7 @@ export interface DeploymentRecord {
   target: DeploymentTarget | null;
   status: DeploymentStatus;
   error: string | null;
+  cleanup_target?: DeploymentTarget | null;
   cleanup_status: 'not_required' | 'pending' | 'released';
   cleanup_error: string | null;
   created_at: string;
@@ -143,14 +152,25 @@ export const advanceDeployment = (id: string, deploymentId: string, options: Req
 
 export const deploymentActive = (record: DeploymentRecord) => !['succeeded', 'failed'].includes(record.status);
 export const deploymentStatusLabel: Record<DeploymentStatus, string> = {
-  submitting: '提交推理资源', submission_unknown: '核对提交结果', waiting_inference: '等待候选推理就绪',
-  switching: '切换 Tracer 上游', verifying: '验证 Tracer 转发', rolling_back: '恢复原模型',
+  submitting: '创建候选 Inference', submission_unknown: '核对候选 Inference 提交结果',
+  waiting_inference: '等待候选 Inference 就绪', tracer_submitting: '创建候选 Tracer',
+  tracer_submission_unknown: '核对候选 Tracer 提交结果', waiting_tracer: '等待候选 Tracer 就绪并验证转发',
+  switching: '更新路由', verifying: '验证 Tracer 转发', rolling_back: '恢复原模型',
   rollback_verifying: '验证回滚后的 Tracer 转发', succeeded: '部署完成', failed: '部署失败',
 };
 
-export function modelSwitchReady(slot: ProjectRuntimeSlot | null): boolean {
-  return slot?.status === 'ready' && !!slot.serving_inference?.resource_id
-    && !!slot.serving_inference.model_uri?.trim();
+type DeploymentRelease = Pick<PublishedGraph, 'publication_mode' | 'release_id' | 'nodes'>;
+
+export function servingModelEnabled(publication: DeploymentRelease | null): boolean {
+  const binding = publication?.nodes.find(node => node.type === 'train')?.inputs.base_model?.binding;
+  return publication?.publication_mode === 'production' && binding?.kind === 'runtime_slot'
+    && binding.name === 'serving_model';
+}
+
+export function modelSwitchReady(publication: DeploymentRelease | null, slot: ProjectRuntimeSlot | null): boolean {
+  return publication?.publication_mode === 'production' && slot?.active_release_id === publication.release_id
+    && slot?.status === 'ready' && !!slot.serving_inference?.resource_id
+    && !!slot.serving_inference.model_uri?.trim() && !!slot.tracer?.resource_id;
 }
 
 export function sameServingModel(left?: string | null, right?: string | null): boolean {
@@ -163,6 +183,7 @@ export function servingDeployment(records: DeploymentRecord[], slot: ProjectRunt
   return records.reduce<DeploymentRecord | undefined>((latest, item) =>
     item.status === 'succeeded' && item.target && serving?.resource_id === item.target.resource_id
       && sameServingModel(serving.model_uri, item.target.model_uri)
+      && (item.mode !== 'paired' || (!!item.target.tracer_resource_id && item.target.tracer_resource_id === slot?.tracer?.resource_id))
       && (!latest || item.updated_at > latest.updated_at) ? item : latest, undefined);
 }
 

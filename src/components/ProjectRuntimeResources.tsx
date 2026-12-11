@@ -85,13 +85,14 @@ function formText(data: FormData, name: string): string {
 }
 
 export function ProjectRuntimeResources({
-  projectId, requestOptions, published, stagingReleaseId, canRunCollectionBatch = false, graphRunActive = false,
+  projectId, requestOptions, published, stagingReleaseId, verifiedServingSlot, canRunCollectionBatch = false, graphRunActive = false,
   onGraphRunStarted, onResourcesReady, onCollectionChanged, onSamplingChanged, onRequestResourceProposal, managerWorkbenchHref, resourceProposalDisabled = false,
 }: {
   projectId: string;
   requestOptions: RequestOptions;
   published: PublishedGraph | null;
   stagingReleaseId?: string | null;
+  verifiedServingSlot?: ProjectRuntimeSlot | null;
   canRunCollectionBatch?: boolean;
   graphRunActive?: boolean;
   onGraphRunStarted?: (id: string, run?: GraphRun) => void;
@@ -104,7 +105,10 @@ export function ProjectRuntimeResources({
 }) {
   const publishedReleaseId = published?.publication_mode === 'production' ? published.release_id : null;
   const releaseId = publishedReleaseId ?? stagingReleaseId;
-  const [slot, setSlot] = useState<ProjectRuntimeSlot | null>(null);
+  const [loadedSlot, setSlot] = useState<ProjectRuntimeSlot | null>(null);
+  const slot = verifiedServingSlot && verifiedServingSlot.active_release_id === releaseId
+    && (!loadedSlot || Date.parse(verifiedServingSlot.updated_at) >= Date.parse(loadedSlot.updated_at))
+    ? verifiedServingSlot : loadedSlot;
   const [simulation, setSimulation] = useState<CollectionSimulation | null>(null);
   const [submittedRun, setSubmittedRun] = useState<GraphRun | null>(null);
   const [demoSeed, setDemoSeed] = useState<CollectionSimulation | null>(null);
@@ -506,8 +510,9 @@ export function ProjectRuntimeResources({
         <p className="mt-2 text-xs font-medium text-slate-600">{modelPreparationPending ? MODEL_PREPARATION_STATUS[modelPreparation.status] : setupPending ? SLOT_STATUS.initializing : matchesRelease ? slotStatusLabel : '资源尚未绑定当前执行方案'}</p>
         <ModelPreparationStatus preparation={modelPreparation} />
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          <ResourceSummary title="在线推理 Inference" id={slot.serving_inference?.resource_id} health={slot.serving_inference?.health} detail={slot.serving_inference?.model_uri} />
-          <ResourceSummary title="轨迹采集 Tracer" id={slot.tracer?.resource_id} health={slot.tracer?.health} detail={slot.tracer?.endpoint} />
+          <ResourceSummary title="在线推理 Inference" id={slot.serving_inference?.resource_id} health={slot.serving_inference?.health}
+            detail={slot.serving_inference?.model_uri} endpoint={slot.serving_inference?.endpoint} />
+          <ResourceSummary title="轨迹采集 Tracer" id={slot.tracer?.resource_id} health={slot.tracer?.health} endpoint={slot.tracer?.endpoint} />
         </div>
         {slot.baseline && <p className="mt-2 break-words text-xs text-slate-600">评测基线 {slot.baseline.dataset_uri} · {Object.entries(slot.baseline.metrics).map(([key, value]) => `${key} ${value}`).join(' · ')}</p>}
         {slot.tracer && slot.serving_inference && <button type="button" disabled={busy !== null || loading} onClick={() => void checkHealth()} className={`${buttonClass} mt-2`}>{busy === 'health' ? '正在检查…' : '检查健康'}</button>}
@@ -555,11 +560,12 @@ export function ProjectRuntimeResources({
   </section>;
 }
 
-function ResourceSummary({title, id, health, detail}: {
+function ResourceSummary({title, id, health, detail, endpoint}: {
   title: string;
   id?: string | null;
   health?: RuntimeResourceHealth;
   detail?: string | null;
+  endpoint?: string | null;
 }) {
   return <article className="min-w-0 rounded border bg-slate-50 p-2 text-xs">
     <div className="flex flex-wrap items-center justify-between gap-1">
@@ -568,6 +574,7 @@ function ResourceSummary({title, id, health, detail}: {
     </div>
     {id && <p className="mt-1 break-all font-mono text-slate-600">{id}</p>}
     {detail && <p className="mt-1 break-all text-slate-500">{detail}</p>}
+    {endpoint && <p className="mt-1 break-all text-slate-500">服务地址 {endpoint}</p>}
     {health?.checked_at && <p className="mt-1 text-slate-500">检查于 {new Date(health.checked_at).toLocaleString()}</p>}
     {health?.message && <p className="mt-1 break-words text-amber-800">{health.message}</p>}
   </article>;

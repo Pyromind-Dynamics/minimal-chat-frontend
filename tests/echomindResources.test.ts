@@ -3,6 +3,29 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
+import type { ProjectRuntimeSlot } from '../src/echomindResources.ts';
+
+test('the resource card displays the verified pair for its own release', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {ProjectRuntimeResources} = await server.ssrLoadModule('/src/components/ProjectRuntimeResources.tsx');
+    const verifiedServingSlot: ProjectRuntimeSlot = {
+      status: 'ready', active_release_id: 'release-a', updated_at: '2026-12-11T06:00:00Z',
+      serving_inference: {resource_id: 'inference-a', endpoint: 'http://inference.invalid', model_uri: '/workspace/full-model',
+        health: {status: 'healthy'}},
+      tracer: {resource_id: 'tracer-a', endpoint: 'http://tracer.invalid', health: {status: 'healthy'},
+        buffer_config: {batch_size: 4, trajectory_buffer_size: 8, time_per_round_seconds: 60, training_save_path: '/workspace/batches'}},
+    };
+    const render = (stagingReleaseId: string) => renderToStaticMarkup(createElement(ProjectRuntimeResources, {
+      projectId: 'project', requestOptions: {}, published: null, stagingReleaseId, verifiedServingSlot,
+    }));
+    assert.match(render('release-a'), /inference-a.*\/workspace\/full-model.*http:\/\/inference\.invalid.*tracer-a.*http:\/\/tracer\.invalid/s);
+    assert.doesNotMatch(render('release-b'), /inference-a|tracer-a/);
+  } finally {
+    await server.close();
+  }
+});
 
 test('resource setup passes an Inference job ID and collection can seal without launching a GraphRun', async t => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},

@@ -105,6 +105,7 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
     assert.doesNotMatch(consolidation, /图片输入/);
     assert.doesNotMatch(consolidation, /让 Agent 生成执行方案/);
     assert.doesNotMatch(consolidation, /确认采用执行方案/);
+    assert.doesNotMatch(consolidation, /type="checkbox"|发布后让新开的 Train 轮次使用/);
 
     const policy = (replay: Record<string, unknown>) => renderToStaticMarkup(createElement(DatasetReplayPolicy, {replay}));
     const fixed = policy({batch_label_source: 'dataset', fixed_validation_path: '/workspace/train-val.jsonl', source_kinds: ['image_directory', 'record_directory']});

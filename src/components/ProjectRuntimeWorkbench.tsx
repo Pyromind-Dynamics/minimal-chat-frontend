@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
 import type { ConversationSnapshot } from '../types';
 import type { ModelEvaluationRecord } from '../echomindOperations';
-import type { CollectionSimulation } from '../echomindResources';
+import type { CollectionSimulation, ProjectRuntimeSlot } from '../echomindResources';
 import type { ProductClient } from '../productClient';
 import { DebugExecutionAdoption } from './DebugExecutionAdoption';
 import { ExecutionPlanConsolidation } from './ExecutionPlanConsolidation';
@@ -99,6 +99,7 @@ export function ProjectRuntimeWorkbench({
   const historyRunId = lineage?.pin ?? '';
   const [openReportId, setOpenReportId] = useState<string | null>(null);
   const [reportCatalog, setReportCatalog] = useState<{reports: ModelEvaluationRecord[]; error: string; loading: boolean} | null>(null);
+  const [verifiedServingSlot, setVerifiedServingSlot] = useState<ProjectRuntimeSlot | null>(null);
   const onReportsChanged = useCallback((reports: ModelEvaluationRecord[], error: string, loading: boolean) => {
     setReportCatalog({reports, error, loading});
   }, []);
@@ -204,7 +205,7 @@ export function ProjectRuntimeWorkbench({
     });
   }, [client, projectId, requestOptions, runs, lineage]);
 
-  const loadProject = useCallback(async (nextProject: FullProjectInfo, epoch = generation.current) => {
+  const loadProject = useCallback(async (nextProject: FullProjectInfo, epoch = generation.current, preserveRunContext = false) => {
     const id = nextProject.project.project_id;
     const frozen = nextProject.project.lifecycle === 'frozen';
     if (generation.current !== epoch) return;
@@ -219,14 +220,15 @@ export function ProjectRuntimeWorkbench({
       if (generation.current !== epoch) return;
       setDraft(nextDraft);
       setPublication(nextPublication);
-      setRunInputs(reconcileRunInputs(nextPublication?.nodes ?? nextDraft?.nodes ?? [], {}));
+      setRunInputs(current => reconcileRunInputs(nextPublication?.nodes ?? nextDraft?.nodes ?? [], preserveRunContext ? current : {}));
     };
     const loadHistory = async () => {
       const nextRuns = await client.listGraphRuns(id, requestOptions);
       if (generation.current !== epoch) return;
       setRuns(nextRuns);
       const firstRun = nextRuns.find(run => ACTIVE_GRAPH_RUN_STATUSES.has(run.status)) ?? nextRuns[0];
-      setSelectedRunId(firstRun?.run_id ?? null);
+      setSelectedRunId(current => preserveRunContext && nextRuns.some(run => run.run_id === current)
+        ? current : firstRun?.run_id ?? null);
     };
     await Promise.all([
       loadContract().catch(failure => {
@@ -250,6 +252,7 @@ export function ProjectRuntimeWorkbench({
     setSelectedRunId(null);
     setOpenReportId(null);
     setReportCatalog(null);
+    setVerifiedServingSlot(null);
     setRunDetails({});
     setCollection(null);
     setSamplingReleaseId(null);
@@ -265,6 +268,19 @@ export function ProjectRuntimeWorkbench({
       generation.current += 1;
     };
   }, [client, loadProject, projectId, requestOptions]);
+
+  useEffect(() => {
+    if (!productionReleaseId || !verifiedServingSlot?.active_release_id
+      || verifiedServingSlot.active_release_id === productionReleaseId) return;
+    const epoch = generation.current;
+    let disposed = false;
+    void client.getProject(projectId, requestOptions).then(nextProject => {
+      if (!disposed && epoch === generation.current) return loadProject(nextProject, epoch, true);
+    }).catch(failure => {
+      if (!disposed && epoch === generation.current) setContractError(messageOf(failure));
+    });
+    return () => { disposed = true; };
+  }, [client, loadProject, projectId, productionReleaseId, requestOptions, verifiedServingSlot]);
 
   useEffect(() => {
     if (busyAction) return;
@@ -604,6 +620,7 @@ export function ProjectRuntimeWorkbench({
         </section>
         <ProjectRuntimeResources key={publication?.release_id ?? resourceReleaseId ?? 'unconfigured'}
           projectId={projectId} requestOptions={requestOptions} published={publication} stagingReleaseId={resourceReleaseId} canRunCollectionBatch graphRunActive={!!activeRun}
+          verifiedServingSlot={verifiedServingSlot}
           onResourcesReady={setReadyResourceReleaseId} onRequestResourceProposal={onRequestResourceProposal} resourceProposalDisabled={resourceProposalDisabled}
           onCollectionChanged={setCollection} onSamplingChanged={pending => {
             if (pending && lineage?.pin) lineage.selectRun('');
@@ -612,7 +629,7 @@ export function ProjectRuntimeWorkbench({
           managerWorkbenchHref={debugRunToAdopt || !loading ? managerWorkbenchHref?.(debugRunToAdopt) : undefined}
           onGraphRunStarted={refreshStartedRun} />
         <ProjectModelOperations key={projectId} projectId={projectId} requestOptions={requestOptions} publication={publication}
-          onReportsChanged={onReportsChanged} onOpenRun={openRunRecord} />
+          onReportsChanged={onReportsChanged} onVerifiedServingSlot={setVerifiedServingSlot} onOpenRun={openRunRecord} />
         {draft && <section aria-label="正式发布" className="min-w-0 rounded-lg border bg-white p-4">
           <h3 className="text-sm font-semibold">正式发布</h3>
           <p className="mt-2 text-xs text-slate-600">{resourcesReady ? 'Inference 和 Tracer 已就绪。发布后可运行一轮采集验收。' : 'Inference 和 Tracer 通过健康检查后，才可以发布。'}</p>

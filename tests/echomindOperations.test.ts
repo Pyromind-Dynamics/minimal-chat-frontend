@@ -93,9 +93,9 @@ test('Project model operations preserve evaluation and manual deployment boundar
       assert.match(html, /必须通过/);
       assert.match(html, /样本通过阈值：0\.7/);
       assert.match(html, /不代表模型上线标准/);
-      assert.doesNotMatch(html, /<button[^>]* disabled=""[^>]*>部署到 Inference/);
-      assert.match(render(candidate({execution_mode: 'debug'})), /<button[^>]* disabled=""[^>]*>部署到 Inference/);
-      assert.match(render(candidate({report_status: 'invalid'})), /<button[^>]* disabled=""[^>]*>部署到 Inference/);
+      assert.doesNotMatch(html, /<button[^>]* disabled=""[^>]*>在模型切换中选择/);
+      assert.match(render(candidate({execution_mode: 'debug'})), /<button[^>]* disabled=""[^>]*>在模型切换中选择/);
+      assert.match(render(candidate({report_status: 'invalid'})), /<button[^>]* disabled=""[^>]*>在模型切换中选择/);
     });
 
     await t.test('checkpoint siblings retain separate labels and successful models remain deployable', async () => {
@@ -115,7 +115,7 @@ test('Project model operations preserve evaluation and manual deployment boundar
       assert.equal(deployable(completed), true);
       assert.equal(readableReport(completed), true);
       assert.match(render(completed), /第 1 轮 · checkpoint-55/);
-      assert.doesNotMatch(render(completed), /<button[^>]* disabled=""[^>]*>部署到 Inference/);
+      assert.doesNotMatch(render(completed), /<button[^>]* disabled=""[^>]*>在模型切换中选择/);
       assert.match(render(failed), /第 1 轮 · checkpoint-95/);
       assert.match(render(failed), /评测失败/);
       assert.match(render(failed), /<button[^>]* disabled=""[^>]*>读取评测报告/);
@@ -136,6 +136,9 @@ test('Project model operations preserve evaluation and manual deployment boundar
       const slot: ProjectRuntimeSlot = {
         status: 'ready', updated_at: '2026-12-11T06:00:00Z', active_release_id: 'release-a',
         serving_inference: {resource_id: 'serving-a', model_uri: currentUri, health: {status: 'healthy'}},
+        tracer: {resource_id: 'tracer-a', health: {status: 'healthy'}, buffer_config: {
+          batch_size: 4, trajectory_buffer_size: 8, time_per_round_seconds: 60, training_save_path: '/workspace/batches',
+        }},
       };
       const served: DeploymentRecord = {
         deployment_id: 'deploy-a', project_id: 'project-a', candidate_id: 'previously-selected', model_uri: currentUri,
@@ -157,17 +160,53 @@ test('Project model operations preserve evaluation and manual deployment boundar
       const html = render();
       assert.match(html, /aria-label="模型切换"/);
       assert.match(html, /下一轮 Train 基模.*当前发布版本已绑定线上模型/s);
+      assert.match(html, /当前 Tracer 实例 tracer-a/);
+      assert.match(html, /新开 Train 轮次使用激活模型的完整权重/);
+      assert.match(html, /平台激活候选资源组并关闭旧资源.*验证失败时保留当前资源组，并关闭候选资源/s);
+      assert.match(html, /直接连接平台实例的客户端可在「常驻资源」查看激活后的新地址/);
       assert.match(html, /checkpoint-55.*eval-55-record.*pass_rate/s);
       assert.doesNotMatch(html, /checkpoint-95|incomplete-95-record/);
       assert.match(render({slot: {...slot, active_release_id: 'other'}}), /等待运行资源绑定到该版本/);
-      assert.match(render({publication: publication({kind: 'literal', value: '/workspace/models/fixed'})}),
-        /下一轮 Train 基模.*\/workspace\/models\/fixed.*模型切换更新 Inference/s);
-      assert.match(render({choice: {rollback_deployment_id: served.deployment_id}}), /\/workspace\/models\/old.*确认回滚/s);
-      assert.match(render({activeDeployment: {...served, status: 'verifying'}}), /<button[^>]* disabled=""[^>]*>确认切换/);
+      const legacyRelease = publication({kind: 'literal', value: '/workspace/models/fixed'});
+      const legacy = render({publication: legacyRelease});
+      assert.match(legacy, /下一轮 Train 基模.*\/workspace\/models\/fixed.*新开轮次会使用激活模型的完整权重/s);
+      assert.doesNotMatch(legacy, /重开开发态|启用执行方案中的线上模型绑定/);
+      assert.doesNotMatch(legacy, /<select[^>]*id="model-switch-candidate"[^>]* disabled=""/);
+      assert.match(legacy, /checkpoint-55.*\/workspace\/models\/merged-a.*pass_rate/s);
+      assert.doesNotMatch(legacy, /<button[^>]* disabled=""[^>]*>确认切换/);
+      assert.doesNotMatch(legacy, /<button[^>]* disabled=""[^>]*>回滚到本次部署前版本/);
+      assert.match(render({choice: {rollback_deployment_id: served.deployment_id}}), /\/workspace\/models\/old.*创建一组新的候选 Inference 和 Tracer.*确认回滚/s);
+      assert.doesNotMatch(render({publication: legacyRelease, choice: {rollback_deployment_id: served.deployment_id}}),
+        /<button[^>]* disabled=""[^>]*>确认回滚/);
+      assert.match(render({publication: {...legacyRelease, publication_mode: 'debug'}}),
+        /正式发布后可确认切换.*<button[^>]* disabled=""[^>]*>确认切换/s);
+      const active = render({activeDeployment: {...served, status: 'verifying'}});
+      assert.match(active, /<select[^>]*id="model-switch-candidate"[^>]* disabled=""/);
+      assert.match(active, /<button[^>]* disabled=""[^>]*>确认切换/);
       const degraded = render({slot: {...slot, status: 'degraded', error: 'Tracer 等待恢复'}});
       assert.match(degraded, /等待运行资源就绪后可确认切换/);
       assert.match(degraded, /Tracer 等待恢复/);
+      assert.doesNotMatch(degraded, /<select[^>]*id="model-switch-candidate"[^>]* disabled=""/);
       assert.match(degraded, /<button[^>]* disabled=""[^>]*>确认切换/);
+      const servingPreview = render({candidates: [{...selected, deployment_model_uri: currentUri}]});
+      assert.match(servingPreview, /所选模型当前正在提供 Inference 服务/);
+      assert.match(servingPreview, /<button[^>]* disabled=""[^>]*>确认切换/);
+
+      const target = {resource_id: 'serving-a', model_uri: currentUri, endpoint: null, tracer_resource_id: 'tracer-a'};
+      const previous = {...served.previous, tracer_resource_id: 'previous-tracer'};
+      const success: DeploymentRecord = {...served, mode: 'paired', target, previous,
+        cleanup_target: previous, cleanup_status: 'pending'};
+      assert.equal(servingDeployment([success], slot), success);
+      assert.equal(servingDeployment([{...success, target: {...target, tracer_resource_id: 'drifted'}}], slot), undefined);
+      assert.match(render({history: [success]}), /旧资源待关闭.*清理对象 Inference serving-base.*清理对象 Tracer previous-tracer/s);
+      const candidatePair = {...target, resource_id: 'candidate-inference', tracer_resource_id: 'candidate-tracer'};
+      const waiting: DeploymentRecord = {...success, status: 'waiting_tracer', target: candidatePair,
+        cleanup_target: null, cleanup_status: 'not_required'};
+      assert.match(render({activeDeployment: waiting}), /等待候选 Tracer 就绪并验证转发.*候选 Inference candidate-inference.*候选 Tracer candidate-tracer/s);
+      const failed: DeploymentRecord = {...waiting, status: 'failed', error: '转发未通过',
+        cleanup_target: candidatePair, cleanup_status: 'released'};
+      assert.match(render({history: [failed]}), /转发未通过.*候选资源已关闭.*清理对象 Inference candidate-inference.*清理对象 Tracer candidate-tracer/s);
+      assert.match(render({history: [{...served, status: 'failed', cleanup_status: 'released'}]}), /失败候选资源已关闭/);
     });
 
     await t.test('case details preserve the reference and failed rubric without interpreting model output as HTML', async () => {

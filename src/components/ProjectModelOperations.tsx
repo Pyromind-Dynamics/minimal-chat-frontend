@@ -7,7 +7,7 @@ import { getRuntimeSlot, type ProjectRuntimeSlot } from '../echomindResources';
 import {
   candidateLabel, comparable, deployable, deploymentActive, deploymentHistory,
   formatModelMetric, modelReports, modelSwitchReady, rankCandidates, readableReport, refreshModelReport,
-  sameServingModel, servingDeployment, startDeployment, type DeploymentRecord, type ModelEvaluationRecord,
+  servingDeployment, startDeployment, type DeploymentRecord, type ModelEvaluationRecord,
 } from '../echomindOperations';
 
 const button = 'rounded border bg-white px-3 py-1.5 text-xs disabled:opacity-40';
@@ -17,9 +17,10 @@ const checkpointLabels = {waiting: '等待评测', running: '正在评测', comp
 const reportVersion = (item: ModelEvaluationRecord) => `${item.candidate_id}:${item.checkpoint_attempt ?? 0}:${item.metrics_uri ?? item.report_uri ?? ''}`;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function ProjectModelOperations({ projectId, requestOptions, publication, onOpenRun, onReportsChanged }: {
+export function ProjectModelOperations({ projectId, requestOptions, publication, onOpenRun, onReportsChanged, onVerifiedServingSlot }: {
   projectId: string; requestOptions: RequestOptions; publication: PublishedGraph | null; onOpenRun: (runId: string) => void;
   onReportsChanged?: (reports: ModelEvaluationRecord[], error: string, loading: boolean) => void;
+  onVerifiedServingSlot?: (slot: ProjectRuntimeSlot) => void;
 }) {
   const [candidates, setCandidates] = useState<ModelEvaluationRecord[]>([]);
   const [deployments, setDeployments] = useState<DeploymentRecord[]>([]);
@@ -52,9 +53,13 @@ export function ProjectModelOperations({ projectId, requestOptions, publication,
     else nextErrors.deployments = messageOf(history.reason);
     if (resources.status === 'fulfilled') setSlot(resources.value);
     else { setSlot(null); nextErrors.resources = messageOf(resources.reason); }
+    if (history.status === 'fulfilled' && resources.status === 'fulfilled' && resources.value
+      && servingDeployment(history.value, resources.value)?.mode === 'paired') {
+      onVerifiedServingSlot?.(resources.value);
+    }
     setErrors(current => ({...current, reports: '', deployments: '', resources: '', ...nextErrors}));
     setLoading(false);
-  }, [projectId, requestOptions]);
+  }, [projectId, requestOptions, onVerifiedServingSlot]);
 
   useEffect(() => {
     generation.current += 1;
@@ -108,14 +113,13 @@ export function ProjectModelOperations({ projectId, requestOptions, publication,
   const activeDeployment = deployments.find(deploymentActive);
   const currentDeployment = servingDeployment(deployments, slot);
   const switchReadError = [errors.resources, errors.deployments].filter(Boolean).join(' · ');
-  const serving = slot?.serving_inference;
   const groups = [...new Set(candidates.flatMap(item => item.comparison_group ? [item.comparison_group] : []))];
   const metrics = [...new Set(candidates.flatMap(item => Object.keys(item.metrics)))].sort();
   const visible = group ? rankCandidates(candidates, group, metric, ascending) : candidates;
   const compared = selected.map(id => candidates.find(item => item.candidate_id === id)).filter((item): item is ModelEvaluationRecord => !!item);
   const canCompare = compared.length === 2 && comparable(compared[0], compared[1]);
   async function deploy() {
-    if (!deploymentChoice || !modelSwitchReady(slot) || activeDeployment || switchReadError) return;
+    if (!deploymentChoice || !modelSwitchReady(publication, slot) || activeDeployment || switchReadError) return;
     const epoch = generation.current;
     const choice = deploymentChoice;
     const key = JSON.stringify(choice);
@@ -158,8 +162,6 @@ export function ProjectModelOperations({ projectId, requestOptions, publication,
       <div className="space-y-3">{visible.map(candidate => <ModelReportCard key={candidate.candidate_id} candidate={candidate}
         selected={selected.includes(candidate.candidate_id)} current={currentDeployment?.candidate_id === candidate.candidate_id}
         busy={!!busy || !!activeDeployment} error={errors[candidate.candidate_id]}
-        switchDisabled={!!switchReadError || !modelSwitchReady(slot)
-          || sameServingModel(serving?.model_uri, candidate.deployment_model_uri)}
         onSelect={() => setSelected(current => current.includes(candidate.candidate_id) ? current.filter(id => id !== candidate.candidate_id) : [...current.slice(-1), candidate.candidate_id])}
         onRead={() => void act('read-report', () => readReport(candidate.candidate_id))}
         onView={() => setOpenReport(candidate.candidate_id)}
@@ -182,8 +184,8 @@ export function ProjectModelOperations({ projectId, requestOptions, publication,
   </>;
 }
 
-export function ModelReportCard({candidate, selected, current, busy, error, switchDisabled, onSelect, onRead, onRun, onDeploy, onView}: {
-  candidate: ModelEvaluationRecord; selected: boolean; current: boolean; busy: boolean; error?: string; switchDisabled?: boolean;
+export function ModelReportCard({candidate, selected, current, busy, error, onSelect, onRead, onRun, onDeploy, onView}: {
+  candidate: ModelEvaluationRecord; selected: boolean; current: boolean; busy: boolean; error?: string;
   onSelect: () => void; onRead: () => void; onRun: () => void; onDeploy: () => void;
   onView?: () => void;
 }) {
@@ -213,7 +215,7 @@ export function ModelReportCard({candidate, selected, current, busy, error, swit
       <button className={button} disabled={busy || !readableReport(candidate)} onClick={onRead}>读取评测报告</button>
       {onView && <button className={button} disabled={!readableReport(candidate) || candidate.report_status === 'pending'} onClick={onView}>查看报告与样本</button>}
       <button className={button} onClick={onRun}>查看执行记录</button>
-      <button className={button} disabled={busy || current || switchDisabled || !deployable(candidate)} onClick={onDeploy}>部署到 Inference</button>
+      <button className={button} disabled={busy || !deployable(candidate)} onClick={onDeploy}>在模型切换中选择</button>
     </div>
     {!deployable(candidate) && <p className="mt-2 text-slate-500">只有已验证的生产评测报告和完整模型产物可用于部署。</p>}
   </article>;
