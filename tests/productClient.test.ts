@@ -232,6 +232,13 @@ test('workbench client exposes conversation, project, publication, and graph-run
     await client.generateConsolidation('original', {}, {}, undefined, undefined, true);
     assert.deepEqual(JSON.parse(fetch.mock.calls[0].arguments[1].body), {task_ids: {}, background: true});
     fetch.mock.resetCalls();
+    await client.compileConsolidation('original', taskIds, {}, undefined, true);
+    await client.generateConsolidation('original', taskIds, {}, 'retry-job', undefined, true, false);
+    assert.deepEqual(fetch.mock.calls.map(call => JSON.parse(call.arguments[1].body)), [
+      {task_ids: taskIds, follow_serving_model: true},
+      {task_ids: taskIds, retry_command_id: 'retry-job', background: true, follow_serving_model: false},
+    ]);
+    fetch.mock.resetCalls();
     const dashboardScope = {project_node_id: 'train/id', run_id: 'run/id', report_version_id: 'report/id'};
     const direction = '  突出 loss 趋势\n保留原始指标  ';
     await client.requestDashboardAuthoring('project/id', dashboardScope, direction, 'request-1', {});

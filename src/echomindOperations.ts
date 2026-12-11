@@ -1,5 +1,6 @@
 import { productBlobRequest, productRequest, type RequestOptions } from './api';
 import { BACKEND_URL } from './config';
+import type { ProjectRuntimeSlot } from './echomindResources';
 
 export interface EvaluationRubric {
   name: string;
@@ -143,9 +144,27 @@ export const advanceDeployment = (id: string, deploymentId: string, options: Req
 export const deploymentActive = (record: DeploymentRecord) => !['succeeded', 'failed'].includes(record.status);
 export const deploymentStatusLabel: Record<DeploymentStatus, string> = {
   submitting: '提交推理资源', submission_unknown: '核对提交结果', waiting_inference: '等待候选推理就绪',
-  switching: '切换 Tracer 上游', verifying: '验证实际流量', rolling_back: '恢复原模型',
-  rollback_verifying: '验证回滚结果', succeeded: '部署完成', failed: '部署失败',
+  switching: '切换 Tracer 上游', verifying: '验证 Tracer 转发', rolling_back: '恢复原模型',
+  rollback_verifying: '验证回滚后的 Tracer 转发', succeeded: '部署完成', failed: '部署失败',
 };
+
+export function modelSwitchReady(slot: ProjectRuntimeSlot | null): boolean {
+  return slot?.status === 'ready' && !!slot.serving_inference?.resource_id
+    && !!slot.serving_inference.model_uri?.trim();
+}
+
+export function sameServingModel(left?: string | null, right?: string | null): boolean {
+  const path = (value?: string | null) => value?.trim().replace(/\/+$/, '');
+  return !!path(left) && path(left) === path(right);
+}
+
+export function servingDeployment(records: DeploymentRecord[], slot: ProjectRuntimeSlot | null) {
+  const serving = slot?.serving_inference;
+  return records.reduce<DeploymentRecord | undefined>((latest, item) =>
+    item.status === 'succeeded' && item.target && serving?.resource_id === item.target.resource_id
+      && sameServingModel(serving.model_uri, item.target.model_uri)
+      && (!latest || item.updated_at > latest.updated_at) ? item : latest, undefined);
+}
 
 export function comparable(left: ModelEvaluationRecord, right: ModelEvaluationRecord): boolean {
   return hasComparisonEvidence(left) && hasComparisonEvidence(right)
@@ -177,6 +196,10 @@ function evaluationCompleted(candidate: ModelEvaluationRecord): boolean {
 export function candidateLabel(candidate: ModelEvaluationRecord): string {
   return `第 ${candidate.round_no} 轮 · ${candidate.checkpoint_step == null
     ? candidate.candidate_id.slice(0, 8) : `checkpoint-${candidate.checkpoint_step}`}`;
+}
+
+export function formatModelMetric(value: number | undefined): string {
+  return value === undefined ? '—' : Number.isInteger(value) ? String(value) : value.toFixed(4);
 }
 
 export function readableReport(candidate: ModelEvaluationRecord): boolean {

@@ -141,6 +141,7 @@ export interface ConsolidationReview {
   };
   proposal_path: string;
   proposal_sha256: string | null;
+  follow_serving_model?: boolean;
   draft: RuntimeContractUpgradeDraft | null;
   issue: string | null;
   blockers?: Array<{stage: ConsolidationStage; code: string; message: string}>;
@@ -418,6 +419,12 @@ export interface GraphRun {
   execution_mode?: 'debug' | 'published';
   source_tracer_resource_id?: string | null;
   source_batch_id?: string | null;
+  training_base?: {
+    model_uri: string;
+    inference_resource_id: string;
+    deployment_id?: string | null;
+    candidate_id?: string | null;
+  } | null;
   status: GraphRunStatus;
   outcome?: GraphRunOutcome | null;
   inputs: Record<string, unknown>;
@@ -495,6 +502,7 @@ export function collectRunInputs(nodes: ProjectNode[]): RunInputDefinition[] {
       if ((binding.kind !== 'run_input' && binding.kind !== 'runtime_slot') || !binding.name) {
         continue;
       }
+      if (binding.kind === 'runtime_slot' && binding.name === 'serving_model') continue;
       const existing = definitions.get(binding.name) ?? {
         name: binding.name,
         artifactType: input.artifact_type,

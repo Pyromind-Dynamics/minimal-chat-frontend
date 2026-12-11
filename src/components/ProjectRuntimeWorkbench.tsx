@@ -611,7 +611,7 @@ export function ProjectRuntimeWorkbench({
           }}
           managerWorkbenchHref={debugRunToAdopt || !loading ? managerWorkbenchHref?.(debugRunToAdopt) : undefined}
           onGraphRunStarted={refreshStartedRun} />
-        <ProjectModelOperations key={projectId} projectId={projectId} requestOptions={requestOptions}
+        <ProjectModelOperations key={projectId} projectId={projectId} requestOptions={requestOptions} publication={publication}
           onReportsChanged={onReportsChanged} onOpenRun={openRunRecord} />
         {draft && <section aria-label="正式发布" className="min-w-0 rounded-lg border bg-white p-4">
           <h3 className="text-sm font-semibold">正式发布</h3>
@@ -638,7 +638,7 @@ function NodeContractCard({ node }: { node: RuntimeContractUpgradeDraft['nodes']
   </article>;
 }
 
-function RunDetail({
+export function RunDetail({
   detail,
   busy,
   onAdvance,
@@ -690,6 +690,12 @@ function RunDetail({
         {active && <button type="button" disabled={busy} onClick={onCancel} className="rounded border border-red-200 px-2.5 py-1.5 text-[11px] text-red-700 disabled:opacity-40">取消</button>}
       </div>
     </div>
+    {run.training_base && <dl aria-label="本轮训练基模" className="mt-3 space-y-1 rounded border bg-slate-50 p-3 text-xs">
+      <InfoRow label="启动时基模" value={run.training_base.model_uri} mono />
+      <InfoRow label="启动时 Inference" value={run.training_base.inference_resource_id} mono />
+      {run.training_base.deployment_id && <InfoRow label="部署记录" value={run.training_base.deployment_id} mono />}
+      {run.training_base.candidate_id && <InfoRow label="候选模型" value={run.training_base.candidate_id} mono />}
+    </dl>}
     {run.failure && <p role="alert" className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">{run.failure.category}: {run.failure.message}</p>}
     {repairing && <div className="mt-2 rounded border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
       {repairError ? <>

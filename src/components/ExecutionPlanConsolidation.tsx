@@ -92,6 +92,7 @@ interface GenerationRequest {
   taskIds: ConsolidationTaskIds;
   reviewOnly: boolean;
   retryCommandId?: string;
+  followServingModel?: boolean;
 }
 
 function savedRequest(key: string): GenerationRequest | null {
@@ -100,9 +101,9 @@ function savedRequest(key: string): GenerationRequest | null {
   } catch { return null; }
 }
 
-function remember(key: string, taskIds: ConsolidationTaskIds | null) {
+function remember(key: string, taskIds: ConsolidationTaskIds | null, followServingModel?: boolean) {
   try {
-    if (taskIds) sessionStorage.setItem(key, JSON.stringify({taskIds, reviewOnly: true}));
+    if (taskIds) sessionStorage.setItem(key, JSON.stringify({taskIds, reviewOnly: true, followServingModel}));
     else sessionStorage.removeItem(key);
   } catch { /* Generation can continue when browser storage is disabled. */ }
 }
@@ -144,6 +145,7 @@ interface Props {
 export function ExecutionPlanConsolidation({ client, projectId, storageKey, options, disabled, externalTasks, onApply, renderDraft }: Props) {
   const [request, setRequest] = useState<GenerationRequest | null>(() => savedRequest(storageKey));
   const [taskIds, setTaskIds] = useState<ConsolidationTaskIds>(request?.taskIds ?? {});
+  const [followServingModel, setFollowServingModel] = useState(request?.followServingModel ?? true);
   const [generatedReview, setReview] = useState<ConsolidationReview | null>(null);
   const [repair, setRepair] = useState<ConsolidationGeneration['repair']>(null);
   const [applying, setApplying] = useState(false);
@@ -193,18 +195,19 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
     const controller = new AbortController();
     let selected = request.taskIds;
     let retryId = request.retryCommandId;
+    const followServing = request.followServingModel;
     async function check() {
       try {
         const result = requestMode === 'review'
           ? {review: await client.reviewConsolidation(projectId, selected, options, true), repair: null}
-          : await client.generateConsolidation(projectId, selected, options, retryId, controller.signal, requestMode === 'background');
+          : await client.generateConsolidation(projectId, selected, options, retryId, controller.signal, requestMode === 'background', followServing);
         if (controller.signal.aborted) return;
         retryId = undefined;
         selected = Object.fromEntries(STAGES.map(stage => [stage, result.review.context.evidence[stage].task_id]));
         setTaskIds(selected);
         setReview(result.review);
         setRepair(result.repair);
-        remember(storageKey, selected);
+        remember(storageKey, selected, result.review.follow_serving_model ?? followServing);
         if (requestMode === 'generate' && (result.repair?.status === 'working' || result.repair?.status === 'needs_input')) {
           timer = setTimeout(() => void check(), 8_000);
         } else {
@@ -224,6 +227,13 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
   const visibleGoalState = selectionDirty || request && !request.reviewOnly ? null : goalState;
   const currentJob = visibleGoalState ? latestGraphConsolidationJob(visibleGoalState) : null;
   const review = currentJob ? currentJob.review ?? null : generatedReview;
+  const reviewedTrain = review?.draft?.nodes.find(node => node.type === 'train');
+  const reviewedBinding = reviewedTrain?.inputs.base_model?.binding;
+  const reviewedFollow = review?.follow_serving_model ?? (review?.draft
+    ? reviewedTrain?.config.follow_serving_model === true
+      || (reviewedBinding?.kind === 'runtime_slot' && reviewedBinding.name === 'serving_model')
+    : undefined);
+  const selectedFollow = reviewedFollow ?? followServingModel;
   const blocked = disabled || !!request || applying || !!currentJob && ACTIVE_JOB_STATES.has(currentJob.status);
   const source = review?.context.source_batch ?? review?.context.image_directory;
   const canApply = canApplyConsolidation(review) && (currentJob ? currentJob.status === 'ready' : !repair);
@@ -231,9 +241,9 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
     : repair?.status === 'blocked' && repair.command_id || undefined;
   const start = () => {
     if (blocked) return;
-    const next = {taskIds, reviewOnly: false, retryCommandId};
+    const next = {taskIds, reviewOnly: false, retryCommandId, followServingModel: selectedFollow};
     setSelectionDirty(false);
-    remember(storageKey, taskIds);
+    remember(storageKey, taskIds, selectedFollow);
     setError('');
     setGoalState(null);
     setReview(null);
@@ -267,6 +277,13 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
       if (mounted.current) setApplying(false);
     }
   };
+  const clearReview = () => {
+    remember(storageKey, null);
+    setSelectionDirty(true);
+    setReview(null);
+    setRepair(null);
+    setError('');
+  };
 
   return <section aria-label="研发成果转执行方案" className="mt-4 space-y-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
     <h4 className="text-sm font-semibold">从研发成果生成执行方案</h4>
@@ -274,18 +291,21 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
       requestLabel={request && !review && !repair ? request.reviewOnly ? '正在读取审阅结果' : disabled ? '等待当前操作完成' : '正在核对研发记录和产物' : undefined}
       canApply={!!canApply} disabled={controlling || applying} onControl={(job, action) => void controlJob(job, action)} />
     {progressError && <p role="alert" className="text-xs text-red-800">{progressError}</p>}
+    <label className="flex items-start gap-2 text-xs text-slate-700">
+      <input type="checkbox" className="mt-0.5" checked={selectedFollow} disabled={blocked} onChange={event => {
+        setFollowServingModel(event.target.checked);
+        clearReview();
+      }} />
+      <span>发布后让新开的 Train 轮次使用通过 Tracer 转发验证的 Inference 模型</span>
+    </label>
     <details className="text-xs">
       <summary className="cursor-pointer text-slate-700">指定研发任务 ID</summary>
       <div className="mt-2 grid gap-2 sm:grid-cols-3">
         {STAGES.map(stage => <label key={stage}>{LABELS[stage]}
           <input disabled={blocked} inputMode="numeric" placeholder="自动选择" value={taskIds[stage] ?? ''}
             onChange={event => {
-              remember(storageKey, null);
-              setSelectionDirty(true);
               setTaskIds({...taskIds, [stage]: event.target.value});
-              setReview(null);
-              setRepair(null);
-              setError('');
+              clearReview();
             }} className="mt-1 block w-full rounded border bg-white p-1.5" />
         </label>)}
       </div>
@@ -293,7 +313,9 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
     {review && <dl className="space-y-1 break-all text-xs text-slate-700">
       <div><dt className="font-medium">Dataset 本轮输入</dt><dd>{source ?? '未记录'}</dd></div>
       {review.assets?.dataset_replay && <DatasetReplayPolicy replay={review.assets.dataset_replay} />}
-      <div><dt className="font-medium">Train 基础模型</dt><dd>{review.context.base_model}</dd></div>
+      <div><dt className="font-medium">研发 Train 基模</dt><dd>{review.context.base_model}</dd></div>
+      {review.draft && <div><dt className="font-medium">发布后 Train 基模</dt>
+        <dd>{reviewedFollow ? '跟随通过 Tracer 转发验证的 Inference 模型' : '沿用执行方案的固定基模'}</dd></div>}
       <div><dt className="font-medium">Eval 固定评测集</dt><dd>{review.context.validation_dataset}</dd></div>
     </dl>}
     {error && <p role="alert" className="text-xs text-red-800">{error}</p>}

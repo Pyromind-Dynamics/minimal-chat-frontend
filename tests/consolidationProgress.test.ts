@@ -57,6 +57,8 @@ test('reopening an interrupted generation reads the same task selection without 
   const restored = restoreConsolidationRequest(JSON.stringify({taskIds, reviewOnly: false, retryCommandId: 'old-attempt'}));
   assert.ok(restored);
   assert.deepEqual(restored, {taskIds, reviewOnly: true});
+  assert.deepEqual(restoreConsolidationRequest(JSON.stringify({taskIds, reviewOnly: false, followServingModel: false})),
+    {taskIds, reviewOnly: true, followServingModel: false});
   assert.equal(consolidationRequestMode(restored.reviewOnly, null, false), 'review');
   assert.equal(consolidationRequestMode(restored.reviewOnly, false, false), 'review');
   assert.equal(consolidationRequestMode(restored.reviewOnly, true, true), 'review');

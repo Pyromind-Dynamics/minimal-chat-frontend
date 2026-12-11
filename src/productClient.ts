@@ -83,21 +83,23 @@ export function createProductClient(path: string) {
       productRequest<{ command_id: string; proposal_path: string }>(`${projectBase(projectId)}/runtime-contract/consolidation`, {
         method: 'POST', body: JSON.stringify({ task_ids: taskIds, review_note: reviewNote }),
       }, options),
-    compileConsolidation: (projectId: string, taskIds: ConsolidationTaskIds, options: RequestOptions, recipePath?: string) => {
+    compileConsolidation: (projectId: string, taskIds: ConsolidationTaskIds, options: RequestOptions, recipePath?: string, followServingModel?: boolean) => {
       const selected = Object.fromEntries(
         Object.entries(taskIds).map(([stage, id]) => [stage, id.trim()]).filter(([, id]) => id),
       );
       return productRequest<ConsolidationReview>(`${projectBase(projectId)}/runtime-contract/consolidation/compile`, {
-        method: 'POST', body: JSON.stringify({ task_ids: selected, recipe_path: recipePath?.trim() || undefined }),
+        method: 'POST', body: JSON.stringify({ task_ids: selected, recipe_path: recipePath?.trim() || undefined,
+          ...(followServingModel === undefined ? {} : {follow_serving_model: followServingModel}) }),
       }, options);
     },
-    generateConsolidation: (projectId: string, taskIds: ConsolidationTaskIds, options: RequestOptions, retryCommandId?: string, signal?: AbortSignal, background = false) => {
+    generateConsolidation: (projectId: string, taskIds: ConsolidationTaskIds, options: RequestOptions, retryCommandId?: string, signal?: AbortSignal, background = false, followServingModel?: boolean) => {
       const selected = Object.fromEntries(
         Object.entries(taskIds).map(([stage, id]) => [stage, id.trim()]).filter(([, id]) => id),
       );
       const timeout = AbortSignal.timeout(CONSOLIDATION_TIMEOUT_MS);
       return productRequest<ConsolidationGeneration>(`${projectBase(projectId)}/runtime-contract/consolidation/generate`, {
-        method: 'POST', body: JSON.stringify({ task_ids: selected, retry_command_id: retryCommandId, ...(background ? {background: true} : {}) }),
+        method: 'POST', body: JSON.stringify({ task_ids: selected, retry_command_id: retryCommandId, ...(background ? {background: true} : {}),
+          ...(followServingModel === undefined ? {} : {follow_serving_model: followServingModel}) }),
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       }, options);
     },

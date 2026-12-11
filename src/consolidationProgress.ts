@@ -9,13 +9,17 @@ export function canApplyConsolidation(review: ConsolidationReview | null | undef
     && CONSOLIDATION_STAGES.every(stage => review.stages?.some(row => row.stage === stage && row.status === 'ready'));
 }
 
-export function restoreConsolidationRequest(serialized: string | null): {taskIds: ConsolidationTaskIds; reviewOnly: true} | null {
+export function restoreConsolidationRequest(serialized: string | null): {
+  taskIds: ConsolidationTaskIds; reviewOnly: true; followServingModel?: boolean;
+} | null {
   try {
     const saved = JSON.parse(serialized ?? 'null');
     if (!saved || typeof saved.reviewOnly !== 'boolean' || !saved.taskIds
       || typeof saved.taskIds !== 'object' || Array.isArray(saved.taskIds)
+      || (saved.followServingModel !== undefined && typeof saved.followServingModel !== 'boolean')
       || !Object.entries(saved.taskIds).every(([stage, id]) => CONSOLIDATION_STAGES.some(name => name === stage) && typeof id === 'string')) return null;
-    return {taskIds: saved.taskIds, reviewOnly: true};
+    return {taskIds: saved.taskIds, reviewOnly: true,
+      ...(saved.followServingModel === undefined ? {} : {followServingModel: saved.followServingModel})};
   } catch {
     return null;
   }

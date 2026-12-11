@@ -80,7 +80,7 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
     appType: 'custom',
   });
   try {
-    const { ProjectRuntimeWorkbench } = await server.ssrLoadModule('/src/components/ProjectRuntimeWorkbench.tsx');
+    const { ProjectRuntimeWorkbench, RunDetail } = await server.ssrLoadModule('/src/components/ProjectRuntimeWorkbench.tsx');
     const { collectRunInputs, reconcileRunInputs } = await server.ssrLoadModule('/src/echomindRuntime.ts');
     const html = renderToStaticMarkup(createElement(ProjectRuntimeWorkbench, {
       client: {},
@@ -188,6 +188,37 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
         base_model: '',
       },
     );
+    const train = nodes[1];
+    const modelInput = train.inputs.base_model;
+    const servingNodes = [dataset, {
+      ...train,
+      inputs: {
+        base_model: {...modelInput, binding: {kind: 'runtime_slot', name: 'serving_model'}},
+        legacy: {...modelInput, binding: {kind: 'runtime_slot', name: 'legacy_model'}},
+      },
+    }];
+    assert.deepEqual(collectRunInputs(servingNodes).map(input => input.name), ['data', 'legacy_model']);
+    assert.deepEqual(reconcileRunInputs(servingNodes, {
+      data: '/workspace/batch', serving_model: '/workspace/stale', legacy_model: '/workspace/legacy',
+    }), {data: '/workspace/batch', legacy_model: '/workspace/legacy'});
+    assert.deepEqual(collectRunInputs([{...train, inputs: {
+      base_model: {...modelInput, binding: {kind: 'run_input', name: 'serving_model'}},
+    }}]).map(input => input.name), ['serving_model']);
+
+    const run: GraphRun = {
+      schema_version: 1, run_id: 'historical-run', project_id: 'source-project', release_id: 'release',
+      release_digest: 'digest', round_no: 1, request_id: 'request', trigger: 'manual', status: 'succeeded',
+      inputs: {}, current_stage_ids: [], promotion_result: {}, created_at: '2026-12-11T00:00:00Z',
+    };
+    const renderRun = (training_base?: GraphRun['training_base']) => renderToStaticMarkup(createElement(RunDetail, {
+      detail: {run: {...run, training_base}, stage_runs: [], task_runs: []}, busy: false,
+      onAdvance() {}, onPause() {}, onResume() {}, onRetry() {}, onCancel() {}, onRepair() {},
+      repairing: false, repairProposal: null, repairError: null, onRefreshRepair() {}, onReviseRepair() {}, onRepairDebug() {},
+    }));
+    assert.doesNotMatch(renderRun(), /本轮训练基模/);
+    assert.match(renderRun({model_uri: '/workspace/frozen-base', inference_resource_id: 'inference-at-start',
+      deployment_id: 'deploy-at-start', candidate_id: 'candidate-at-start'}),
+    /本轮训练基模.*\/workspace\/frozen-base.*inference-at-start.*deploy-at-start.*candidate-at-start/s);
   } finally {
     await server.close();
   }

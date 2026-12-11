@@ -3,7 +3,9 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import type { ModelEvaluationRecord } from '../src/echomindOperations.ts';
+import type { DeploymentRecord, ModelEvaluationRecord } from '../src/echomindOperations.ts';
+import type { ProjectRuntimeSlot } from '../src/echomindResources.ts';
+import type { ProjectNodeInputBinding, PublishedGraph } from '../src/echomindRuntime.ts';
 
 function candidate(overrides: Partial<ModelEvaluationRecord> = {}): ModelEvaluationRecord {
   return {
@@ -119,6 +121,53 @@ test('Project model operations preserve evaluation and manual deployment boundar
       assert.match(render(failed), /<button[^>]* disabled=""[^>]*>读取评测报告/);
       assert.equal(readableReport(failed), false);
       assert.equal(deployable({...failed, report_status: 'ready', evaluation_status: 'completed'}), false);
+    });
+
+    await t.test('model switch keeps evaluated checkpoint identity and scopes the next Train model to the active release', async () => {
+      const {ProjectModelSwitch} = await server.ssrLoadModule('/src/components/ProjectModelSwitch.tsx');
+      const {servingDeployment} = await server.ssrLoadModule('/src/echomindOperations.ts');
+      const publication = (binding: ProjectNodeInputBinding): Pick<PublishedGraph, 'publication_mode' | 'release_id' | 'nodes'> => ({
+        publication_mode: 'production', release_id: 'release-a',
+        nodes: [{id: 'train', type: 'train', title: 'Train', status: 'ready', launch_mode: 'platform',
+          executor: 'train_runtime', inputs: {base_model: {binding, artifact_type: 'model', schema_ref: 'model', required: true}},
+          outputs: {}, config: {}, policies: {}}],
+      });
+      const currentUri = '/workspace/models/current';
+      const slot: ProjectRuntimeSlot = {
+        status: 'ready', updated_at: '2026-12-11T06:00:00Z', active_release_id: 'release-a',
+        serving_inference: {resource_id: 'serving-a', model_uri: currentUri, health: {status: 'healthy'}},
+      };
+      const served: DeploymentRecord = {
+        deployment_id: 'deploy-a', project_id: 'project-a', candidate_id: 'previously-selected', model_uri: currentUri,
+        previous: {resource_id: 'serving-base', model_uri: '/workspace/models/old', endpoint: null},
+        target: {resource_id: 'serving-a', model_uri: currentUri, endpoint: null}, status: 'succeeded', error: null,
+        cleanup_status: 'not_required', created_at: slot.updated_at, updated_at: slot.updated_at,
+      };
+      const selected = candidate({candidate_id: 'eval-55-record', checkpoint_step: 55, checkpoint_status: 'completed'});
+      const incomplete = candidate({candidate_id: 'incomplete-95-record', checkpoint_step: 95, checkpoint_status: 'failed'});
+      const activePublication = publication({kind: 'runtime_slot', name: 'serving_model'});
+      const props = {
+        sectionRef: null, publication: activePublication, slot, candidates: [selected, incomplete], history: [served],
+        currentDeployment: servingDeployment([served], slot), choice: {candidate_id: selected.candidate_id},
+        busy: false, loading: false, readError: '', onChoose() {}, onConfirm() {},
+      };
+      const render = (overrides = {}) => renderToStaticMarkup(createElement(ProjectModelSwitch, {...props, ...overrides}));
+      assert.equal(props.currentDeployment, served);
+      assert.equal(servingDeployment([{...served, target: {...served.target!, model_uri: '/elsewhere'}}], slot), undefined);
+      const html = render();
+      assert.match(html, /aria-label="模型切换"/);
+      assert.match(html, /下一轮 Train 基模.*当前发布版本已绑定线上模型/s);
+      assert.match(html, /checkpoint-55.*eval-55-record.*pass_rate/s);
+      assert.doesNotMatch(html, /checkpoint-95|incomplete-95-record/);
+      assert.match(render({slot: {...slot, active_release_id: 'other'}}), /等待运行资源绑定到该版本/);
+      assert.match(render({publication: publication({kind: 'literal', value: '/workspace/models/fixed'})}),
+        /下一轮 Train 基模.*\/workspace\/models\/fixed.*模型切换更新 Inference/s);
+      assert.match(render({choice: {rollback_deployment_id: served.deployment_id}}), /\/workspace\/models\/old.*确认回滚/s);
+      assert.match(render({activeDeployment: {...served, status: 'verifying'}}), /<button[^>]* disabled=""[^>]*>确认切换/);
+      const degraded = render({slot: {...slot, status: 'degraded', error: 'Tracer 等待恢复'}});
+      assert.match(degraded, /等待运行资源就绪后可确认切换/);
+      assert.match(degraded, /Tracer 等待恢复/);
+      assert.match(degraded, /<button[^>]* disabled=""[^>]*>确认切换/);
     });
 
     await t.test('case details preserve the reference and failed rubric without interpreting model output as HTML', async () => {
