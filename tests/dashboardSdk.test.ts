@@ -4,7 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { dashboardQueryString, sameDashboardScope, type DashboardContext, type DashboardTemplate } from '../src/dashboardContract.ts';
+import { dashboardQueryString, sameDashboardScope, requiresStandardTrainingDetails, type DashboardContext, type DashboardTemplate, type DashboardView } from '../src/dashboardContract.ts';
 
 const context: DashboardContext = {
   project_id:'project-a', conversation_id:'chat-a', project_node_id:'train-a', phase:'research', stage_type:'train', run_id:'run-a',
@@ -311,4 +311,21 @@ test('injected SDK rejects a previous document connection before accepting its o
     assert.equal(messages.at(-1)?.type, 'rsi-dashboard-error');
     assert.equal(messages.at(-1)?.connection_id, 'current-document');
   } finally {await server.close();}
+});
+
+
+test('a Train dashboard that omits metric reads cannot replace standard training details', () => {
+  const view: DashboardView = {
+    schema_version:1, context,
+    template:{id:'report-only', project_node_id:'train-a', sdk_version:'rsi-html-v1',
+      html:'<script>pyromind.getReport()</script>', sha256:'template-hash'},
+    catalog:{presentation:{current_template:{presentation_issues:[
+      'train_metrics_reader_not_detected: No pyromind.getMetrics(...) call was detected.',
+    ]}}},
+  };
+  assert.equal(requiresStandardTrainingDetails(view), true);
+  assert.equal(requiresStandardTrainingDetails({...view, context:{...context, stage_type:'eval'}}), false);
+  assert.equal(requiresStandardTrainingDetails({...view, template:null}), false);
+  assert.equal(requiresStandardTrainingDetails({...view, catalog:{presentation:{current_template:{presentation_issues:[]}}}}), false);
+  assert.equal(requiresStandardTrainingDetails({...view, catalog:{presentation:{current_template:{presentation_issues:['report_section_not_detected: Add report details']}}}}), false);
 });

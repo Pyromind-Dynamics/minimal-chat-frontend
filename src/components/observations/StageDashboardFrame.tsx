@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../../api';
-import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery, type DashboardView } from '../../dashboardContract';
+import { dashboardQueryString, requiresStandardTrainingDetails, type DashboardAuthoringJob, type DashboardQuery, type DashboardView } from '../../dashboardContract';
 import { startDashboardDiscovery } from '../../dashboardDiscovery';
 import { dashboardDocument } from '../../dashboardDocument';
 import { createDashboardReader, dashboardArguments } from '../../dashboardHostSdk';
@@ -122,9 +122,11 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
     {view === undefined && <p className="rsi-detail-help" role="status">正在读取节点看板…</p>}
     {discoveryNotice}{automaticNotice}{children}
   </>;
-  if (!view.template || view.template.sdk_version !== 'rsi-html-v1' || failed) return <>
+  const showStandardTraining = requiresStandardTrainingDetails(view);
+  if (!view.template || view.template.sdk_version !== 'rsi-html-v1' || failed || showStandardTraining) return <>
     {authoring}
     {failed && <DashboardFailureNotice message={failed} onReload={retryDiscovery} />}
+    {showStandardTraining && <p className="rsi-detail-help" role="status">当前看板未包含训练指标，已显示标准训练详情。</p>}
     {discoveryNotice}{automaticNotice}{children}
   </>;
   return <>{controls}{authoring}{discoveryNotice}<StageDashboardFrame key={`${identity}:${view.template.id}`} {...scope} view={view} onFailure={setFailed} /></>;

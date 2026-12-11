@@ -66,3 +66,11 @@ export function sameDashboardScope(expected: DashboardContext, actual: Dashboard
     ['project_id', 'project_node_id', 'phase', 'config_version', 'release_id', 'plan_sequence', 'run_id', 'graph_run_id', 'stage_run_id', 'report_version_id', 'analysis_job_id', 'candidate_id', 'evaluation_run_id']
     .every(key => (expected[key as keyof DashboardContext] ?? null) === (actual[key as keyof DashboardContext] ?? null));
 }
+
+export function requiresStandardTrainingDetails(view: DashboardView): boolean {
+  if (view.context.stage_type !== 'train' || !view.template) return false;
+  const presentation = view.catalog.presentation as {current_template?: {presentation_issues?: unknown}} | undefined;
+  const issues = presentation?.current_template?.presentation_issues;
+  return Array.isArray(issues) && issues.some(issue => typeof issue === 'string' &&
+    issue.startsWith('train_metrics_reader_not_detected:'));
+}
