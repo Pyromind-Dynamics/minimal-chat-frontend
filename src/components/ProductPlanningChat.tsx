@@ -552,7 +552,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       };
       const receipt = await client.command(id, action === 'cancel'
         ? { type: 'cancel', command_id: commandId }
-        : { type: 'user_message', command_id: commandId, ...(action === 'continue' ? {immediate: true} : {}),
+        : { type: 'user_message', command_id: commandId, ...(action === 'continue' && isManagerProject ? {immediate: true} : {}),
           content: [{ type: 'text', text: resumeMessages[action] }] }, options);
       if (receipt.status === 'failed' || receipt.response.accepted === false) throw new Error(JSON.stringify(receipt.response));
       if (action === 'cancel' && receipt.response.cancelled === false) throw new Error('中断未生效，请重试。');
@@ -626,7 +626,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const identityId = snapshot?.project_identity?.project_id ?? managerProject?.project_id;
   const currentProjectId = managerProject ? selectedProjectId ?? managerProject.project_id : null;
   const selectedProject = projects.find(project => project.project_id === currentProjectId);
-  const isManagerProject = currentProjectId?.replaceAll('-', '') === managerProject?.project_id.replaceAll('-', '');
+  const isManagerProject = !!currentProjectId && !!managerProject
+    && currentProjectId.replaceAll('-', '') === managerProject.project_id.replaceAll('-', '');
   const runtimeOptions = useMemo(() => selectedProject?.cluster && selectedProject.cluster !== options.xCluster
     ? { ...options, xCluster: selectedProject.cluster } : options, [options, selectedProject?.cluster]);
   const lineage = useProjectLineage(client, currentProjectId, runtimeOptions, !!currentProjectId && runtimeWorkbench?.projectId === currentProjectId, selectedProject?.lifecycle === 'frozen');
