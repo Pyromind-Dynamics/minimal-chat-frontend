@@ -1,27 +1,8 @@
 import { useEffect, useId, useRef } from 'react';
-import type {
-  ConversationStorageCleanupStatus,
-  ConversationStorageInventory,
-} from '../productClient';
 
-export function DeleteConversationDialog({
-  title,
-  projectNames,
-  preview,
-  previewLoading,
-  previewError,
-  cleanupStatus,
-  pending,
-  error,
-  onClose,
-  onConfirm,
-}: {
+export function DeleteConversationDialog({ title, projectNames, pending, error, onClose, onConfirm }: {
   title: string;
   projectNames: string[];
-  preview?: ConversationStorageInventory | null;
-  previewLoading?: boolean;
-  previewError?: string | null;
-  cleanupStatus?: ConversationStorageCleanupStatus | null;
   pending: boolean;
   error: string | null;
   onClose: () => void;
@@ -39,103 +20,18 @@ export function DeleteConversationDialog({
     return () => element?.close();
   }, []);
 
-  const isCleaning =
-    pending ||
-    ((cleanupStatus?.status === 'pending' ||
-      cleanupStatus?.status === 'running') &&
-      !error);
-  const isFailed = cleanupStatus?.status === 'failed' || Boolean(error && cleanupStatus);
-  const registeredCount = preview
-    ? preview.registered_in_workspace.length +
-      preview.registered_outside_workspace.length
-    : 0;
-  const retainedPreviewCount = preview
-    ? new Set([
-        ...preview.plan_input_paths,
-        ...preview.referenced_by_other_plans,
-      ]).size
-    : 0;
-
-  return (
-    <dialog
-      ref={dialog}
-      role="alertdialog"
-      aria-labelledby={heading}
-      aria-describedby={description}
-      className="echomind-delete-dialog"
-      onCancel={event => {
-        event.preventDefault();
-        if (!isCleaning) onClose();
-      }}
-    >
-      <h2 id={heading}>删除会话并清理文件</h2>
-      <p id={description}>
-        「{title}」及其关联 Project 将被删除，并清理该会话专属的 Storage 文件。
-        用户原始数据、公共模型和其他项目引用的文件会自动保留。
-      </p>
-      {projectNames.length > 0 && (
-        <ul aria-label="将一同移除的 Project">
-          {projectNames.map((name, index) => (
-            <li key={index}>{name}</li>
-          ))}
-        </ul>
-      )}
-      {previewLoading && !cleanupStatus && (
-        <p className="text-xs text-slate-500">正在加载清理范围预览…</p>
-      )}
-      {previewError && !cleanupStatus && (
-        <p className="text-xs text-amber-700">
-          预览加载失败（{previewError}），仍可直接确认清理。
-        </p>
-      )}
-      {preview && !cleanupStatus && (
-        <div className="my-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700">
-          <div>会话目录：<code>{preview.workspace}</code></div>
-          <div>已登记产物：{registeredCount} 项（其中目录外 {preview.registered_outside_workspace.length} 项）</div>
-          {retainedPreviewCount > 0 && (
-            <div>将自动保留：{retainedPreviewCount} 项（计划输入或其他项目引用）</div>
-          )}
-        </div>
-      )}
-      {cleanupStatus && (
-        <div
-          role="status"
-          className="my-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700"
-        >
-          <div className="font-medium">
-            {cleanupStatus.status === 'completed'
-              ? '已删除'
-              : cleanupStatus.status === 'failed'
-                ? '清理失败'
-                : '清理中…'}
-          </div>
-          <div>
-            已删除 {cleanupStatus.deleted_count} 项
-            {cleanupStatus.pending_count > 0 && ` · 待清理 ${cleanupStatus.pending_count} 项`}
-            {cleanupStatus.retained_count > 0 && ` · 已保留 ${cleanupStatus.retained_count} 项`}
-            {cleanupStatus.unverified_count > 0 && ` · 未确认归属已保留 ${cleanupStatus.unverified_count} 项`}
-            {cleanupStatus.failed_count > 0 && ` · 失败 ${cleanupStatus.failed_count} 项`}
-          </div>
-          {cleanupStatus.error && (
-            <p className="echomind-delete-error mt-1" role="alert">
-              {cleanupStatus.error}
-            </p>
-          )}
-        </div>
-      )}
-      {error && !cleanupStatus?.error && (
-        <p className="echomind-delete-error" role="alert">
-          {error}
-        </p>
-      )}
-      <footer>
-        <button type="button" ref={cancel} disabled={isCleaning} onClick={onClose}>
-          {isFailed ? '关闭' : '取消'}
-        </button>
-        <button type="button" disabled={isCleaning} onClick={onConfirm}>
-          {isCleaning ? '清理中…' : isFailed ? '重试清理' : '确认删除'}
-        </button>
-      </footer>
-    </dialog>
-  );
+  return <dialog ref={dialog} role="alertdialog" aria-labelledby={heading} aria-describedby={description}
+    className="echomind-delete-dialog"
+    onCancel={event => { event.preventDefault(); if (!pending) onClose(); }}>
+    <h2 id={heading}>删除会话</h2>
+    <p id={description}>「{title}」及其所有关联 Project 将从工作区移除。历史记录和产物将保留。</p>
+    {projectNames.length > 0 && <ul aria-label="将一同移除的 Project">
+      {projectNames.map((name, index) => <li key={index}>{name}</li>)}
+    </ul>}
+    {error && <p className="echomind-delete-error" role="alert">{error}</p>}
+    <footer>
+      <button type="button" ref={cancel} disabled={pending} onClick={onClose}>取消</button>
+      <button type="button" disabled={pending} onClick={onConfirm}>{pending ? '正在删除…' : '确认删除'}</button>
+    </footer>
+  </dialog>;
 }

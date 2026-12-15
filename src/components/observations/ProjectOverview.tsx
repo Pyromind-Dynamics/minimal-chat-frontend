@@ -1,14 +1,12 @@
 import './ProjectOverview.css';
 import type { ProjectLineage } from '../../hooks/useProjectLineage';
 import { FlywheelLineagePanel } from '../FlywheelLineagePanel';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import type { RequestOptions } from '../../api';
 import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery } from '../../dashboardContract';
 import type { ObservationNode, ObservationOverview } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import type { ConversationSnapshot } from '../../types';
-import { projectPlanRounds } from '../../preparation';
-import { executionProgressLabel } from '../../experimentExecutions';
 import { useObservationReport, useProjectObservations } from '../../hooks/useProjectObservations';
 import {
   evaluationSubmissionBlockers,
@@ -44,7 +42,6 @@ const stageSubjects: Record<Module['id'], string> = {
 };
 
 function projectPhase(stages: ObservationOverview['nodes']): string {
-  stages = stages.filter(stage => stage.business_status !== 'superseded');
   if (stages.length && stages.every(stage => stage.business_status === 'succeeded' && !stage.delivery_status)) return 'Completed';
   const active = stages.find(stage => stage.business_status === 'running' || stage.business_status === 'needs_input');
   const stage = active ?? stages.findLast(item => item.business_status !== 'queued');
@@ -62,19 +59,6 @@ function moduleStatus(businessStatuses: string[]): string {
       ? 'waiting' : observationBusinessStatus(status));
   if (statuses.length && statuses.every(status => status === 'completed')) return 'completed';
   return ['failed', 'stopped', 'needs_input', 'running', 'waiting'].find(status => statuses.includes(status)) ?? 'pending';
-}
-
-export function EvaluationTaskProgress({snapshot, stageId}: {snapshot?: ConversationSnapshot | null; stageId: string}) {
-  const project = snapshot?.project;
-  const tasks = project?.plan.tasks?.filter(task => task.stage_id === stageId && !project.superseded_task_ids?.includes(task.id)) ?? [];
-  if (!tasks.length) return null;
-  return <ul aria-label="评测任务进度" className="space-y-2 text-xs">
-    {tasks.map(task => {
-      const run = snapshot?.experiment_executions?.filter(run => run.project_id === project?.project_id && run.plan_sequence === project?.plan_sequence && run.task_id === task.id && run.role_id === 'main')
-        .sort((a, b) => (b.plan_attempt ?? 1) - (a.plan_attempt ?? 1))[0];
-      return <li key={task.id}><strong>{task.name}</strong> · {run ? executionProgressLabel(run) : '待执行'}</li>;
-    })}
-  </ul>;
 }
 
 function RegisteredReportMetric({ client, projectId, options, node }: {
@@ -116,21 +100,12 @@ export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { 
 }
 
 function ProjectObservationContent({ client, projectId, snapshot, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs }: Props & {visible: boolean; authoringJobs: Record<string, DashboardAuthoringJob>}) {
-  const [roundId, setRoundId] = useState('');
-  const rounds = snapshot?.project ? projectPlanRounds(snapshot.project) : [];
-  const round = rounds.find(item => item.id === roundId) ?? rounds.at(-1);
-  const stageIds = rounds.length > 1 && round ? new Set(round.stageIds) : undefined;
   const { overview, error, refresh } = useProjectObservations(client, projectId, options, observationEvidenceVersion(snapshot, projectId));
   return <div className="rsi-toolbar project-observations">
-    {rounds.length > 1 && <label className="observation-field">查看轮次
-      <select aria-label="看板训练轮次" value={round?.id} onChange={event => setRoundId(event.target.value)}>
-        {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-    </label>}
-    <div className="rsi-phase-row"><span>Project phase</span><strong>{overview ? projectPhase(overview.nodes.filter(node => !stageIds || stageIds.has(node.id))) : '—'}</strong></div>
+    <div className="rsi-phase-row"><span>Project phase</span><strong>{overview ? projectPhase(overview.nodes) : '—'}</strong></div>
     <ModuleGrid notice={error && <p role="alert" className="observation-error">Unable to load project observations</p>}>
       {(module, expanded, toggle) => {
-        const stages = overview?.nodes.filter(stage => stage.type === module.stageType && stage.business_status !== 'superseded' && (!stageIds || stageIds.has(stage.id))) ?? [];
+        const stages = overview?.nodes.filter(stage => stage.type === module.stageType) ?? [];
         const details = stages.map(stage => {
           const status = overview ? observationNodeStatus(overview, stage, snapshot) : stage.business_status;
           const bindings = trainingPanelBindings(overview, stage.id);
@@ -159,13 +134,11 @@ function ProjectObservationContent({ client, projectId, snapshot, options, visib
           : `当前计划没有${stageSubjects[module.id]}阶段`;
         return <ModuleRow key={module.id} module={module} status={status}
           expanded={expanded} metric={keyMetric} toggle={toggle}>
-          {details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport }, index) => {
+          {details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport }) => {
             const panel = overview.config.panels.find(item => item.project_node_id === stage.id);
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
-            const Wrapper = details.length > 1 ? 'details' : 'div';
-            return <Wrapper key={stage.id} {...(details.length > 1 ? {open: index === details.length - 1 || observationBusinessStatus(status) !== 'completed'} : {})}>
-              {details.length > 1 && <summary>{stage.title}</summary>}
-              {stage.type === 'eval' && <EvaluationTaskProgress snapshot={snapshot} stageId={stage.id} />}
+            return <Fragment key={stage.id}>
+              {details.length > 1 && <h3>{stage.id}</h3>}
               {evaluationSubmissionBlockers(stage).map(({ reason, steps }) =>
                 <p key={reason} className="observation-error" role="alert">
                   <strong>评测提交受阻</strong>{steps.length > 0 && ` · Checkpoint ${steps.join('、')}`}<br />{reason}
@@ -179,7 +152,7 @@ function ProjectObservationContent({ client, projectId, snapshot, options, visib
               </ResearchStageDashboard>
               <StageReportLinks nodeId={stage.id}
                 links={stageReportLinks(projectId, stage, stageSubjects[module.id], snapshot?.experiment_executions ?? [], reports, currentReport)} />
-            </Wrapper>;
+            </Fragment>;
           }) : <p role="status" className="rsi-detail-help">{emptyMessage}</p>}
         </ModuleRow>;
       }}
