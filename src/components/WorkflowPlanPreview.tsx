@@ -45,10 +45,15 @@ export function WorkflowPlanPreview({ plan, entryTaskId, catalog }: {plan: Workf
     <div className="mt-3 overflow-x-auto pb-2"><div style={{width: Math.max(plan.stages.length, 1) * 272}}><WorkflowStageRow plan={plan} catalog={catalog} /></div></div>
     <details className="mt-3 text-xs text-slate-500"><summary className="cursor-pointer">查看任务与资源详情</summary>
     {plan.edges.length > 0 && <p className="mt-2 text-xs text-slate-500">阶段依赖：{plan.edges.map(edge => `${plan.stages.find(stage => stage.id === edge.source)?.name ?? edge.source} → ${plan.stages.find(stage => stage.id === edge.target)?.name ?? edge.target}`).join('；')}</p>}
-    {plan.resources.length > 0 && <div className="mt-4 grid gap-2 sm:grid-cols-2">{plan.resources.map(resource => <div key={resource.id} className="rounded border bg-slate-50 p-3 text-xs"><strong>{resource.name}</strong><p className="mt-1 break-all text-slate-500">{resource.uri ?? '地址待确定'}</p></div>)}</div>}
+    {plan.resources.length > 0 && <div className="mt-4 grid gap-2 sm:grid-cols-2">{plan.resources.map(resource => <div key={resource.id} className="rounded border bg-slate-50 p-3 text-xs"><strong>{resource.name}</strong><p className="mt-1 break-all text-slate-500">{resource.storage_path ?? resource.model_registry_id ?? resource.uri ?? '地址待确定'}</p></div>)}</div>}
     {(plan.tasks ?? []).map(task => <details key={task.id} className="mt-3 rounded border p-3 text-xs"><summary className="cursor-pointer font-medium">任务详情 · {task.name}{task.id === entryTaskId ? ' · 首个启动任务' : ''}</summary>
       <div className="mt-2 space-y-2 text-slate-600">
         <p>{task.description}</p>
+        {task.training_data && <div aria-label="训练数据配置">
+          {Object.entries(task.training_data.splits).map(([split, path]) => <p key={split} className="break-all">{split}：{path}</p>)}
+          <p>读取字段：{Object.entries(task.training_data.train_fields).map(([role, field]) => `${role} → ${field}`).join('，')}</p>
+          <p>允许训练集重采样：{task.training_data.allow_train_oversampling ? '是' : '否'}</p>
+        </div>}
         {task.inputs.map(input => <p key={input.name}>输入 {input.name} ← {resolveInput(input.resource_id, input.task_id)}{input.output_name ? ` / ${input.output_name}` : ''}</p>)}
         {task.outputs.map(output => <p key={output.name}>产物 {output.name}：{output.description}</p>)}
         {(task.completion_conditions ?? []).map((condition, index) => <p key={index}>完成条件：{condition.description}</p>)}

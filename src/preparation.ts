@@ -25,22 +25,48 @@ export interface PreparationView {
   phase: 'collecting' | 'planning' | 'ready' | 'active';
   plan: WorkflowContext | null;
   entry_task?: {request_id: string} | null;
+  plan_history?: {plan_sequence: number; plan: WorkflowContext; entry_task: {request_id: string}}[];
   review_pending: boolean;
   project_id: string | null;
 }
 export interface ProjectView {
+  plan_extension_version?: number;
+  plan_extensions?: {
+    extension_version: number; approved?: boolean; reason: string;
+    added_stage_ids: string[]; added_task_ids: string[];
+    updated_task_ids?: string[];
+    source_task_id?: string | null;
+  }[];
+  superseded_task_ids?: string[];
   baseline?: PreparationBaseline | null;
   route_evidence?: string | null;
   project_id: string; conversation_id: string; plan_sequence: number;
   plan: WorkflowContext; creation_command_id: string;
   cluster?: string | null;
 }
+export function projectPlanRounds(project: ProjectView) {
+  const extensions = project.plan_extensions ?? [];
+  const appended = new Set(extensions.flatMap(item => item.added_stage_ids));
+  const rounds = [{id: 'initial', name: '第1轮', stageIds: project.plan.stages.filter(stage => !appended.has(stage.id)).map(stage => stage.id)}];
+  for (const extension of extensions) {
+    const stages = project.plan.stages.filter(stage => extension.added_stage_ids.includes(stage.id));
+    const training = stages.some(stage => stage.kind === 'train');
+    const source = project.plan.tasks?.find(task => task.id === extension.source_task_id);
+    let round = !training && source ? rounds.find(item => item.stageIds.includes(source.stage_id)) : undefined;
+    if (training) {
+      round = {id: `extension-${extension.extension_version}`, name: `第${rounds.length + 1}轮`, stageIds: []};
+      rounds.push(round);
+    }
+    (round ?? rounds.at(-1)!).stageIds.push(...stages.map(stage => stage.id));
+  }
+  return rounds.filter(round => round.stageIds.length);
+}
 export interface ExecutionBinding {
   project_id: string; task_run_id: string; stage_id: string; plan_sequence: number;
 }
 export function canCreateProject(snapshot: ConversationSnapshot): boolean {
   const preparation = snapshot.preparation;
-  return !!preparation?.plan && !snapshot.project && preparation.phase === 'ready'
+  return !!preparation?.plan && (!snapshot.project || !!preparation.plan_history?.length) && preparation.phase === 'ready'
     && !preparation.review_pending
     && snapshot.status !== 'running' && !(snapshot.pending_inputs?.length)
     && !snapshot.experiment_queue?.length
@@ -49,7 +75,7 @@ export function canCreateProject(snapshot: ConversationSnapshot): boolean {
 
 export function preparationPlanStatus(snapshot: ConversationSnapshot | null) {
   const view = snapshot?.preparation;
-  if (!snapshot || !view?.plan || snapshot.project) return null;
+  if (!snapshot || !view?.plan || (snapshot.project && !(view.phase === 'ready' && view.plan_history?.length))) return null;
   if (snapshot.pending_inputs?.length || snapshot.pending_permissions.length) return 'input';
   if (snapshot.automatic_turns_suspended) return 'paused';
   if (snapshot.status === 'running') return 'running';

@@ -43,6 +43,39 @@ function readProduct<T>(url: string, options: RequestOptions, label: string, sig
     });
 }
 
+export interface ConversationStorageInventory {
+  workspace: string;
+  registered_in_workspace: string[];
+  registered_outside_workspace: string[];
+  plan_input_paths: string[];
+  referenced_by_other_plans: string[];
+}
+
+export interface StorageCleanupItem {
+  path: string;
+  kind: string;
+  action: 'delete' | 'retain';
+  status: 'pending' | 'deleted' | 'retained' | 'unverified' | 'failed';
+  reason?: string | null;
+  error?: string | null;
+}
+
+export interface ConversationStorageCleanupStatus {
+  conversation_id: string;
+  status: 'pending' | 'running' | 'failed' | 'completed';
+  deleted_count: number;
+  retained_count: number;
+  unverified_count: number;
+  failed_count: number;
+  pending_count: number;
+  error?: string | null;
+  local_cleaned: boolean;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string | null;
+  items: StorageCleanupItem[];
+}
+
 export function createProductClient(path: string) {
   const base = `${BACKEND_URL}${path}`;
   const projectBase = (projectId: string) => `${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(projectId)}`;
@@ -62,6 +95,12 @@ export function createProductClient(path: string) {
     snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot`, options, '对话', signal),
     deleteConversation: (id: string, options: RequestOptions) =>
       productRequest<{ deleted: boolean }>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' }, options),
+    previewConversationDeletion: (id: string, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<ConversationStorageInventory>(`${base}/${encodeURIComponent(id)}/deletion/preview`, options, '清理清单预览', signal),
+    deleteConversationWithStorage: (id: string, options: RequestOptions) =>
+      productRequest<ConversationStorageCleanupStatus>(`${base}/${encodeURIComponent(id)}?cleanup=storage`, { method: 'DELETE' }, options),
+    getConversationDeletionStatus: (id: string, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<ConversationStorageCleanupStatus>(`${base}/${encodeURIComponent(id)}/deletion`, options, '清理进度', signal),
     project: (id: string, options: RequestOptions, signal?: AbortSignal) => productRequest<{ project: Pick<ProjectSummary, 'project_id' | 'conversation_id' | 'cluster'> }>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}`, { signal }, options),
     command: (id: string, command: Record<string, unknown>, options: RequestOptions) => productRequest<CommandReceipt>(`${base}/${encodeURIComponent(id)}/commands`, { method: 'POST', body: JSON.stringify(command) }, options),
     listProjects: (options: RequestOptions, signal?: AbortSignal) => readProduct<ProjectSummary[]>(`${BACKEND_URL}${PROJECTS_PATH}`, options, '项目列表', signal),

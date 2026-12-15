@@ -16,6 +16,27 @@ export function PreparationPlanMessage({snapshot, busy, onCreate, onReview}: {
   snapshot: ConversationSnapshot; busy: boolean; onCreate: () => void; onReview: () => void;
 }) {
   const view = snapshot.preparation;
+  const project = snapshot.project;
+  const pending = project?.plan_extensions?.filter(item => item.approved === false) ?? [];
+  if (project && pending.length) {
+    const taskIds = new Set(pending.flatMap(item => [...item.added_task_ids, ...(item.updated_task_ids ?? [])]));
+    const tasks = project.plan.tasks?.filter(task => taskIds.has(task.id)) ?? [];
+    const ids = new Set(tasks.map(task => task.stage_id));
+    const resourceIds = new Set(tasks.flatMap(task => task.inputs.map(input => input.resource_id)));
+    const plan = {...project.plan, stages: project.plan.stages.filter(stage => ids.has(stage.id)), tasks,
+      resources: project.plan.resources.filter(resource => resourceIds.has(resource.id)),
+      edges: project.plan.edges.filter(edge => ids.has(edge.source) && ids.has(edge.target))};
+    return <section aria-label="追加轮次计划确认" className="my-4 rounded-xl border border-violet-200 bg-white p-4 shadow-sm">
+      <h2 className="font-semibold">workflowPLAN · 本轮待确认</h2>
+      {pending.map(item => <p key={item.extension_version} className="mt-2 text-sm">{item.reason}</p>)}
+      <WorkflowPlanPreview plan={plan} catalog={view?.policy.workflow_nodes} />
+      <p className="mt-3 text-xs text-slate-500">确认后执行本次新增或修订的任务。</p>
+      <button type="button" disabled={busy || snapshot.status === 'running'} onClick={onCreate}
+        className="mt-3 rounded-lg bg-violet-700 px-4 py-2 text-sm text-white disabled:opacity-50">
+        {snapshot.status === 'running' ? '正在准备计划…' : busy ? '正在确认…' : '确认本轮计划并启动'}
+      </button>
+    </section>;
+  }
   const status = preparationPlanStatus(snapshot);
   if (!view?.plan || !status) return null;
   const [label, detail] = planStatus[status];

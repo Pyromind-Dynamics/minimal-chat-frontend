@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { canCreateProject, managerChatEvents, preparationPlanStatus, projectExecutionQueue, stageOperations } from '../src/preparation.ts';
+import { canCreateProject, managerChatEvents, preparationPlanStatus, projectExecutionQueue, projectPlanRounds, stageOperations } from '../src/preparation.ts';
 import type { ChatEvent, ConversationSnapshot, TimelineOperation } from '../src/types.ts';
 
 const snapshot = {
@@ -14,6 +14,84 @@ const snapshot = {
     policy: {allowed_roles: ['eval'], workflow_nodes: [{id: 'eval', name: 'Eval', description: '', roles: ['eval'], tasks: []}]},
   },
 } as unknown as ConversationSnapshot;
+
+function multiRoundSnapshot(): ConversationSnapshot {
+  const stages = [
+    {id: 'init', kind: 'init', name: 'Initial baseline'},
+    {id: 'train', kind: 'train', name: 'First training'},
+    {id: 'eval', kind: 'eval', name: 'First evaluation'},
+    {id: 'train2', kind: 'train', name: 'Second training'},
+    {id: 'eval2', kind: 'eval', name: 'Second evaluation'},
+    {id: 'repair', kind: 'eval', name: 'Second report repair'},
+    {id: 'report', kind: 'eval', name: 'Second final report'},
+    {id: 'dataset3', kind: 'dataset', name: 'Third dataset'},
+    {id: 'train3', kind: 'train', name: 'Third training'},
+    {id: 'eval3', kind: 'eval', name: 'Third evaluation'},
+  ].map(stage => ({...stage, enabled: true, description: ''}));
+  const extensions = [
+    {extension_version: 1, approved: true, reason: 'Second experiment', added_stage_ids: ['train2', 'eval2'], added_task_ids: ['task-train2', 'task-eval2']},
+    {extension_version: 2, approved: true, reason: 'Repair test delivery', source_task_id: 'task-eval2', added_stage_ids: ['repair'], added_task_ids: ['task-repair']},
+    {extension_version: 3, approved: true, reason: 'Complete report', source_task_id: 'task-repair', added_stage_ids: ['report'], added_task_ids: ['task-report']},
+    {extension_version: 4, approved: false, reason: 'Resample training data and evaluate on fixed test', added_stage_ids: ['dataset3', 'train3', 'eval3'], added_task_ids: ['task-dataset3', 'task-train3', 'task-eval3']},
+  ];
+  return {...snapshot, project: {
+    project_id: 'project', plan_extension_version: 4, plan_extensions: extensions,
+    plan: {goal: 'Iterative training', stages, edges: [],
+      tasks: stages.map(stage => ({id: `task-${stage.id}`, name: `Task ${stage.name}`, stage_id: stage.id,
+        description: '', kind: stage.kind === 'train' ? 'train_run' : stage.kind === 'dataset' ? 'clean_label' : 'model_eval',
+        inputs: stage.id === 'dataset3' ? [{name: 'dataset', resource_id: 'dataset'}] : [], outputs: []})),
+      resources: [{id: 'dataset', name: 'Fixed source data', storage_path: '/workspace/datasets/train.jsonl', description: ''}],
+    },
+  }} as unknown as ConversationSnapshot;
+}
+
+test('round grouping follows extensions and attaches report repairs to their originating round', () => {
+  const project = multiRoundSnapshot().project!;
+  assert.deepEqual(projectPlanRounds(project), [
+    {id: 'initial', name: '第1轮', stageIds: ['init', 'train', 'eval']},
+    {id: 'extension-1', name: '第2轮', stageIds: ['train2', 'eval2', 'repair', 'report']},
+    {id: 'extension-4', name: '第3轮', stageIds: ['dataset3', 'train3', 'eval3']},
+  ]);
+  assert.equal(projectPlanRounds({...project, plan_extensions: undefined})[0].stageIds.length, 10);
+});
+
+test('later rounds display a confirmation card and default to the latest round instead of ten combined stages', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {PreparationPlanMessage} = await server.ssrLoadModule('/src/components/PreparationPlanMessage.tsx');
+    const {StageWorkspace} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
+    const state = multiRoundSnapshot();
+    const props = {snapshot: state, busy: false, onCreate() {}, onReview() {}};
+    const card = renderToStaticMarkup(createElement(PreparationPlanMessage, props));
+    assert.match(card, /追加轮次计划确认/);
+    assert.match(card, /确认本轮计划并启动/);
+    assert.match(card, /Third dataset/);
+    assert.match(card, /\/workspace\/datasets\/train.jsonl/);
+    assert.doesNotMatch(card, /First training|Second training|Second report repair/);
+    const preparing = renderToStaticMarkup(createElement(PreparationPlanMessage, {...props, snapshot: {...state, status: 'running'}}));
+    assert.match(preparing, /disabled=""/);
+    const workspace = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: state})).replaceAll('<!-- -->', '');
+    assert.match(workspace, /训练轮次/);
+    assert.match(workspace, /第1轮/);
+    assert.match(workspace, /第2轮/);
+    assert.match(workspace, /第3轮/);
+    assert.match(workspace, /3 个阶段/);
+    assert.match(workspace, /待用户确认/);
+    assert.match(workspace, /Third training/);
+    assert.doesNotMatch(workspace, /10 个阶段|First training|Second training|Second report repair/);
+    const approved = {...state, project: {...state.project!, plan_extensions: state.project!.plan_extensions!.map(item => ({...item, approved: true}))}};
+    assert.equal(renderToStaticMarkup(createElement(PreparationPlanMessage, {...props, snapshot: approved})), '');
+    // Verify active Project view renders the pending extension confirmation card when approved === false.
+    const {readFileSync} = await import('node:fs');
+    const planningChatSource = readFileSync(new URL('../src/components/ProductPlanningChat.tsx', import.meta.url), 'utf8');
+    const activeBranch = planningChatSource.slice(0, planningChatSource.indexOf('aria-label="会话工作区"'));
+    assert.match(activeBranch, /plan_extensions\?\.some\(item => item\.approved === false\)/);
+    assert.match(activeBranch, /<PreparationPlanMessage/);
+  } finally {
+    await server.close();
+  }
+});
 
 test('the project queue follows local dispatch priority and scopes pending platform tasks', () => {
   const queued = {
@@ -176,4 +254,71 @@ test('preparation card and workspace render the current plan, creation and stage
 test('manager chat omits both child actions and their paired observations', () => {
   const events = [{kind: 'ActionEvent', id: 'child', category: 'subagent'}, {kind: 'ObservationEvent', id: 'child-result', action_id: 'child'}, {kind: 'MessageEvent', id: 'manager'}, {kind: 'ActionEvent', id: 'manager-tool', category: 'tool'}] as ChatEvent[];
   assert.deepEqual(managerChatEvents(events).map(event => event.id), ['manager', 'manager-tool']);
+});
+
+test('task revisions stay in the same round and show revised training configuration for approval', async () => {
+  const server = await createServer({server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const state = multiRoundSnapshot();
+    state.project!.plan_extensions!.at(-1)!.approved = true;
+    state.project!.plan_extensions!.push({extension_version: 5, approved: false, reason: 'Revise reader', added_stage_ids: [], added_task_ids: [], updated_task_ids: ['task-train3']});
+    state.project!.plan.tasks!.find(task => task.id === 'task-train3')!.training_data = {
+      splits: {train: '/workspace/studio/train_messages.jsonl'}, train_fields: {messages_field: 'messages'}, split_unit: 'record', allow_train_oversampling: true,
+    };
+    assert.equal(projectPlanRounds(state.project!).length, 3);
+    const {PreparationPlanMessage} = await server.ssrLoadModule('/src/components/PreparationPlanMessage.tsx');
+    const html = renderToStaticMarkup(createElement(PreparationPlanMessage, {snapshot: state, busy: false, onCreate() {}, onReview() {}})).replaceAll('<!-- -->', '');
+    assert.match(html, /Third training/);
+    assert.match(html, /train_messages.jsonl/);
+    assert.match(html, /允许训练集重采样：是/);
+    assert.doesNotMatch(html, /Third dataset|First training/);
+  } finally { await server.close(); }
+});
+
+test('evaluation sidebar lists completion and pending tasks separately and offers round selection', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const state = multiRoundSnapshot();
+    const project = state.project!;
+    project.plan.tasks!.push({...project.plan.tasks!.find(task => task.id === 'task-eval3')!, id: 'test3', name: 'Independent test'});
+    state.experiment_executions = [{run_id: 'dev3', project_id: project.project_id, plan_sequence: project.plan_sequence,
+      task_id: 'task-eval3', stage_id: 'eval3', state: 'succeeded', report_state: 'ready', role_id: 'main'}] as ConversationSnapshot['experiment_executions'];
+    const {EvaluationTaskProgress, ProjectOverview} = await server.ssrLoadModule('/src/components/observations/ProjectOverview.tsx');
+    const progress = renderToStaticMarkup(createElement(EvaluationTaskProgress, {snapshot: state, stageId: 'eval3'})).replaceAll('<!-- -->', '');
+    assert.match(progress, /已交付报告/);
+    assert.match(progress, /Independent test/);
+    assert.match(progress, /待执行/);
+    assert.doesNotMatch(progress, /First evaluation|Second report repair/);
+    const sidebar = renderToStaticMarkup(createElement(ProjectOverview, {snapshot: state, projectId: project.project_id,
+      client: {}, options: {}, lineage: {view: 'research'}}));
+    assert.match(sidebar, /看板训练轮次/);
+    assert.match(sidebar, /value="extension-4" selected=""/);
+  } finally {await server.close();}
+});
+
+test('an independent next plan requires confirmation while the approved Project remains visible', async () => {
+  const server = await createServer({server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {PreparationPlanMessage} = await server.ssrLoadModule('/src/components/PreparationPlanMessage.tsx');
+    const previous = snapshot.preparation!.plan!;
+    const state = {...snapshot, project: {project_id: 'project', plan_sequence: 2, plan: previous},
+      preparation: {...snapshot.preparation!, revision: 3, plan_history: [{plan_sequence: 2, plan: previous, entry_task: {request_id: 'old'}}],
+        plan: {...previous, goal: 'Next experiment', stages: [{id: 'train3', name: 'Next training', kind: 'train', enabled: true}], tasks: [], edges: []}}} as unknown as ConversationSnapshot;
+    assert.equal(canCreateProject(state), true);
+    assert.equal(preparationPlanStatus(state), 'ready');
+    const html = renderToStaticMarkup(createElement(PreparationPlanMessage, {snapshot: state, busy: false, onCreate() {}, onReview() {}}));
+    assert.match(html, /Next training/);
+    assert.match(html, /确认计划并启动/);
+    const {StageWorkspace} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
+    const approved = {...state, project: {...state.project!, plan_sequence: 3, plan: state.preparation!.plan!},
+      preparation: {...state.preparation!, phase: 'active' as const}, experiment_executions: [{run_id: 'old', stage_id: 'old-stage', stage_snapshot: {kind: 'train', name: 'Old training'}, task_id: 'old', project_id: 'project', plan_sequence: 2, state: 'succeeded'}]} as unknown as ConversationSnapshot;
+    const workspace = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: approved}));
+    assert.match(workspace, /Next training/);
+    assert.doesNotMatch(workspace, /Old training/);
+
+    assert.equal(canCreateProject({...state, status: 'running'}), false);
+    const active = {...state, preparation: {...state.preparation!, phase: 'active' as const}};
+    assert.equal(preparationPlanStatus(active), null);
+    assert.equal(renderToStaticMarkup(createElement(PreparationPlanMessage, {snapshot: active, busy: false, onCreate() {}, onReview() {}})), '');
+  } finally { await server.close(); }
 });

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ConversationSnapshot } from '../types';
 import { executionProgressLabel, type ExperimentExecution } from '../experimentExecutions';
-import { projectContinuationTaskId, stageOperations } from '../preparation';
+import { projectContinuationTaskId, projectPlanRounds, stageOperations } from '../preparation';
 import { WorkflowStageRow } from './WorkflowPlanPreview';
 
 const BASELINE_ANALYSIS_TITLE = '基线解读与 badcase 归因';
@@ -44,6 +44,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
   snapshot: ConversationSnapshot; onOpenRuntime?: () => void;
 }) {
   const [selectedRuns, setSelectedRuns] = useState<Record<string, string>>({});
+  const [selectedRound, setSelectedRound] = useState('');
   const project = snapshot.project;
   if (!project) return null;
   const executions = snapshot.experiment_executions ?? [];
@@ -52,10 +53,18 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
   const historical = executions.filter(run => run.stage_id && !known.has(run.stage_id) && run.stage_snapshot)
     .filter((run, index, all) => all.findIndex(other => other.stage_id === run.stage_id) === index)
     .map(run => ({ id: run.stage_id!, kind: run.stage_snapshot!.kind, name: run.stage_snapshot!.name, description: '历史阶段', enabled: false, placeholder: false }));
-  const stages = [...project.plan.stages, ...historical];
+  const rounds = projectPlanRounds(project);
+  const round = rounds.find(item => item.id === selectedRound) ?? rounds.at(-1);
+  const roundIds = round && new Set(round.stageIds);
+  const stages = rounds.length > 1 || snapshot.preparation?.plan_history?.length ? project.plan.stages.filter(stage => roundIds?.has(stage.id))
+    : [...project.plan.stages, ...historical];
+  const supersededTasks = new Set(project.superseded_task_ids ?? []);
+  const pendingTasks = new Set(project.plan_extensions?.filter(item => item.approved === false).flatMap(item => [...item.added_task_ids, ...(item.updated_task_ids ?? [])]));
   const stageActivity = new Map(stages.map(stage => {
     const tasks = (project.plan.tasks ?? []).filter(task => task.stage_id === stage.id);
-    const separateAnalysis = stage.kind === 'init' || executions.some(run => run.stage_id === stage.id && run.report_evidence_key);
+    const replaced = tasks.length > 0 && tasks.every(task => supersededTasks.has(task.id));
+    const separateAnalysis = stage.kind === 'init' || (tasks.some(task => task.kind !== 'analysis') &&
+      executions.some(run => run.stage_id === stage.id && run.report_evidence_key));
     const analysisTasks = separateAnalysis ? tasks.filter(task => task.kind === 'analysis') : [];
     const analysisTaskIds = new Set(analysisTasks.map(task => task.id));
     const stageRuns = executions.filter(run => run.stage_id === stage.id);
@@ -82,7 +91,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
       attempts.push(run);
       byTask.set(run.task_id, attempts);
     }
-    const planned = tasks.filter(task => !analysisTaskIds.has(task.id));
+    const planned = tasks.filter(task => !analysisTaskIds.has(task.id) && !supersededTasks.has(task.id));
     const current = planned.map(task => currentRuns.filter(run => run.task_id === task.id)
       .sort((a, b) => (a.plan_attempt ?? 1) - (b.plan_attempt ?? 1)).at(-1));
     const isComplete = (run?: ExperimentExecution) => run?.state === 'succeeded' || run?.state === 'reported';
@@ -118,7 +127,9 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
       const outstanding = analysis.filter(item => item.awaitingReport);
       if (outstanding.length) status = outstanding.find(item => item.failed)?.label ?? '报告已交付 · 等待阶段分析';
     }
-    return [stage.id, { runs, latest, byTask, status, analysis }];
+    if (replaced) status = '已替代';
+    else if (tasks.length && tasks.every(task => pendingTasks.has(task.id))) status = '待用户确认';
+    return [stage.id, { runs, latest, byTask, status, analysis, replaced }];
   }));
   const stageWidth = 360;
   const columns = { gridTemplateColumns: `repeat(${stages.length}, ${stageWidth}px)` };
@@ -127,25 +138,31 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2>workflowPLAN · 阶段状态</h2>
         {onOpenRuntime && <button type="button" onClick={onOpenRuntime} className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white">调试与发布</button>}
+        {rounds.length > 1 && <label className="text-xs text-slate-600">训练轮次
+          <select aria-label="训练轮次" value={round?.id} onChange={event => setSelectedRound(event.target.value)} className="ml-2 rounded border px-2 py-1">
+            {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </label>}
         <span className="text-xs text-slate-500">{stages.length} 个阶段</span>
       </div>
       <span className="font-mono text-xs text-slate-500" title={project.project_id}>Project {project.project_id.slice(0, 12)}</span>
     </header>
     {stages.length > 0 && <div role="region" aria-label="工作流阶段与执行详情" tabIndex={0}
       className="stage-workspace-track mt-2 overflow-x-auto pb-3">
-      <WorkflowStageRow plan={{...project.plan, stages}} columnWidth={stageWidth} catalog={catalog}
+      <WorkflowStageRow plan={{...project.plan, stages, edges: project.plan.edges.filter(edge => stages.some(stage => stage.id === edge.source) && stages.some(stage => stage.id === edge.target))}} columnWidth={stageWidth} catalog={catalog}
         status={stage => !known.has(stage.id) ? '历史阶段'
           : !stage.enabled ? '未启用' : stageActivity.get(stage.id)!.status} />
       <div className="mt-3 grid w-max items-start gap-3" style={columns}>
         {stages.map(stage => {
-          const { runs, latest, byTask, analysis } = stageActivity.get(stage.id)!;
+          const { runs, latest, byTask, analysis, replaced } = stageActivity.get(stage.id)!;
           const selectionKey = `${project.project_id}:${stage.id}`;
           const selected = runs.find(run => run.run_id === selectedRuns[selectionKey]) ?? latest;
           const delivery = selected && deliveryLabel(selected);
           return <div key={stage.id} className="grid min-w-0 gap-2">
             <section data-stage-id={stage.id} aria-label={`阶段 ${stage.name}`}
               className="min-w-0 break-words rounded-lg border bg-white p-3">
-              {runs.length === 0 && <p className="my-6 text-center text-xs text-slate-400">{stage.enabled ? '尚未执行' : '此阶段未启用'}</p>}
+              {replaced && <p className="text-xs text-slate-500">已由后续任务替代，以下保留历史记录。</p>}
+              {runs.length === 0 && !replaced && <p className="my-6 text-center text-xs text-slate-400">{stage.enabled ? '尚未执行' : '此阶段未启用'}</p>}
               {runs.length === 1 && selected && <p className="text-xs text-slate-700">{selected.task_name} · {statusLabel(selected)}</p>}
               {runs.length > 1 && <label className="mt-3 block text-xs text-slate-500">执行历史
                 <select aria-label={`${stage.name} 的执行记录`} value={selected?.run_id} onChange={event => setSelectedRuns(current => ({...current, [selectionKey]: event.target.value}))} className="mt-1 block w-full rounded border bg-white p-2 text-xs text-slate-700">
@@ -158,7 +175,9 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
               </label>}
               {selected?.platform_task_id && <p className="mt-1 text-xs text-slate-500">Studio 任务 #{selected.platform_task_id}</p>}
               {delivery && <p className="mt-1 text-xs text-slate-500">{selected?.report_evidence_key && 'Subagent · '}{delivery}</p>}
-              {selected?.waiting_reason && <p role={selected.report_state === 'failed' ? 'alert' : 'status'} className="mt-2 break-words whitespace-pre-wrap text-xs text-amber-800">{selected.waiting_reason}</p>}
+              {selected?.waiting_reason && (replaced
+                ? <details className="mt-2 text-xs text-slate-500"><summary>历史阻塞原因</summary>{selected.waiting_reason}</details>
+                : <p role={selected.report_state === 'failed' ? 'alert' : 'status'} className="mt-2 break-words whitespace-pre-wrap text-xs text-amber-800">{selected.waiting_reason}</p>)}
             </section>
             {stage.enabled && analysis.map(task => <div key={task.id}
               className="flex items-baseline justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">

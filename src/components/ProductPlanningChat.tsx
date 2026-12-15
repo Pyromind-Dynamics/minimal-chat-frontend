@@ -5,7 +5,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
 import { useChatContext } from '../ChatContext';
 import { useProductEventStream } from '../hooks/useProductEventStream';
-import type { EchoMindChatClient, ProductClient } from '../productClient';
+import type {
+  ConversationStorageCleanupStatus,
+  ConversationStorageInventory,
+  EchoMindChatClient,
+  ProductClient,
+} from '../productClient';
 import type { ConversationSnapshot, ConversationSummary, ProductEvent, SubagentActivity } from '../types';
 import type { ProjectSummary } from '../echomindContract';
 import { conversationActivityAt, latestActivityAt, newestActivityFirst, conversationToRestore } from '../echomindNavigation';
@@ -121,6 +126,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [notice, setNotice] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ConversationSummary | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletePreview, setDeletePreview] = useState<ConversationStorageInventory | null>(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
+  const [deletePreviewError, setDeletePreviewError] = useState<string | null>(null);
+  const [deleteCleanupStatus, setDeleteCleanupStatus] = useState<ConversationStorageCleanupStatus | null>(null);
+  const [deletePollTick, setDeletePollTick] = useState(0);
   const [subagentUpdates, setSubagentUpdates] = useState<ProductEvent[]>([]);
   const [afterSeq, setAfterSeq] = useState(0);
   const [hasConnected, setHasConnected] = useState(false);
@@ -515,22 +525,91 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     setError(null); setNotice(null); setAfterSeq(0); setHasConnected(false);
   };
 
+  useEffect(() => {
+    if (!deleteTarget) {
+      setDeletePreview(null);
+      setDeletePreviewLoading(false);
+      setDeletePreviewError(null);
+      setDeleteCleanupStatus(null);
+      return;
+    }
+    const controller = new AbortController();
+    setDeletePreview(null);
+    setDeletePreviewError(null);
+    setDeleteCleanupStatus(null);
+    setDeletePreviewLoading(true);
+    void client.previewConversationDeletion(deleteTarget.conversation_id, navigationOptions, controller.signal)
+      .then(result => {
+        if (!controller.signal.aborted) setDeletePreview(result);
+      })
+      .catch(failure => {
+        if (!controller.signal.aborted) setDeletePreviewError(messageOf(failure));
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setDeletePreviewLoading(false);
+      });
+    return () => controller.abort();
+  }, [client, deleteTarget, navigationOptions]);
+
+  const finishDeletedConversation = useCallback((id: string, result: ConversationStorageCleanupStatus) => {
+    deletedConversations.current.add(id);
+    setConversations(current => current.filter(item => item.conversation_id !== id));
+    setProjects(current => current.filter(item => item.conversation_id !== id));
+    if (id === state.conversationId || id === activeId.current || id === target.current?.conversationId) {
+      newConversation();
+    }
+    setDeleteTarget(null);
+    setDeleteCleanupStatus(null);
+    const parts = [`已删除 ${result.deleted_count} 项`];
+    if (result.retained_count > 0) parts.push(`已保留 ${result.retained_count} 项`);
+    if (result.unverified_count > 0) parts.push(`未确认归属已保留 ${result.unverified_count} 项`);
+    setNotice(result.retained_count > 0 || result.unverified_count > 0
+      ? `会话已删除（${parts.join('，')}）。`
+      : '会话及专属 Storage 文件已删除。');
+    window.requestAnimationFrame(() => newConversationButton.current?.focus());
+  }, [state.conversationId]);
+
+  useEffect(() => {
+    if (!deleteTarget || !deleteCleanupStatus) return;
+    if (deleteCleanupStatus.status !== 'pending' && deleteCleanupStatus.status !== 'running') return;
+    const id = deleteTarget.conversation_id;
+    const controller = new AbortController();
+    const delayMs = deleteError ? 3000 : 1500;
+    const timer = window.setTimeout(() => {
+      void client.getConversationDeletionStatus(id, navigationOptions, controller.signal)
+        .then(statusResult => {
+          if (controller.signal.aborted) return;
+          setDeleteError(null);
+          setDeleteCleanupStatus(statusResult);
+          if (statusResult.status === 'completed') {
+            finishDeletedConversation(id, statusResult);
+          } else if (statusResult.status === 'pending' || statusResult.status === 'running') {
+            setDeletePollTick(tick => tick + 1);
+          }
+        })
+        .catch(failure => {
+          if (controller.signal.aborted) return;
+          setDeleteError(`查询清理进度失败（将自动重试）：${messageOf(failure)}`);
+          setDeletePollTick(tick => tick + 1);
+        });
+    }, delayMs);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [client, deleteTarget, deleteCleanupStatus, deletePollTick, deleteError, navigationOptions, finishDeletedConversation]);
+
   const deleteConversation = async () => {
     if (!deleteTarget || busy) return;
     const id = deleteTarget.conversation_id;
     setBusy(true);
     setDeleteError(null);
     try {
-      await client.deleteConversation(id, navigationOptions);
-      deletedConversations.current.add(id);
-      setConversations(current => current.filter(item => item.conversation_id !== id));
-      setProjects(current => current.filter(item => item.conversation_id !== id));
-      if (id === state.conversationId || id === activeId.current || id === target.current?.conversationId) {
-        newConversation();
+      const result = await client.deleteConversationWithStorage(id, navigationOptions);
+      setDeleteCleanupStatus(result);
+      if (result.status === 'completed') {
+        finishDeletedConversation(id, result);
       }
-      setDeleteTarget(null);
-      setNotice('会话已删除。');
-      window.requestAnimationFrame(() => newConversationButton.current?.focus());
     } catch (failure) {
       setDeleteError(messageOf(failure));
     } finally {
@@ -566,12 +645,16 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
 
   const createProject = () => {
     const snapshot = state.snapshot, id = activeId.current;
-    if (!snapshot?.preparation || !id || busy) return;
-    const revision = snapshot.preparation.revision;
-    if (createRequest.current?.conversation !== id || createRequest.current.revision !== revision) createRequest.current = {conversation: id, revision, command: crypto.randomUUID()};
+    const revision = snapshot?.preparation?.revision ?? snapshot?.project?.plan_sequence;
+    if (revision === undefined || !id || busy) return;
+    const extensionVersion = snapshot?.project?.plan_extensions?.some(item => item.approved === false)
+      ? snapshot.project.plan_extension_version : undefined;
+    const requestRevision = extensionVersion === undefined ? revision : -extensionVersion;
+    if (createRequest.current?.conversation !== id || createRequest.current.revision !== requestRevision) createRequest.current = {conversation: id, revision: requestRevision, command: crypto.randomUUID()};
     const commandId = createRequest.current.command;
     setBusy(true); setError(null);
-    void client.command(id, {type: 'create_project', command_id: commandId, expected_preparation_revision: revision}, options)
+    void client.command(id, {type: 'create_project', command_id: commandId, expected_preparation_revision: revision,
+      ...(extensionVersion === undefined ? {} : {expected_extension_version: extensionVersion})}, options)
       .then(async () => {
         await refresh();
         const items = await refreshProjects();
@@ -945,6 +1028,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             </details>}
           </section>
           {state.snapshot.project?.baseline && <BaselineSummary baseline={state.snapshot.project.baseline} evidence={state.snapshot.project.route_evidence} />}
+          {((state.snapshot.preparation?.phase === 'ready' && !!state.snapshot.preparation.plan_history?.length) || state.snapshot.project?.plan_extensions?.some(item => item.approved === false)) && !state.snapshot.capabilities.read_only && <div className="shrink-0 px-3">
+            <PreparationPlanMessage snapshot={state.snapshot} busy={busy} onCreate={createProject} onReview={() => { void reviewPreparation(); }} />
+          </div>}
           {pendingCount > 0 && <ExecutionActions snapshot={state.snapshot} onOpenPlan={openPlan}
             onOpenConfirmation={() => openConfirmation()} />}
           {isManagerProject && !state.snapshot.capabilities.read_only && <ProjectExecutionQueue snapshot={state.snapshot} />}
@@ -990,6 +1076,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     {deleteTarget && <DeleteConversationDialog
       title={deleteTarget.title || deleteTarget.conversation_id.slice(0, 12)}
       projectNames={projects.filter(item => item.conversation_id === deleteTarget.conversation_id).map(item => item.name)}
+      preview={deletePreview}
+      previewLoading={deletePreviewLoading}
+      previewError={deletePreviewError}
+      cleanupStatus={deleteCleanupStatus}
       pending={busy} error={deleteError} onClose={() => setDeleteTarget(null)}
       onConfirm={() => { void deleteConversation(); }} />}
     {currentProjectId && <ProjectOverview snapshot={state.snapshot} client={client} projectId={currentProjectId} options={runtimeOptions} lineage={lineage}
