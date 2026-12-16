@@ -34,3 +34,35 @@ test('confirmation container renders Agent content without interpreting checkpoi
     assert.doesNotMatch(stale,/<fieldset disabled=""/);
   } finally {await server.close();}
 });
+
+test('long permission details scroll separately from the decision buttons', async () => {
+  const server = await createServer({server:{middlewareMode:true,ws:false},optimizeDeps:{noDiscovery:true,include:[]},appType:'custom'});
+  try {
+    const { ConfirmationDialog } = await server.ssrLoadModule('/src/components/ConfirmationDialog.tsx');
+    const { ProjectConfirmationPanel } = await server.ssrLoadModule('/src/components/ProjectConfirmationPanel.tsx');
+    const description = 'terminal\n' + 'a'.repeat(4000);
+    const dialog = (props = {}) => renderToStaticMarkup(createElement(ConfirmationDialog, {
+      actions: [], isSubmitting: false, onRespond: () => {}, description, ...props,
+    }));
+    const html = dialog({actions: [{id:'op',tool_call:{name:'terminal',arguments:{file:'test.py'}}}]});
+    assert.match(html, /max-h-full/);
+    const [heading, details] = html.split('role="region"');
+    assert.match(heading, /Confirm agent action/);
+    assert.ok(!heading.includes(description));
+    assert.match(details, /tabindex="0"[^>]*overflow-y-auto[^>]*wrap-anywhere/);
+    assert.ok(details.includes(description));
+    assert.match(details, /test\.py[\s\S]*<\/pre><\/div><\/div><div[^>]*shrink-0[^>]*><button/);
+    assert.match(dialog(), /<button(?![^>]*disabled="")[^>]*>Allow<\/button>/);
+    assert.match(dialog({description: undefined}), /<button[^>]*disabled[^>]*>Allow<\/button>/);
+    assert.equal(dialog({isSubmitting:true}).match(/disabled=""/g)?.length, 2);
+
+    const permission = {permission_id:'id', description, choices:['deny','allow_once']};
+    const panel = renderToStaticMarkup(createElement(ProjectConfirmationPanel, {
+      snapshot: {conversation_id:'chat', project:{project_id:'p'}, pending_permissions:[permission]},
+      onPermission: async () => {}, onRespond: async () => {}, readMedia: async () => ({url:''}),
+    }));
+    assert.match(panel, /aria-label="执行详情"[^>]*max-h-[^>]*overflow-y-auto[^>]*>terminal\na{4000}<\/div><div[^>]*><button/);
+  } finally {
+    await server.close();
+  }
+});

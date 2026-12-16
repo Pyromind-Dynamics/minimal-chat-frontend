@@ -189,6 +189,7 @@ export function ChatPanel({
       )}
       {(pendingPermission || status === 'waiting_for_confirmation') && onRespondToConfirmation && (
         <ConfirmationDialog
+          key={pendingPermission?.permission_id}
           actions={pendingActions}
           description={pendingPermission?.description}
           isSubmitting={isRespondingToConfirmation}

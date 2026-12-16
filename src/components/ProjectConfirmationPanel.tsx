@@ -40,7 +40,10 @@ function PermissionCard({permission, onRespond}: {permission: ProductPermission;
   }
   return <section aria-label="执行确认" aria-busy={busy} data-confirmation-id={permission.permission_id} className="my-3 rounded-xl border bg-white p-4">
     <h3 className="text-sm font-semibold">执行确认</h3>
-    <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-slate-600">{permission.description}</p>
+    <div role="region" aria-label="执行详情" tabIndex={0}
+      className="mt-2 max-h-[40dvh] overflow-y-auto overscroll-contain whitespace-pre-wrap wrap-anywhere text-sm leading-6 text-slate-600">
+      {permission.description}
+    </div>
     {error && <p role="alert" className="mt-2 text-xs text-red-700">{error}</p>}
     <div className="mt-4 flex justify-end gap-2">{permission.choices.includes('deny') && <button type="button" disabled={busy} onClick={() => void respond('deny')} className="rounded-lg border px-3 py-2 text-sm disabled:opacity-50">拒绝</button>}{permission.choices.includes('allow_once') && <button type="button" disabled={busy} onClick={() => void respond('allow_once')} className="rounded-lg bg-violet-600 px-3 py-2 text-sm text-white disabled:opacity-50">允许本次执行</button>}</div>
   </section>;

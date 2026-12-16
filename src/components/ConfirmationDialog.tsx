@@ -20,17 +20,22 @@ export function ConfirmationDialog({
       aria-modal="true"
       aria-labelledby="confirmation-title"
     >
-      <div className="w-full max-w-xl rounded-xl border border-amber-200 bg-white shadow-xl">
-        <div className="border-b border-amber-100 px-5 py-4">
+      <div className="flex max-h-full w-full min-w-0 max-w-xl flex-col overflow-hidden rounded-xl border border-amber-200 bg-white shadow-xl">
+        <div className="shrink-0 border-b border-amber-100 px-5 py-3">
           <h2 id="confirmation-title" className="text-base font-semibold text-gray-900">
             Confirm agent action
           </h2>
-          <p className="mt-1 text-sm text-gray-600">
-            {description || 'The agent wants to run a potentially risky action. Review it before continuing.'}
-          </p>
         </div>
 
-        <div className="max-h-[55vh] space-y-3 overflow-y-auto px-5 py-4">
+        <div
+          role="region"
+          aria-label="Action details"
+          tabIndex={0}
+          className="min-h-0 space-y-3 overflow-y-auto overscroll-contain px-5 py-4 wrap-anywhere focus-visible:-outline-offset-2"
+        >
+          <p className="whitespace-pre-wrap text-sm text-gray-600">
+            {description || 'The agent wants to run a potentially risky action. Review it before continuing.'}
+          </p>
           {actions.length === 0 && !description && (
             <p className="text-sm text-gray-500">
               Pending action details are still loading.
@@ -41,14 +46,14 @@ export function ConfirmationDialog({
               <div className="text-xs font-semibold text-amber-800">
                 {action.tool_call.name}
               </div>
-              <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words text-xs text-gray-700">
+              <pre className="mt-2 whitespace-pre-wrap text-xs text-gray-700">
                 {formatArguments(action.tool_call.arguments)}
               </pre>
             </div>
           ))}
         </div>
 
-        <div className="flex justify-end gap-3 border-t border-gray-100 px-5 py-4">
+        <div className="flex shrink-0 flex-wrap justify-end gap-3 border-t border-gray-100 px-5 py-3">
           <button
             type="button"
             onClick={() => onRespond(false)}
