@@ -124,6 +124,12 @@ export interface TracerObservationStatus {
   } | null;
 }
 
+export interface RuntimeResourceCheck {
+  name: string;
+  status: 'ok' | 'warning' | 'blocked';
+  message: string;
+}
+
 export interface RuntimeResourceProposal {
   project_id: string;
   release_id: string;
@@ -206,6 +212,12 @@ export function ensureRuntimeSlot(projectId: string, setup: RuntimeSlotSetup, op
 
 export function getRuntimeResourceProposal(projectId: string, options: RequestOptions) {
   return readResource<RuntimeResourceProposal | null>(resourcesUrl(projectId, 'runtime-slot/proposal'), options);
+}
+
+export function preflightRuntimeResources(projectId: string, digest: string, options: RequestOptions, signal?: AbortSignal) {
+  const query = new URLSearchParams({expected_digest: digest});
+  const url = resourcesUrl(projectId, 'runtime-slot/proposal/preflight');
+  return readResource<RuntimeResourceCheck[]>(`${url}?${query}`, options, signal);
 }
 
 export function applyRuntimeResourceProposal(projectId: string, digest: string, options: RequestOptions) {

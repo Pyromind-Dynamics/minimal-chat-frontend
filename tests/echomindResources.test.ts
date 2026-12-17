@@ -39,7 +39,7 @@ test('resource setup passes an Inference job ID and collection can seal without 
     else Reflect.deleteProperty(globalThis, 'localStorage');
   });
   try {
-    const {applyRuntimeResourceProposal, requestRuntimeResourceRepair, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript, startBatchSampleRun, batchSampleSourcePath, batchSampleRequest} = await server.ssrLoadModule('/src/echomindResources.ts');
+    const {preflightRuntimeResources, applyRuntimeResourceProposal, requestRuntimeResourceRepair, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript, startBatchSampleRun, batchSampleSourcePath, batchSampleRequest} = await server.ssrLoadModule('/src/echomindResources.ts');
     const projectId = '6742edad-2fd1-419e-9e6c-979847463fe2';
     const scriptPath = `/app/trigger/echomind-project-${projectId}-${'a'.repeat(64)}.sh`;
     assert.equal(isPlatformTracerScript(projectId, scriptPath), true);
@@ -79,6 +79,13 @@ test('resource setup passes an Inference job ID and collection can seal without 
       path: '/api/echomind/projects/project/collection-simulations',
       body: {request_id: 'check-2', source: roundSource, limit: 10, rounds: 1, splits: ['train', 'val'], auto_start_graph_run: true},
     }]);
+    await preflightRuntimeResources('project', 'sha256:reviewed', {});
+    const [checkUrl, checkRequest] = fetch.mock.calls.at(-1)!.arguments;
+    const check = new URL(checkUrl, 'http://localhost');
+    assert.equal(check.pathname, '/api/echomind/projects/project/runtime-slot/proposal/preflight');
+    assert.equal(check.searchParams.get('expected_digest'), 'sha256:reviewed');
+    assert.equal(checkRequest.method ?? 'GET', 'GET');
+    assert.equal(checkRequest.body, undefined);
     const directory = '/workspace/collection/images';
     const release = {nodes: [{type: 'dataset', inputs: {source_batch: {binding: {kind: 'run_input', name: 'raw'}}},
       config: {runtime_input_defaults: {raw: directory, source_batch: '/workspace/wrong'}}}]};

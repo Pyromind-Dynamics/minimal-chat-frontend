@@ -64,6 +64,8 @@ test('a case requires its own verdict and an actionable correction for a rejecte
   drafts.b = {kind: 'option', value: 'incorrect'};
   assert.equal(buildUserInputAnswers(cases, drafts), null);
   const correction = {field_id: 'diameter', expected_level: '0', feedback: '图纸有 Ø，预测遗漏'};
+  drafts.b.corrections = [{...correction, expected_level:''}];
+  assert.equal(buildUserInputAnswers(cases, drafts), null);
   drafts.b.corrections = [correction];
   drafts.d.value = 'needs_evidence';
   assert.deepEqual(buildUserInputAnswers(cases, drafts)?.[1], {question_id: 'b', option_id: 'incorrect', corrections: [correction]});
@@ -71,17 +73,93 @@ test('a case requires its own verdict and an actionable correction for a rejecte
   assert.deepEqual(recommendedUserInputDrafts(cases), {});
 });
 
-test('one submission conveys feedback or explicit final approval according to all verdicts', () => {
-  const action = {id:'action', prompt:'confirm', submit_if_all:'correct',
-    options:[{id:'approve',label:'确认并冻结此版 Reward'}, {id:'revise',label:'提交反馈'}]};
-  const row = {id:'a',prompt:'a',options:['correct','needs_evidence'].map(id=>({id,label:id}))};
-  const req = {...request,questions:[row,action]};
-  assert.equal(reviewSubmission(req, {}).answers,null);
-  const feedback = reviewSubmission(req, {a:{kind:'option',value:'needs_evidence'}});
-  assert.equal(feedback.showSummary,false);
-  assert.deepEqual(feedback.answers?.at(-1),{question_id:'action',option_id:'revise'});
-  const final = reviewSubmission(req, {a:{kind:'option',value:'correct'}});
-  assert.equal(final.showSummary,true);
-  assert.equal(final.label,'确认并冻结此版 Reward');
-  assert.deepEqual(final.answers?.at(-1),{question_id:'action',option_id:'approve'});
+const review = {
+  request_id: 'calibration',
+  questions: [
+    ...['a','b'].map(id => ({
+      id, prompt: '核对本次判分',
+      options: ['correct', 'needs_evidence'].map(id => ({id, label: id})),
+      review_fields: [{id: 'quality', label: '质量', levels: ['0','1'], machine_level: '0', reason: '不满足条件'}],
+      overall_score: 0,
+    })),
+    {id: 'action', prompt: '冻结本版？', submit_if_all: 'correct',
+      options: [{id:'approve', label:'确认并冻结此版 Reward'}, {id:'revise', label:'提交反馈'}]},
+  ],
+};
+
+test('standards can be revised with one text answer without inventing sample verdicts', () => {
+  const saved = {a: {kind:'option', value:'correct'}} as const;
+  assert.equal(reviewSubmission(review, saved).answers, null);
+  assert.equal(reviewSubmission(review, {action:{kind:'text', value:'  '}}).answers, null);
+  const feedback = reviewSubmission(review, {...saved, action: {kind:'text', value:'  提高漏检的扣分  '}});
+  assert.deepEqual(feedback.answers, [{question_id:'action', text:'提高漏检的扣分'}]);
+  assert.equal(feedback.label, '提交修改意见');
+  assert.deepEqual(reviewSubmission(request, {}).questions, request.questions);
+});
+
+test('review verdicts never authorize freezing without a separate final confirmation', () => {
+  const correct = {kind:'option', value:'correct'} as const;
+  const all = {a: correct, b: correct};
+  assert.equal(reviewSubmission(review, all).answers, null);
+  assert.equal(reviewSubmission(review, all, 'cases').canFreeze, true);
+  assert.equal(reviewSubmission(review, all, 'cases').answers, null);
+  assert.equal(reviewSubmission(review, {a: correct}, 'freeze').answers, null);
+  const final = reviewSubmission(review, all, 'freeze');
+  assert.equal(final.label, '确认并冻结此版 Reward');
+  assert.deepEqual(final.answers, [
+    {question_id:'a',option_id:'correct'}, {question_id:'b',option_id:'correct'},
+    {question_id:'action',option_id:'approve'},
+  ]);
+  const rejected = {...all, b: {kind:'option', value:'needs_evidence'}} as const;
+  for (const step of ['cases','freeze'] as const) {
+    const feedback = reviewSubmission(review, rejected, step);
+    assert.equal(feedback.canFreeze, false);
+    assert.deepEqual(feedback.answers?.at(-1), {question_id:'action', option_id:'revise'});
+  }
+});
+
+test('initial review shows criteria, sample score distribution and feedback before case choices', async () => {
+  const {createElement} = await import('react');
+  const {renderToStaticMarkup} = await import('react-dom/server');
+  const {createServer} = await import('vite');
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {UserInputCard} = await server.ssrLoadModule('/src/components/UserInputCard.tsx');
+    const presentation = {content:[{type:'text', text:'### 评分标准\n\n漏检扣分，权重 0.6'}]};
+    const render = (score: number) => renderToStaticMarkup(createElement(UserInputCard, {
+      request: {...review, presentation, questions:review.questions.map(q => q.id === 'a' ? {...q,overall_score:score} : q)},
+      onRespond:async()=>{},
+    }));
+    const initial = render(0);
+    assert.match(initial, /漏检扣分，权重 0.6/);
+    assert.match(initial, /得分分布 · 2 条/);
+    assert.match(initial, /得分都相同/);
+    assert.match(initial, /修改评分标准/);
+    assert.match(initial, /逐条复核打分/);
+    assert.match(initial, /推荐得分/);
+    assert.doesNotMatch(initial, /认可标准，开始复核/);
+    const summary = renderToStaticMarkup(createElement(UserInputCard, {
+      request: {...review, presentation: {
+        content: [{type:'text', text:'Original prompt'}],
+        rubric_preview: {
+          expected_output:'识别所有缺陷', rationale:'容许轻微偏差', aggregation:'逐项相加',
+          items: [
+            {id:'a', label:'缺陷检出（满分 35）', criterion:'发现目标',weight:35,hard_constraint:false},
+            {id:'b', label:'其余能力（满分 13）', criterion:'仔细判断',weight:65,hard_constraint:false},
+            {id:'c', criterion:'合规格式',weight:1,hard_constraint:true},
+          ],
+        },
+      }},
+      onRespond:async()=>{},
+    }));
+    assert.match(summary, /查看样例与分项打分.*识别所有缺陷.*缺陷检出.*发现目标.*35%.*其余能力（满分 13）.*65%.*必需条件/s);
+    assert.doesNotMatch(summary, /缺陷检出（满分 35）/);
+    assert.match(summary, /type="button"[^>]*>修改评分标准/);
+    assert.ok(summary.indexOf('推荐得分') < summary.indexOf('Original prompt'));
+    assert.match(summary, /评分维度与建议权重/);
+    assert.match(summary, /容许轻微偏差/);
+    assert.doesNotMatch(summary, /确认并冻结此版|type="radio"/);
+    assert.doesNotMatch(initial, /核对本次判分|确认并冻结此版|type="radio"/);
+    assert.doesNotMatch(render(0.6), /得分都相同/);
+  } finally {await server.close();}
 });

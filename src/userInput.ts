@@ -16,7 +16,7 @@ export function recommendedUserInputDrafts(
 ): Record<string, AnswerDraft> {
   const drafts: Record<string, AnswerDraft> = {};
   for (const question of request.questions) {
-    if (question.review_fields) continue;
+    if (question.review_fields || question.submit_if_all) continue;
     const recommended = question.options.filter((option) =>
       /(?:^|[（(【[\s:：—-])(?:推荐|recommended)(?=$|[）)】\]\s:：·—-])/iu.test(option.label),
     );
@@ -54,15 +54,35 @@ export function buildUserInputAnswers(
   return answers;
 }
 
-export function reviewSubmission(request: PendingUserInput, drafts: Record<string, AnswerDraft>) {
+export type ReviewStep = 'standards' | 'cases' | 'freeze';
+
+export function reviewSubmission(
+  request: PendingUserInput,
+  drafts: Record<string, AnswerDraft>,
+  step: ReviewStep = 'standards',
+) {
   const action = request.questions.at(-1);
   if (!action?.submit_if_all) {
-    return { questions: request.questions, answers: buildUserInputAnswers(request, drafts), label: '提交全部答案', showSummary: false };
+    return { questions: request.questions, answers: buildUserInputAnswers(request, drafts), label: '提交全部答案' };
   }
   const questions = request.questions.slice(0, -1);
+  if (step === 'standards') {
+    const draft = drafts[action.id];
+    const text = draft?.kind === 'text' ? draft.value.trim() : '';
+    return {
+      questions, action,
+      answers: text ? [{question_id: action.id, text}] : null,
+      label: text ? '提交修改意见' : '逐条复核打分',
+    };
+  }
   const answers = buildUserInputAnswers({ ...request, questions }, drafts);
-  const approved = !!answers && answers.every(a => a.option_id === action.submit_if_all);
-  const option = action.options[approved ? 0 : 1];
-  return { questions, answers: answers && [...answers, { question_id: action.id, option_id: option.id }],
-    label: option.label, showSummary: approved };
+  const canFreeze = !!answers && answers.every(a => a.option_id === action.submit_if_all);
+  const option = action.options[canFreeze ? 0 : 1];
+  return {
+    questions, action, canFreeze,
+    answers: answers && (!canFreeze || step === 'freeze')
+      ? [...answers, { question_id: action.id, option_id: option.id }]
+      : null,
+    label: option.label,
+  };
 }

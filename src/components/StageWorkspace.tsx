@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ConversationSnapshot } from '../types';
 import { executionProgressLabel, type ExperimentExecution } from '../experimentExecutions';
-import { projectAtRound, projectContinuationTaskId, projectPlanRounds, stageOperations } from '../preparation';
+import { projectAtRound, projectContinuationTaskId, projectPlanRounds, researchRounds, stageOperations } from '../preparation';
 import { WorkflowStageRow } from './WorkflowPlanPreview';
 
 const BASELINE_ANALYSIS_TITLE = '基线解读与 badcase 归因';
@@ -40,11 +40,75 @@ function deliveryLabel(run: ExperimentExecution) {
   }
 }
 
+function ReportLink({id, title}: {id: string; title: string}) {
+  return <a href={`#echomind-report=${encodeURIComponent(id)}&view=readable`}
+    className="text-xs font-medium text-violet-700 underline underline-offset-2">{title} · {id}</a>;
+}
+
+export function ResearchHistory({history, analyses, onClose}: {
+  history: ReturnType<typeof researchRounds>['history'];
+  analyses: ConversationSnapshot['stage_analyses'];
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [version, setVersion] = useState(String(history[0][0]));
+  const [sequence, {plan, stages}] = history.find(([id]) => String(id) === version) ?? history[0];
+  const planned = new Map(plan?.stages.map(stage => [stage.id, stage]));
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  return <dialog ref={dialog} onCancel={onClose} aria-label="历史研发轮次"
+    className="fixed inset-0 m-auto max-h-[86dvh] w-[min(1120px,94vw)] overflow-auto rounded-xl bg-slate-50 p-5 text-slate-800 shadow-xl backdrop:bg-slate-900/40">
+    <header className="mb-4 flex flex-wrap items-center gap-3">
+      <h2 className="font-semibold">历史研发轮次</h2>
+      <select aria-label="研发计划版本" value={String(sequence)} onChange={event => setVersion(event.target.value)}
+        className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
+        {history.map(([id]) => <option key={String(id)} value={String(id)}>
+          {id == null ? '未标注版本' : `计划 V${id}`}
+        </option>)}
+      </select>
+      <span className="text-xs text-slate-500">只读 · {stages.size} 个阶段</span>
+      <button type="button" className="ml-auto rounded-md border bg-white px-3 py-1.5 text-sm" onClick={onClose}>返回当前计划</button>
+    </header>
+    {plan && <div className="mb-4 text-sm leading-6 text-slate-700">
+      <p>{plan.goal}</p>
+      {plan.edges.length > 0 && <p className="mt-1 text-xs text-slate-500">
+        {plan.edges.map(edge => `${planned.get(edge.source)?.name ?? edge.source} → ${planned.get(edge.target)?.name ?? edge.target}`).join('　·　')}
+      </p>}
+    </div>}
+    <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr))]">
+      {Array.from(stages, ([id, attempts]) => {
+        const stage = planned.get(id) ?? attempts.find(run => run.stage_snapshot)?.stage_snapshot;
+        const summaries = analyses?.filter(item => item.plan_sequence === sequence && item.stage_id === id &&
+          item.status === 'ready' && item.report_version_id && item.run_ids.length > 0 &&
+          item.run_ids.every(runId => attempts.some(run => run.run_id === runId)));
+        return <section key={id} className="min-w-0 break-words rounded-lg border border-slate-200 bg-white p-4">
+          <h3 className="text-sm font-semibold">{stage?.name || id}</h3>
+          {!attempts.length && <p className="mt-2 text-xs text-slate-500">{planned.get(id)?.enabled ? '无执行记录' : '未启用'}</p>}
+          {attempts.map(run => <article key={run.run_id} className="mt-3 grid gap-1.5 border-t pt-3 text-xs">
+            <h4 className="font-medium">{run.task_name}{run.plan_attempt != null && ` · 第 ${run.plan_attempt} 次`}</h4>
+            <p className="text-slate-600">{statusLabel(run)}{run.platform_task_id && ` · Studio 任务 #${run.platform_task_id}`}</p>
+            {run.waiting_reason && <p className="text-amber-800">{run.waiting_reason}</p>}
+            {run.report_state === 'ready' && run.artifacts?.map(artifact => artifact.artifact_id &&
+              <ReportLink key={artifact.artifact_id} id={artifact.artifact_id} title="查看报告" />)}
+          </article>)}
+          {summaries?.map(item => <div className="mt-3 border-t pt-2" key={item.job_id}>
+            <ReportLink id={item.report_version_id!} title="阶段汇总" />
+          </div>)}
+        </section>;
+      })}
+    </div>
+  </dialog>;
+}
+
 export function StageWorkspace({ snapshot, onOpenRuntime }: {
   snapshot: ConversationSnapshot; onOpenRuntime?: () => void;
 }) {
   const [selectedRuns, setSelectedRuns] = useState<Record<string, string>>({});
   const [selectedRound, setSelectedRound] = useState('');
+  const [historyProject, setHistoryProject] = useState<string | null>(null);
   const currentProject = snapshot.project;
   if (!currentProject) return null;
   const rounds = projectPlanRounds(currentProject);
@@ -53,24 +117,24 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
   const preparation = round?.preparation;
   const prior = preparation && projectAtRound(currentProject, preparation.planSequence);
   const inherited = prior?.plan.stages.filter(stage => preparation?.stageIds.includes(stage.id)) ?? [];
-  const runsFor = (sequence: number) => (snapshot.experiment_executions ?? []).filter(run =>
-    (run.project_id == null || run.project_id === project.project_id) && (run.plan_sequence === sequence ||
-      (run.plan_sequence == null && !currentProject.plan_history?.length)));
-  const executions = runsFor(project.plan_sequence);
-  const previousRuns = prior ? runsFor(prior.plan_sequence) : [];
+  const {current: executions, history} = researchRounds(currentProject, snapshot.experiment_executions ?? [], snapshot.preparation);
+  const archived = new Map(history);
   const catalog = snapshot.preparation?.policy.workflow_nodes;
   const known = new Set(project.plan.stages.map(stage => stage.id));
-  const historical = executions.filter(run => run.stage_id && !known.has(run.stage_id) && run.stage_snapshot)
+  const showHistorical = !preparation && rounds.length <= 1 && !history.length;
+  const historical = !showHistorical ? [] : executions.filter(run => run.stage_id && !known.has(run.stage_id) && run.stage_snapshot)
     .filter((run, index, all) => all.findIndex(other => other.stage_id === run.stage_id) === index)
     .map(run => ({ id: run.stage_id!, kind: run.stage_snapshot!.kind, name: run.stage_snapshot!.name, description: '历史阶段', enabled: false, placeholder: false }));
   const roundIds = round && new Set(round.stageIds);
-  const currentStages = round?.preparation || rounds.length > 1 || snapshot.preparation?.plan_history?.length ? project.plan.stages.filter(stage => roundIds?.has(stage.id))
-    : [...project.plan.stages, ...historical];
+  const currentStages = showHistorical ? [...project.plan.stages, ...historical]
+    : project.plan.stages.filter(stage => roundIds?.has(stage.id));
   const stages = [...inherited, ...currentStages];
   const stageKey = (stage: typeof stages[number]) => inherited.includes(stage) ? `history:${prior!.plan_sequence}:${stage.id}` : stage.id;
   const stageActivity = new Map(stages.map(stage => {
     const source = inherited.includes(stage) ? prior! : project;
-    const stageRuns = (source === project ? executions : previousRuns).filter(run => run.stage_id === stage.id);
+    const stageRuns = source === currentProject
+      ? executions.filter(run => run.stage_id === stage.id)
+      : archived.get(source.plan_sequence)?.stages.get(stage.id) ?? [];
     const supersededTasks = new Set(source.superseded_task_ids ?? []);
     const pendingTasks = new Set(source.plan_extensions?.filter(item => item.approved === false).flatMap(item => [...item.added_task_ids, ...(item.updated_task_ids ?? [])]));
     const tasks = (source.plan.tasks ?? []).filter(task => task.stage_id === stage.id);
@@ -80,7 +144,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
     const analysisTasks = separateAnalysis ? tasks.filter(task => task.kind === 'analysis') : [];
     const analysisTaskIds = new Set(analysisTasks.map(task => task.id));
     const runs = stageRuns.filter(run => !analysisTaskIds.has(run.task_id));
-    const operations = stageOperations(snapshot, stage.id);
+    const operations = stageOperations({...snapshot, project: source}, stage.id);
     const lastActivity = new Map<string, number>();
     for (const operation of operations) {
       const runId = operation.execution!.task_run_id;
@@ -120,7 +184,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
       else if (current.some(run => !run)) status = '部分完成';
     }
     const analysis = analysisTasks.map(task => {
-      const run = stageRuns.filter(run => run.task_id === task.id && run.plan_sequence === source.plan_sequence)
+      const run = stageRuns.filter(run => run.task_id === task.id)
         .sort((a, b) => (a.plan_attempt ?? 1) - (b.plan_attempt ?? 1)).at(-1);
       const blocked = run && ['failed', 'cancelled', 'needs_input'].includes(run.state);
       const requiresReport = run?.report_required || task.outputs?.some(output => output.kind === 'report');
@@ -129,7 +193,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
       const delivery = run && (awaitingReport && (run.report_state === 'ready' || run.report_state === 'not_started')
         ? '待校验登记' : deliveryLabel(run));
       const label = blocked ? statusLabel(run) : delivery
-        ?? baselineAnalysisTurnStatus(snapshot, task.id) ?? (run ? statusLabel(run) : '待执行');
+        ?? (source === currentProject ? baselineAnalysisTurnStatus(snapshot, task.id) : undefined) ?? (run ? statusLabel(run) : '待执行');
       return {id: task.id, title: stage.kind === 'init' && analysisTasks.length === 1 ? BASELINE_ANALYSIS_TITLE : task.name,
         label, awaitingReport, failed: blocked || run?.report_state === 'registration_failed' || run?.report_state === 'failed'};
     });
@@ -152,7 +216,12 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2>workflowPLAN · 阶段状态</h2>
-        {onOpenRuntime && <button type="button" onClick={onOpenRuntime} className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white">调试与发布</button>}
+        {project.plan_sequence != null && <span className="text-xs font-medium text-violet-700">{project === currentProject ? '当前计划' : '历史计划'} V{project.plan_sequence}</span>}
+        {history.length > 0 && <button type="button" aria-haspopup="dialog" onClick={() => setHistoryProject(project.project_id)}
+          className="rounded border border-violet-200 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-800 hover:bg-violet-100">
+          历史轮次（{history.length}）
+        </button>}
+        {project === currentProject && onOpenRuntime && <button type="button" onClick={onOpenRuntime} className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white">调试与发布</button>}
         {rounds.length > 1 && <label className="text-xs text-slate-600">训练轮次
           <select aria-label="训练轮次" value={round?.id} onChange={event => setSelectedRound(event.target.value)} className="ml-2 rounded border px-2 py-1">
             {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
@@ -162,6 +231,8 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
       </div>
       <span className="font-mono text-xs text-slate-500" title={project.project_id}>Project {project.project_id.slice(0, 12)}</span>
     </header>
+    {historyProject === project.project_id && history.length > 0 &&
+      <ResearchHistory history={history} analyses={snapshot.stage_analyses} onClose={() => setHistoryProject(null)} />}
     {stages.length > 0 && <div role="region" aria-label="工作流阶段与执行详情" tabIndex={0}
       className="stage-workspace-track mt-2 overflow-x-auto pb-3">
       <WorkflowStageRow plan={{...project.plan, stages: visibleStages, edges}} columnWidth={stageWidth} catalog={catalog}
@@ -183,7 +254,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
                 <select aria-label={`${stage.name} 的执行记录`} value={selected?.run_id} onChange={event => setSelectedRuns(current => ({...current, [selectionKey]: event.target.value}))} className="mt-1 block w-full rounded border bg-white p-2 text-xs text-slate-700">
                   {runs.map(run => {
                     const attempts = byTask.get(run.task_id)!;
-                    const attempt = attempts.length > 1 ? `第 ${attempts.indexOf(run) + 1} 次 · ` : '';
+                    const attempt = attempts.length > 1 ? `第 ${run.plan_attempt ?? attempts.indexOf(run) + 1} 次 · ` : '';
                     return <option key={run.run_id} value={run.run_id}>{attempt}{run.task_name} · {statusLabel(run)}</option>;
                   })}
                 </select>

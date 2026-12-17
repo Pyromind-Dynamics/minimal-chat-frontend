@@ -9,6 +9,7 @@ import {
   type GraphRunDetail,
   type SampleBatchReceipt,
   type StageRun,
+  type TaskRun,
 } from '../echomindRuntime';
 import { collectionSimulationStatus, type CollectionSimulation } from '../echomindResources';
 
@@ -79,7 +80,7 @@ function stageStep(
   title: string,
   stage: StageRun | undefined,
   run: GraphRun | undefined,
-  verifyingStageId: string | undefined,
+  pendingTask: TaskRun | undefined,
 ): Step {
   if (!stage) {
     const stopped = run?.status === 'failed' || run?.status === 'canceled';
@@ -103,9 +104,15 @@ function stageStep(
     step.message = stage.error || stage.message;
   }
   if (stage.status === 'waiting_external') {
-    if (stage.run_id === verifyingStageId) {
-      step.label = '等待校验产物';
-      step.message ||= '平台回调已成功';
+    if (pendingTask && stage.run_id === pendingTask.stage_run_id) {
+      if (pendingTask.status === 'submitting') {
+        step.label = '等待登录以提交任务';
+      } else if (pendingTask.provider_reported_status === 'succeeded') {
+        step.label = pendingTask.requires_request_credentials ? '等待登录以校验产物' : '等待校验产物';
+        step.message ||= '平台回调已成功';
+      } else {
+        step.label = '等待登录以查询结果';
+      }
     } else if (stage.task_runs.some(task => (task.provider_reported_status ?? task.status) === 'running')) {
       step.label = '平台执行中';
       step.tone = 'active';
@@ -188,12 +195,12 @@ export function ProductionFlywheel({ run, detail, lineageDetail, detailError, si
   children?: ReactNode;
 }) {
   const stages = detail?.stage_runs ?? [];
-  const verifyingStageId = detail ? pendingArtifactVerificationTask(detail)?.stage_run_id : undefined;
+  const pendingTask = detail ? pendingArtifactVerificationTask(detail) : undefined;
   const processing = lineageDetail ? lineageDetail.nodes.map(node => {
     const title = node.node_id;
     const latest = node.attempts.at(-1);
     const stage = latest && stages.find(item => item.run_id === latest.stage_run_id);
-    if (stage || !latest) return stageStep(title, stage, run, verifyingStageId);
+    if (stage || !latest) return stageStep(title, stage, run, pendingTask);
     const tones: Record<StageRun['status'], Step['tone']> = {
       succeeded: 'complete', failed: 'error', running: 'active', clarifying: 'active', pending: 'idle', canceled: 'idle',
       paused: 'waiting', waiting_external: 'waiting', waiting_user: 'waiting',
@@ -204,7 +211,7 @@ export function ProductionFlywheel({ run, detail, lineageDetail, detailError, si
     const latest = stages.filter(stage => stage.node_type === type)
       .sort((a, b) => b.attempt - a.attempt || b.created_at.localeCompare(a.created_at));
     const stage = latest.find(item => run?.current_stage_ids.includes(item.run_id)) ?? latest[0];
-    return stageStep(title, stage, run, verifyingStageId);
+    return stageStep(title, stage, run, pendingTask);
   });
   const sampleBatch = (detail?.run.run_id === run?.run_id ? detail?.sample_batch : undefined)
     ?? (lineageDetail?.run.run_id === run?.run_id ? lineageDetail?.sample_batch : undefined);

@@ -27,6 +27,7 @@ import { deriveDisplayConnectionState } from '../productStreamState';
 import { PreparationPlanMessage } from './PreparationPlanMessage';
 import { useProjectLineage } from '../hooks/useProjectLineage';
 import { StageWorkspace } from './StageWorkspace';
+import { completedSelection } from '../consolidationProgress';
 import { ProjectRuntimeWorkbench } from './ProjectRuntimeWorkbench';
 import { ProjectOverview } from './observations/ProjectOverview';
 import { ProjectConfirmationPanel } from './ProjectConfirmationPanel';
@@ -34,7 +35,8 @@ import { ReportDeliveryPreview } from './ReportDelivery';
 import { ProjectChatDrawer } from './ProjectChatDrawer';
 import { ProjectExecutionQueue } from './ProjectExecutionQueue';
 import { DeleteConversationDialog } from './DeleteConversationDialog';
-import { managerChatEvents, preparationPlanStatus } from '../preparation';
+import { RestartPreparation } from './RestartPreparation';
+import { canRestartPreparation, managerChatEvents, preparationPlanStatus } from '../preparation';
 
 type RuntimeWorkbenchLocation = {projectId: string; preferredDebugRunId?: string};
 type ConversationSelection = { conversationId?: string; projectId?: string; cluster?: string; runtime?: RuntimeWorkbenchLocation };
@@ -264,7 +266,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         xCluster: cluster ?? (selection.projectId ? undefined : navigationOptions.xCluster),
       }, signal);
       if (signal.aborted) return;
-      const chatOptions = { ...navigationOptions, xCluster: snapshot.project?.cluster ?? navigationOptions.xCluster };
+      const chatOptions = { ...navigationOptions, xCluster: snapshot.project_identity?.cluster ?? snapshot.project?.cluster ?? navigationOptions.xCluster };
       const chat = await chatClient.snapshot(id, chatOptions, signal).catch(() => undefined);
       if (signal.aborted) return;
       activeId.current = id;
@@ -277,7 +279,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       setError(null); setNotice(null);
       setHasConnected(false);
       setAfterSeq(snapshot.through_seq);
-      const projectId = selection.projectId ?? snapshot.project?.project_id ?? null;
+      const projectId = snapshot.project ? selection.projectId ?? snapshot.project.project_id : null;
       setSelectedProjectId(projectId);
       const runtime = projectId && selection.runtime?.projectId === projectId ? selection.runtime : null;
       setRuntimeWorkbench(runtime);
@@ -610,7 +612,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
 
   const respondToInput = async (requestId: string, status: 'answered' | 'cancelled', answers: import('../types').UserInputAnswer[], commandId: string) => {
     const id = activeId.current; if (!id) throw new Error('会话未打开');
-    await client.command(id, {type: 'input_response', command_id: commandId, request_id: requestId, status, answers}, options);
+    const receipt = await client.command(id, {type: 'input_response', command_id: commandId, request_id: requestId, status, answers}, options);
+    if (receipt.status === 'failed' || receipt.response.accepted === false) {
+      throw new Error(String(receipt.response.message || '回答未提交，请重试。'));
+    }
+    if (activeId.current !== id) return;
     await refresh();
   };
 
@@ -629,7 +635,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const managerProject = snapshot?.project;
   const identityId = snapshot?.project_identity?.project_id ?? managerProject?.project_id;
   const currentProjectId = managerProject ? selectedProjectId ?? managerProject.project_id : null;
-  const selectedProject = projects.find(project => project.project_id === currentProjectId);
+  const selectedProject = projects.find(project => project.project_id.replaceAll('-', '') === currentProjectId?.replaceAll('-', ''));
   const isManagerProject = !!currentProjectId && !!managerProject
     && currentProjectId.replaceAll('-', '') === managerProject.project_id.replaceAll('-', '');
   const runtimeOptions = useMemo(() => selectedProject?.cluster && selectedProject.cluster !== options.xCluster
@@ -749,6 +755,37 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
 
   const recoveryAction = isProject && state.snapshot ? pausedProjectAction(state.snapshot) : undefined;
   const controlAction = canInterruptExecution ? 'cancel' : recoveryAction ?? 'continue';
+  const canRestart = snapshot && isManagerProject && !workspaceUnavailable && !snapshotRefreshFailed
+    && state.status === 'idle' && !activeSubagents.size && canRestartPreparation(snapshot, selectedProject);
+  const restartPreparation = async (reuseBaseline: boolean, commandId: string) => {
+    const id = activeId.current, epoch = generation.current;
+    if (!canRestart || !id || snapshot?.conversation_id !== id || !snapshot.preparation || busy) return;
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const receipt = await client.command(id, {
+        type: 'restart_preparation', command_id: commandId,
+        expected_preparation_revision: snapshot.preparation.revision, reuse_baseline: reuseBaseline,
+      }, options);
+      if (generation.current !== epoch || activeId.current !== id) return;
+      if (receipt.status === 'failed' || receipt.response.accepted === false) {
+        throw new Error(String(receipt.response.message || '未能返回准备阶段，请刷新后重试。'));
+      }
+      const selection = {conversationId: id, cluster: options.xCluster};
+      await open(selection);
+      if (activeId.current !== id || target.current !== selection) return;
+      setNotice('已返回准备阶段。请在原会话中说明任务目标、预期输出或评分标准的变化。');
+      const signal = request.current?.signal;
+      void refreshProjects(signal).catch(failure => {
+        if (!signal?.aborted) setError('项目列表刷新失败。' + messageOf(failure));
+      });
+    } catch (failure) {
+      if (generation.current !== epoch || activeId.current !== id) return;
+      scheduleRefresh();
+      throw failure;
+    } finally {
+      setBusy(false);
+    }
+  };
   const managerStatus = state.snapshot && <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-4 py-2">
     <span className="flex flex-wrap items-center gap-2 text-sm text-slate-700" role="status">
       {(state.status === 'running' || (platformTaskRunning && !executionSuspended)) && <span aria-hidden="true" className="size-2 rounded-full bg-blue-500" />}
@@ -758,6 +795,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       {!loading && progressConnection === 'connecting' && <span className="text-xs text-slate-500">正在同步进度</span>}
       {!loading && progressConnection === 'reconnecting' && <span className="text-xs text-amber-700">正在重新连接</span>}
     </span>
+    {canRestart && snapshot.preparation && <RestartPreparation key={snapshot.conversation_id + ':' + snapshot.preparation.revision}
+      canReuse={snapshot.preparation.baseline?.status === 'completed'} busy={busy} onConfirm={restartPreparation} />}
     {!state.snapshot.capabilities.read_only && (canInterruptExecution || (!pendingCount && (state.status === 'error' || state.status === 'stuck' || executionSuspended || recoveryAction))) && (
       <button type="button" disabled={busy} className="rounded border bg-white px-3 py-1 text-xs disabled:opacity-50"
         onClick={() => void controlManager(controlAction)}>
@@ -885,6 +924,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 projectId={currentProjectId}
                 projectName={selectedProject?.name ?? managerProject.plan.goal}
                 externalTasks={isManagerProject ? snapshot.external_tasks : undefined}
+                selection={isManagerProject ? completedSelection(snapshot) : undefined}
+                planSequence={isManagerProject ? managerProject.plan_sequence : undefined}
                 requestOptions={runtimeOptions}
                 lineage={lineage}
                 onClose={() => {

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../api';
 import { latestGraphConsolidationJob, type ConsolidationGeneration, type ConsolidationJob, type ConsolidationReview, type ConsolidationState, type ConsolidationTaskIds, type DatasetReplayEvidence, type FullProjectInfo, type RuntimeContractUpgradeDraft } from '../echomindRuntime';
 import type { ProductClient } from '../productClient';
-import { CONSOLIDATION_STAGES as STAGES, canApplyConsolidation, consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest } from '../consolidationProgress';
+import { CONSOLIDATION_STAGES as STAGES, canApplyConsolidation, consolidationRequestMode, matchesSelection, repairPlatformTasks, repairStage, restoreConsolidationRequest, type CompletedSelection } from '../consolidationProgress';
 import type { ConversationSnapshot } from '../types';
 
 const LABELS = {dataset: 'Dataset', train: 'Train', eval: 'Eval'};
@@ -20,13 +20,14 @@ const PLATFORM_STATUS: Record<string, string> = {
   terminated: '已终止', stopped: '已停止', canceled: '已取消',
 };
 
-export function ConsolidationProgress({ state, review: reviewProp, repair: repairProp, externalTasks, requestLabel, canApply, disabled, onControl }: {
+export function ConsolidationProgress({ state, review: reviewProp, repair: repairProp, externalTasks, requestLabel, canApply, recommended, disabled, onControl }: {
   state: ConsolidationState | null;
   review?: ConsolidationReview | null;
   repair?: ConsolidationGeneration['repair'];
   externalTasks?: ConversationSnapshot['external_tasks'];
   requestLabel?: string;
   canApply?: boolean;
+  recommended?: boolean;
   disabled: boolean;
   onControl: (job: ConsolidationJob, action: 'pause' | 'resume') => void;
 }) {
@@ -37,15 +38,17 @@ export function ConsolidationProgress({ state, review: reviewProp, repair: repai
   const tasks = repairPlatformTasks(externalTasks, job ? job.repair_command_id : repair?.command_id);
   const awaitingTask = tasks.some(task => ['pending', 'running', 'waiting'].includes(task.status));
   const issues = review?.blockers?.length ? review.blockers : job?.blockers ?? [];
+  const origin = recommended && !review?.draft && !job && !repair ? review?.context.evidence.eval.native_evaluation : null;
   const staticOnly = canApply && review?.stages?.every(row => row.verification === 'static');
   const status = requestLabel ?? (canApply ? staticOnly ? '静态校验通过，可采用执行方案' : '校验通过，可采用执行方案'
     : review?.issue && (!job || job.status === 'ready') ? '需要处理阻塞项'
     : job ? JOB_LABELS[job.status]
     : repair?.status === 'working' ? (awaitingTask ? '等待平台回调' : repair.command_id ? '正在补齐与复核' : '等待当前会话')
     : repair?.status === 'needs_input' ? '等待用户确认' : repair?.status === 'blocked' || issues.length ? '需要处理阻塞项'
+    : origin ? `计划 V${origin.plan_sequence} · 推荐研发来源`
     : review ? '已读取校验结果' : '尚未读取执行方案');
   const reason = job ? job.waiting_reason : repair?.message;
-  return <div aria-label="固化任务进度" className="space-y-2 rounded border border-blue-100 bg-white/80 p-3 text-xs text-slate-700">
+  return <div aria-label="固化任务进度" className="@container space-y-2 rounded border border-blue-100 bg-white/80 p-3 text-xs text-slate-700">
     <div className="flex flex-wrap items-center gap-2">
       <p role="status" className="mr-auto font-semibold">{current && `${LABELS[current]} · `}{status}</p>
       {job && ACTIVE_JOB_STATES.has(job.status) && <button type="button" disabled={disabled} className={BUTTON} onClick={() => onControl(job, 'pause')}>暂停固化任务</button>}
@@ -55,7 +58,8 @@ export function ConsolidationProgress({ state, review: reviewProp, repair: repai
     {reason && reason !== status && !issues.some(issue => issue.message === reason) && <p className="whitespace-pre-line">{reason}</p>}
     {review?.issue && <p role="alert" className="whitespace-pre-line break-words text-amber-900">{review.issue}</p>}
     {(job?.status === 'waiting_input' || (!job && repair?.status === 'needs_input')) && <p>请在当前 Project 的「待确认」中回复 Agent。</p>}
-    <ol aria-label="阶段校验结果" className="grid gap-2 sm:grid-cols-3">{STAGES.map(stage => {
+    <ol aria-label={origin ? '推荐研发来源' : '阶段校验结果'}
+      className={origin ? 'grid gap-7 @lg:grid-cols-3' : 'grid gap-2 sm:grid-cols-3'}>{STAGES.map(stage => {
       const row = review?.stages?.find(item => item.stage === stage);
       const blockers = issues.filter(item => item.stage === stage);
       const source = review?.context.evidence[stage]?.task_id ?? job?.task_ids[stage];
@@ -67,9 +71,21 @@ export function ConsolidationProgress({ state, review: reviewProp, repair: repai
         : row?.verification === 'replayed' ? '已用新批次回放验证'
         : row?.verification === 'static' ? '已通过静态校验' : row?.status === 'ready' ? '已通过校验' : '待验证';
       return <li key={stage} aria-current={stage === current ? 'step' : undefined}
-        className={`min-w-0 space-y-1 rounded border p-2 ${stage === current ? 'border-blue-400 bg-blue-50' : 'border-slate-200'}`}>
-        <strong>{LABELS[stage]} · {label}</strong>
-        {source && <p>研发任务 {source}</p>}
+        className={`min-w-0 space-y-1 rounded border p-2 ${origin ? 'relative border-blue-200 bg-white p-3' :
+          stage === current ? 'border-blue-400 bg-blue-50' : 'border-slate-200'}`}>
+        {origin ? <>
+          {stage !== 'dataset' && <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5"
+            className="absolute -top-6 left-1/2 size-5 -translate-x-1/2 rotate-90 text-blue-500 @lg:top-1/2 @lg:-left-6 @lg:translate-x-0 @lg:-translate-y-1/2 @lg:rotate-0">
+            <path d="M1 10h17m-6-6 6 6-6 6" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>}
+          <strong className="block break-all text-sm text-slate-900">{LABELS[stage]} {stage === 'eval' ? `run ${source}` : `#${source}`}</strong>
+          <p className="break-words text-slate-600">{stage === 'dataset' ? '产出训练数据' : stage === 'train'
+            ? '训练并保存 checkpoint' : `验证集选中 checkpoint-${origin.config.step}`}</p>
+        </> : <>
+          <strong>{LABELS[stage]} · {label}</strong>
+          {source && <p>{stage === 'eval' && review?.context.evidence.eval.source === 'checkpoint_evaluation'
+            ? `平台 Eval run ${source}` : `研发任务 ${source}`}</p>}
+        </>}
         {localVerified && <p>已核验 {localRunCount} 批小样</p>}
         {!!row?.verification_task_ids?.length && <p>回放已核验 · {row.verification_task_ids.join('、')}</p>}
         {stage === current && tasks.length > 0 && <ul aria-label="修复任务">{tasks.map(task =>
@@ -77,6 +93,7 @@ export function ConsolidationProgress({ state, review: reviewProp, repair: repai
         {blockers.map((item, index) => <p key={`${item.code}:${index}`} className="whitespace-pre-line break-words text-amber-800">{item.message}</p>)}
       </li>;
     })}</ol>
+    {origin && <p className="leading-5 text-slate-600">以上为推荐来源。确认后点击「生成执行方案」完成校验，也可手动调整任务。</p>}
     {state && (state.project_goal || Object.keys(state.stages).length > 0) && <details>
       <summary className="cursor-pointer">研发交付记录</summary>
       {state.project_goal && <p className="mt-1">{state.project_goal}</p>}
@@ -132,6 +149,7 @@ export function DatasetReplayPolicy({ replay }: { replay: DatasetReplayEvidence 
 
 interface Props {
   client: ProductClient;
+  selection?: CompletedSelection;
   projectId: string;
   storageKey: string;
   options: RequestOptions;
@@ -141,9 +159,10 @@ interface Props {
   renderDraft: (draft: RuntimeContractUpgradeDraft) => ReactNode;
 }
 
-export function ExecutionPlanConsolidation({ client, projectId, storageKey, options, disabled, externalTasks, onApply, renderDraft }: Props) {
+export function ExecutionPlanConsolidation({ client, projectId, storageKey, options, disabled, externalTasks, selection, onApply, renderDraft }: Props) {
   const [request, setRequest] = useState<GenerationRequest | null>(() => savedRequest(storageKey));
-  const [taskIds, setTaskIds] = useState<ConsolidationTaskIds>(request?.taskIds ?? {});
+  const [enteredIds, setTaskIds] = useState<ConsolidationTaskIds>(request?.taskIds ?? {});
+  const [preview, setPreview] = useState<{key: string; review: ConsolidationReview | null} | null>(null);
   const [generatedReview, setReview] = useState<ConsolidationReview | null>(null);
   const [repair, setRepair] = useState<ConsolidationGeneration['repair']>(null);
   const [applying, setApplying] = useState(false);
@@ -196,7 +215,8 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
     async function check() {
       try {
         const result = requestMode === 'review'
-          ? {review: await client.reviewConsolidation(projectId, selected, options, true), repair: null}
+          ? {review: await client.reviewConsolidation(projectId, selected, options, true,
+            {readOnly: true, signal: controller.signal}), repair: null}
           : await client.generateConsolidation(projectId, selected, options, retryId, controller.signal, requestMode === 'background');
         if (controller.signal.aborted) return;
         retryId = undefined;
@@ -223,8 +243,27 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
 
   const visibleGoalState = selectionDirty || request && !request.reviewOnly ? null : goalState;
   const currentJob = visibleGoalState ? latestGraphConsolidationJob(visibleGoalState) : null;
-  const review = currentJob ? currentJob.review ?? null : generatedReview;
-  const blocked = disabled || !!request || applying || !!currentJob && ACTIVE_JOB_STATES.has(currentJob.status);
+  const previewKey = selection && !currentJob && !request && !generatedReview && !selectionDirty && !error &&
+    selection.projectId.replaceAll('-', '') === projectId.replaceAll('-', '') && serverManaged !== null
+    ? JSON.stringify(selection) : '';
+  const checking = !!previewKey && preview?.key !== previewKey;
+  useEffect(() => {
+    if (!checking || disabled) return;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    void client.reviewConsolidation(projectId, {}, options, true, {readOnly: true, signal}).then(
+      review => { if (!signal.aborted) setPreview({key: previewKey, review}); },
+      () => { if (!signal.aborted) setPreview({key: previewKey, review: null}); },
+    );
+    return () => controller.abort();
+  }, [checking, client, disabled, options, previewKey, projectId]);
+
+  const suggested = previewKey && preview?.key === previewKey && preview.review && selection &&
+    matchesSelection(selection, preview.review) ? preview.review : null;
+  const taskIds = suggested ? Object.fromEntries(STAGES.map(stage => [stage, suggested.context.evidence[stage].task_id])) : enteredIds;
+  const review = currentJob ? currentJob.review ?? null : generatedReview ?? suggested;
+  const editingBlocked = disabled || !!request || applying || !!currentJob && ACTIVE_JOB_STATES.has(currentJob.status);
+  const blocked = editingBlocked || checking;
   const source = review?.context.source_batch ?? review?.context.image_directory;
   const canApply = canApplyConsolidation(review) && (currentJob ? currentJob.status === 'ready' : !repair);
   const retryCommandId = currentJob ? currentJob.status === 'blocked' && currentJob.repair_command_id || undefined
@@ -232,6 +271,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
   const start = () => {
     if (blocked) return;
     const next = {taskIds, reviewOnly: false, retryCommandId};
+    setTaskIds(taskIds);
     setSelectionDirty(false);
     remember(storageKey, taskIds);
     setError('');
@@ -277,7 +317,11 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
 
   return <section aria-label="研发成果转执行方案" className="mt-4 space-y-3 rounded-lg border border-blue-200 bg-blue-50/60 p-3">
     <h4 className="text-sm font-semibold">从研发成果生成执行方案</h4>
-    <ConsolidationProgress state={visibleGoalState} review={review} repair={repair} externalTasks={externalTasks}
+    {checking && !disabled && <p role="status" className="text-xs text-slate-600">正在核对本轮研发记录…</p>}
+    {previewKey && !checking && !suggested && <p className="text-xs text-amber-800">
+      未核实唯一且匹配本轮选模的执行记录，请检查研发任务后再生成。
+    </p>}
+    <ConsolidationProgress state={visibleGoalState} review={review} recommended={!!suggested} repair={repair} externalTasks={externalTasks}
       requestLabel={request && !review && !repair ? request.reviewOnly ? '正在读取审阅结果' : disabled ? '等待当前操作完成' : '正在核对研发记录和产物' : undefined}
       canApply={!!canApply} disabled={controlling || applying} onControl={(job, action) => void controlJob(job, action)} />
     {progressError && <p role="alert" className="text-xs text-red-800">{progressError}</p>}
@@ -285,7 +329,7 @@ export function ExecutionPlanConsolidation({ client, projectId, storageKey, opti
       <summary className="cursor-pointer text-slate-700">指定研发任务 ID</summary>
       <div className="mt-2 grid gap-2 sm:grid-cols-3">
         {STAGES.map(stage => <label key={stage}>{LABELS[stage]}
-          <input disabled={blocked} inputMode="numeric" placeholder="自动选择" value={taskIds[stage] ?? ''}
+          <input disabled={editingBlocked} inputMode="numeric" placeholder="自动选择" value={taskIds[stage] ?? ''}
             onChange={event => {
               setTaskIds({...taskIds, [stage]: event.target.value});
               clearReview();

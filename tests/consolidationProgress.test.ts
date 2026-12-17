@@ -4,7 +4,8 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import {latestGraphConsolidationJob, type ConsolidationJob, type ConsolidationReview, type ConsolidationState} from '../src/echomindRuntime.ts';
-import {CONSOLIDATION_STAGES, canApplyConsolidation, consolidationRequestMode, repairPlatformTasks, repairStage, restoreConsolidationRequest} from '../src/consolidationProgress.ts';
+import {CONSOLIDATION_STAGES, canApplyConsolidation, completedSelection, consolidationRequestMode, matchesSelection, repairPlatformTasks, repairStage, restoreConsolidationRequest} from '../src/consolidationProgress.ts';
+import type {ConversationSnapshot} from '../src/types.ts';
 
 function state(): ConsolidationState {
   const job = (id: string, plan: number, created: string): ConsolidationJob => ({
@@ -28,6 +29,44 @@ test('consolidation progress selects the newest job within the current plan', ()
   const snapshot = state();
   assert.equal(latestGraphConsolidationJob(snapshot)?.job_id, 'current');
   assert.equal(latestGraphConsolidationJob({...snapshot, plan_sequence: 3}), null);
+});
+
+test('only a unique winning checkpoint from the current training attempt can be suggested', () => {
+  const run = (stage_id: string, task_id: string, platform_task_id: string) => ({
+    stage_id, task_id, platform_task_id, project_id: 'project', plan_sequence: 19, plan_attempt: 1,
+    role_id: 'main', state: 'succeeded', report_state: 'ready',
+  });
+  const dataset = run('dataset', 'prepare', '2871');
+  const train = run('train', 'fit', '2874');
+  const comparison = {...run('eval', 'best', '2892'),
+    metrics: {checkpoint_comparison: {selected_step: 60, selected_model: '/winner'}}};
+  const snapshot = {
+    conversation_id: 'chat', project: {project_id: 'project', conversation_id: 'chat', plan_sequence: 19, plan: {
+      stages: CONSOLIDATION_STAGES.map(id => ({id, kind: id, enabled: true})),
+      tasks: [dataset, train, comparison].map((item, index, all) => ({
+        id: item.task_id, stage_id: item.stage_id, inputs: index ? [{task_id: all[index - 1].task_id}] : [],
+      })),
+    }},
+    experiment_executions: [dataset, train, comparison, {...train, plan_sequence: 18}, {...train, project_id: 'other'},
+      run('eval', 'holdout', '2925')],
+  } as unknown as ConversationSnapshot;
+  const selection = completedSelection(snapshot);
+  assert.ok(selection);
+  const native = {project_id: 'project', conversation_id: 'chat', plan_sequence: 19, training_task_id: 'fit',
+    training_attempt: 1, task_id: 'best', run_id: 411, config: {kind: 'checkpoint', step: 60}, model_uri: '/winner'};
+  const result = (options = {}, taskId = '411') => ({context: {project_id: 'project', evidence: {
+    conversation_id: 'chat', dataset: {task_id: '2871'}, train: {task_id: '2874'},
+    eval: {task_id: taskId, source: 'checkpoint_evaluation', native_evaluation: {...native, ...options}},
+  }}} as ConsolidationReview);
+  assert.equal(matchesSelection(selection, result()), true);
+  assert.equal(matchesSelection(selection, result({}, '2892')), false);
+  for (const changes of [{plan_sequence: 18}, {training_attempt: 2}, {task_id: 'holdout'}, {model_uri: '/other'},
+    {config: {kind: 'test', step: 60}}, {config: {kind: 'checkpoint', step: 20}}]) {
+    assert.equal(matchesSelection(selection, result(changes)), false);
+  }
+  for (const extra of [train, {...train, plan_attempt: 2, state: 'failed'}, {...comparison, plan_attempt: 2, report_state: 'queued'}]) {
+    assert.equal(completedSelection({...snapshot, experiment_executions: [...snapshot.experiment_executions!, extra]} as ConversationSnapshot), undefined);
+  }
 });
 
 test('a complete static plan can be adopted without Dataset replay evidence', () => {
@@ -121,6 +160,18 @@ test('progress distinguishes stage delivery from execution checks and offers res
         {task_id: '77', run_id: 'callback:76:succeeded:next', status: 'running'},
       ], ...overrides,
     })).replaceAll('<!-- -->', '');
+    const suggestion = {...review, stages: [], blockers: [], context: {...review.context, evidence: {...review.context.evidence,
+      eval: {...review.context.evidence.eval, source: 'checkpoint_evaluation', native_evaluation: {plan_sequence: 19, config: {step: 60}}},
+    }}};
+    const sources = fallback({recommended: true, repair: null, review: suggestion});
+    assert.match(sources, /计划 V19 · 推荐研发来源/);
+    assert.match(sources, /Dataset #71.*Train #72.*Eval run 73.*验证集选中 checkpoint-60/s);
+    assert.equal((sources.match(/<svg aria-hidden="true"/g) ?? []).length, 2);
+    assert.match(sources, /点击「生成执行方案」完成校验/);
+    assert.doesNotMatch(sources, /已通过校验|可采用|已发布|阶段校验结果/);
+    const compiled = fallback({recommended: true, repair: null, review: {...suggestion, draft: {nodes: []}}});
+    assert.doesNotMatch(compiled, /推荐研发来源/);
+    assert.match(compiled, /阶段校验结果/);
     const replaying = fallback();
     assert.match(replaying, /Eval · 等待平台回调/);
     assert.match(replaying, /Dataset · 已用新批次回放验证.*研发任务 71.*回放已核验 · 70、74/s);

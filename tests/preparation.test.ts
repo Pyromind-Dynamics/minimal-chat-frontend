@@ -3,7 +3,11 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { canCreateProject, managerChatEvents, preparationPlanStatus, projectExecutionQueue, projectAtRound, projectPlanRounds, stageOperations } from '../src/preparation.ts';
+import {
+  canCreateProject, canRestartPreparation, managerChatEvents, preparationPlanStatus, projectAtRound,
+  projectExecutionQueue, projectPlanRounds, stageOperations,
+} from '../src/preparation.ts';
+import type { ProjectSummary } from '../src/echomindContract.ts';
 import type { ChatEvent, ConversationSnapshot, TimelineOperation } from '../src/types.ts';
 
 const snapshot = {
@@ -137,6 +141,36 @@ test('creation is offered only for the current ready draft after the turn ends',
   assert.equal(canCreateProject({...snapshot, pending_inputs: [{request_id: 'question', questions: []}]}), false);
 });
 
+test('only the idle writable development project can return to preparation', () => {
+  const project = {project_id:'ab-cd', lifecycle:'development', conversation_id:'chat'} as ProjectSummary;
+  const active = {
+    ...snapshot, capabilities: {read_only:false}, project: {project_id:'abcd', plan_sequence:2},
+    preparation: {...snapshot.preparation!, phase:'active', project_id:'abcd', restart_available:true},
+    external_tasks: [{task_id:'previous',status:'stopped'}],
+  } as ConversationSnapshot;
+  assert.equal(canRestartPreparation(active, project), true);
+  for (const restart_available of [undefined, false]) {
+    assert.equal(canRestartPreparation({...active, preparation:{...active.preparation!,restart_available}}, project), false);
+  }
+  assert.equal(canRestartPreparation(active), false);
+  assert.equal(canRestartPreparation(active, {...project, lifecycle:'frozen'}), false);
+  assert.equal(canRestartPreparation(active, {...project, project_id:'other'}), false);
+  assert.equal(canRestartPreparation(active, {...project, conversation_id:'other'}), false);
+  assert.equal(canRestartPreparation({...active, preparation:{...active.preparation!,phase:'ready'}}, project), false);
+  assert.equal(canRestartPreparation({...active, capabilities:{...active.capabilities,read_only:true}}, project), false);
+  assert.equal(canRestartPreparation({...active, status:'running'}, project), false);
+  assert.equal(canRestartPreparation({...active, pending_inputs:[{request_id:'confirm',questions:[]}]}, project), false);
+  assert.equal(canRestartPreparation({...active, experiment_queue:[{task_id:'todo',kind:'requirement'}]}, project), false);
+  for (const status of ['running','pending','waiting']) {
+    assert.equal(canRestartPreparation({...active, external_tasks:[{task_id:'run',status}]}, project), false);
+  }
+  assert.equal(canRestartPreparation({...active, external_tasks:[{task_id:'run',status:'succeeded',resume_pending:true}]}, project), false);
+  const run = {project_id:'abcd',plan_sequence:2,state:'waiting_analysis'} as import('../src/experimentExecutions.ts').ExperimentExecution;
+  assert.equal(canRestartPreparation({...active, experiment_executions:[run]}, project), false);
+  assert.equal(canRestartPreparation({...active, experiment_executions:[{...run,plan_sequence:1}]}, project), true);
+  assert.equal(canRestartPreparation({...active, experiment_executions:[{...run,state:'needs_input'}]}, project), true);
+});
+
 test('stage projection uses business execution bindings and never the native run ID or role name', () => {
   const child = (project: string, stage: string, run: string) => ({kind: 'operation', category: 'subagent', item_id: run, run_id: 'native-shared-name', execution: {project_id: project, stage_id: stage, task_run_id: run, plan_sequence: 1}} as TimelineOperation);
   const state = {...snapshot, project: {project_id: 'project'} as ConversationSnapshot['project'], timeline: [child('project', 'init', 'business-one'), child('project', 'eval', 'business-two'), child('other', 'init', 'business-three')]};
@@ -147,6 +181,14 @@ test('preparation card and workspace render the current plan, creation and stage
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   try {
     const {PreparationWelcome} = await server.ssrLoadModule('/src/components/PreparationWelcome.tsx');
+    const {RestartPreparation} = await server.ssrLoadModule('/src/components/RestartPreparation.tsx');
+    const restart = (canReuse: boolean) => renderToStaticMarkup(createElement(RestartPreparation, {canReuse, busy:false, onConfirm:async()=>{}}));
+    assert.match(restart(true), /重新设计 Rubric/);
+    assert.match(restart(true), /不会自动启动训练/);
+    assert.match(restart(true), /checked=""[^>]*\/>任务或输出已变，重新评测/);
+    assert.doesNotMatch(restart(true), /disabled=""/);
+    assert.match(restart(false), /disabled=""[^>]*\/>仅调整评分，复用基模预测/);
+    assert.match(restart(false), /返回准备阶段/);
     const welcome = renderToStaticMarkup(createElement(PreparationWelcome));
     assert.match(welcome, /收集信息/); assert.match(welcome, /审阅计划/); assert.match(welcome, /阶段执行/);
     const prep = {...snapshot, preparation: snapshot.preparation!};
@@ -430,6 +472,8 @@ test('preparation and its following training plan stay in one round with separat
     ]};
     const workspace = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: state}));
     assert.match(workspace, /value="plan-4" selected=""/);
+    assert.match(workspace, /当前计划 V5/);
+    assert.match(workspace, /历史轮次（2）/);
     assert.doesNotMatch(workspace, /第5轮/);
     assert.doesNotMatch(workspace, /计划记录|版本 5|Deferred train|Deferred eval|Unrelated export|#888|data-stage-id="train3"/);
     assert.match(workspace, /Prepared dataset/);

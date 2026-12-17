@@ -16,6 +16,7 @@ import {
   getRuntimeResourceProposal,
   isPlatformTracerScript,
   listCollectionSimulations,
+  preflightRuntimeResources,
   requestRuntimeResourceRepair,
   resourceProposalCanApply,
   resourceRepairActive,
@@ -27,6 +28,7 @@ import {
   type CollectionSimulation,
   type InferenceModelPreparation,
   type ProjectRuntimeSlot,
+  type RuntimeResourceCheck,
   type RuntimeResourceHealth,
   type RuntimeResourceProposal,
   type RuntimeResourceRepair,
@@ -82,6 +84,31 @@ function messageOf(error: unknown): string {
 
 function formText(data: FormData, name: string): string {
   return String(data.get(name) ?? '').trim();
+}
+
+function ResourcePreflight({projectId, digest, requestOptions}: {
+  projectId: string;
+  digest: string;
+  requestOptions: RequestOptions;
+}) {
+  const [checks, setChecks] = useState<RuntimeResourceCheck[] | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void preflightRuntimeResources(projectId, digest, requestOptions, controller.signal)
+      .then(result => { if (!controller.signal.aborted) setChecks(result); })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setChecks([{name: '平台', status: 'warning', message: '预检暂不可用，请刷新状态。确认时会再次检查。'}]);
+        }
+      });
+    return () => controller.abort();
+  }, [projectId, digest, requestOptions]);
+  return <div aria-live="polite" className="mt-2 space-y-1 rounded bg-slate-50 p-2">
+    <p className="font-medium">{checks ? '搭建前检查' : '正在检查平台资源…'}</p>
+    {checks?.map(check => <p key={check.name} className={check.status === 'blocked' ? 'text-red-700' : check.status === 'warning' ? 'text-amber-800' : 'text-slate-700'}>
+      {check.name} · {check.status === 'blocked' && '暂不能搭建 · '}{check.message}
+    </p>)}
+  </div>;
 }
 
 export function ProjectRuntimeResources({
@@ -490,6 +517,9 @@ export function ProjectRuntimeResources({
             ? `${currentProposal.setup.serving_inference_create.model_name} · ${currentProposal.setup.serving_inference_create.model_path} · ${currentProposal.setup.serving_inference_create.gpu_count} × ${currentProposal.setup.serving_inference_create.gpu_card}`
             : `绑定 Inference ${currentProposal.setup.serving_inference_id}`}</p>
           <p className="mt-1">{currentProposal.setup.attach_existing_tracer_id ? `绑定 Tracer ${currentProposal.setup.attach_existing_tracer_id}` : '创建 Tracer'} · 每批 {currentProposal.setup.tracer.training_batch_size} 条</p>
+          {!loading && !setupPending && !repairPending && <ResourcePreflight
+            key={`${projectId}:${currentProposal.digest}:${reload}`} projectId={projectId}
+            digest={currentProposal.digest} requestOptions={requestOptions} />}
           {currentProposal.setup.model_preparation && <div className="mt-2 break-all text-slate-600">
             <p>模型准备工作流 {currentProposal.setup.model_preparation.workflow_path}</p>
             <p className="mt-1">完整模型输出 {currentProposal.setup.model_preparation.output_model_path}</p>

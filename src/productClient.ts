@@ -70,14 +70,16 @@ export function createProductClient(path: string) {
       const query = validationProjectId ? `?validation_project_id=${encodeURIComponent(validationProjectId)}` : '';
       return readProduct<RuntimeContractUpgradeDraft>(`${projectBase(projectId)}/runtime-contract/draft${query}`, options, '执行方案');
     },
-    reviewConsolidation: (projectId: string, taskIds: ConsolidationTaskIds, options: RequestOptions, scriptOnly = false) => {
+    reviewConsolidation: (projectId: string, taskIds: ConsolidationTaskIds, options: RequestOptions, scriptOnly = false,
+      preview?: {readOnly: true; signal?: AbortSignal}) => {
       const query = new URLSearchParams();
       for (const [stage, id] of Object.entries(taskIds)) {
         if (id.trim()) query.set(`${stage}_task_id`, id.trim());
       }
       if (scriptOnly) query.set('script_only', 'true');
+      if (preview?.readOnly) query.set('read_only', 'true');
       const suffix = query.size ? `?${query}` : '';
-      return readProduct<ConsolidationReview>(`${projectBase(projectId)}/runtime-contract/consolidation${suffix}`, options, '研发执行记录');
+      return readProduct<ConsolidationReview>(`${projectBase(projectId)}/runtime-contract/consolidation${suffix}`, options, '研发执行记录', preview?.signal);
     },
     prepareConsolidation: (projectId: string, taskIds: ConsolidationTaskIds, options: RequestOptions, reviewNote?: string) =>
       productRequest<{ command_id: string; proposal_path: string }>(`${projectBase(projectId)}/runtime-contract/consolidation`, {

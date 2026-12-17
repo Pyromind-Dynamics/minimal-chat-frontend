@@ -6,6 +6,7 @@ import type { CollectionSimulation, ProjectRuntimeSlot } from '../echomindResour
 import type { ProductClient } from '../productClient';
 import { DebugExecutionAdoption } from './DebugExecutionAdoption';
 import { ExecutionPlanConsolidation } from './ExecutionPlanConsolidation';
+import type { CompletedSelection } from '../consolidationProgress';
 import { ProductionFlywheel } from './ProductionFlywheel';
 import { FlywheelRoundSelect } from './FlywheelLineagePanel';
 import type { ProjectLineage } from '../hooks/useProjectLineage';
@@ -66,6 +67,8 @@ export function ProjectRuntimeWorkbench({
   managerWorkbenchHref,
   preferredDebugRunId,
   externalTasks,
+  selection,
+  planSequence,
   lineage,
   resourceProposalDisabled = false,
 }: {
@@ -79,6 +82,8 @@ export function ProjectRuntimeWorkbench({
   managerWorkbenchHref?: (preferredDebugRunId?: string) => string;
   preferredDebugRunId?: string;
   externalTasks?: ConversationSnapshot['external_tasks'];
+  selection?: CompletedSelection;
+  planSequence?: number;
   lineage: ProjectLineage;
   resourceProposalDisabled?: boolean;
 }) {
@@ -126,6 +131,7 @@ export function ProjectRuntimeWorkbench({
   const activeRun = runs.find(run => ACTIVE_GRAPH_RUN_STATUSES.has(run.status)) ?? null;
   const consolidationScope = 'echomind-generation:' + JSON.stringify([
     project?.project.owner_user_id, requestOptions.userId, project?.project.cluster, requestOptions.xCluster, projectId,
+    ...(planSequence == null ? [] : [planSequence]),
   ]);
   const needsBinding = draft !== null && needsRuntimeBinding(draft);
   const adoptedPlanStale = draft?.issues.some(issue => issue.code === 'adopted_debug_execution_stale');
@@ -566,6 +572,7 @@ export function ProjectRuntimeWorkbench({
           <IssueList title="阻塞项" issues={draft.issues} empty="没有阻塞项" />
           <AssumptionList draft={draft} />
           {project && !isFrozen && <ExecutionPlanConsolidation key={consolidationScope} storageKey={consolidationScope} client={client}
+            selection={needsBinding && !draft.validation_project_id ? selection : undefined}
             projectId={projectId} options={requestOptions} externalTasks={externalTasks} disabled={!!busyAction || !!activeRun}
             onApply={async nextProject => {
               await loadProject(nextProject);

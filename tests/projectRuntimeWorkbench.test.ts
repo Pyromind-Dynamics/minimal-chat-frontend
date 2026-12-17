@@ -72,6 +72,30 @@ test('the active waiting task can use an authenticated request for artifact veri
   assert.equal(pendingArtifactVerificationTask(detail), undefined);
 });
 
+test('only a confirmed credential wait can advance a pending submission', () => {
+  const detail = {
+    run: {status: 'waiting_external', current_stage_ids: ['train']},
+    stage_runs: [{
+      run_id: 'train',
+      status: 'waiting_external',
+      task_runs: [{task_run_id: 'train-task', status: 'submitting', provider_run_id: null}],
+    }],
+    task_runs: [],
+  } as GraphRunDetail;
+  const task = detail.stage_runs[0].task_runs[0];
+  assert.equal(pendingArtifactVerificationTask(detail), undefined);
+  task.requires_request_credentials = true;
+  assert.equal(pendingArtifactVerificationTask(detail), task);
+  task.status = 'unknown';
+  assert.equal(pendingArtifactVerificationTask(detail), undefined);
+  task.status = 'submitting';
+  task.provider_run_id = '2945';
+  assert.equal(pendingArtifactVerificationTask(detail), undefined);
+  task.provider_run_id = null;
+  task.finished_at = '2026-12-15T16:20:00Z';
+  assert.equal(pendingArtifactVerificationTask(detail), undefined);
+});
+
 test('runtime workbench explains runtime binding and derives repeatable run inputs', async () => {
   const server = await createServer({
     define: {'window.location.host': JSON.stringify('localhost:5173')},
@@ -337,7 +361,18 @@ test('production flywheel keeps the active release and shows live and final stag
     assert.doesNotMatch(live, /以前的失败/);
 
     const evaluation = detail.stage_runs[2];
-    evaluation.task_runs[0].provider_reported_status = 'succeeded';
+    const activeTask = evaluation.task_runs[0];
+    activeTask.requires_request_credentials = true;
+    assert.match(render(), /Eval.*等待登录以查询结果.*平台任务 1078/);
+    evaluation.task_runs[0] = {...activeTask, status: 'submitting', provider_run_id: null};
+    const submitting = render();
+    assert.match(submitting, /Eval.*等待登录以提交任务/);
+    assert.doesNotMatch(submitting, /平台回调已成功|等待校验产物/);
+
+    evaluation.task_runs[0] = activeTask;
+    activeTask.provider_reported_status = 'succeeded';
+    assert.match(render(), /Eval.*等待登录以校验产物/);
+    activeTask.requires_request_credentials = false;
     evaluation.message = '需要项目所有者的浏览器会话';
     const verifying = render();
     assert.match(verifying, /Eval.*等待校验产物.*平台任务 1078.*需要项目所有者的浏览器会话/);

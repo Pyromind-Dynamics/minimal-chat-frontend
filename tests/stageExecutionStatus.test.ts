@@ -4,6 +4,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
 import { executionProgressLabel, type ExperimentExecution } from '../src/experimentExecutions.ts';
+import { researchRounds, type PreparationView, type ProjectView } from '../src/preparation.ts';
 
 const run: ExperimentExecution = {
   run_id: 'run1', project_id: 'project', plan_revision: null, task_id: 'task',
@@ -31,6 +32,63 @@ test('stage states distinguish platform waiting, analysis and delivery', () => {
   assert.equal(executionProgressLabel({...run, state: 'succeeded', report_state: 'ready'}), '已交付报告');
   assert.equal(executionProgressLabel({...run, state: 'succeeded', report_state: 'queued'}), '执行已完成 · 正在生成报告');
   assert.equal(executionProgressLabel({...run, state: 'succeeded', report_state: 'failed'}), '已成功 · 报告失败');
+});
+
+test('research history separates reused stage IDs, attempts and reports from the active plan', async () => {
+  const project = {project_id: 'project', plan_sequence: 19, plan: {
+    stages: [{id: 'stage', name: '新训练', enabled: true}], edges: [],
+  }} as ProjectView;
+  const failed = {...run, run_id: 'first', plan_sequence: 18, plan_attempt: 1,
+    stage_snapshot: {id: 'stage', name: '旧训练'}, state: 'failed', platform_task_id: '2831'};
+  const retry = {...failed, run_id: 'retry', plan_attempt: 2, platform_task_id: '2839', state: 'succeeded',
+    report_state: 'ready', artifacts: [{artifact_id: 'v474', name: 'report', uri: 'report', sha256: 'digest'}]};
+  const current = {...run, run_id: 'active', plan_sequence: 19, platform_task_id: '2874'};
+  const executions = [
+    {...failed, stage_id: 'other', plan_sequence: 17, run_id: 'older'},
+    failed, retry, current, {...run, run_id: 'legacy'},
+    {...failed, project_id: 'unrelated', plan_sequence: 16, platform_task_id: 'foreign'},
+  ];
+  const {history} = researchRounds(project, executions);
+  assert.deepEqual(history.map(([sequence]) => sequence), [18, 17, null]);
+  assert.deepEqual(researchRounds(project, [run]).current, [run]);
+  const preparation = {project_id: 'project', plan_history: [{plan_sequence: 18, plan: {
+    goal: '首轮研发', stages: [{id: 'stage', name: '训练阶段'}, {id: 'eval', name: '首次评测', enabled: true}],
+    edges: [{source: 'stage', target: 'eval'}],
+  }}]} as PreparationView;
+  assert.equal(researchRounds(project, [], {...preparation, project_id: 'other'}).history.length, 0);
+  const server = await createServer({server: {middlewareMode: true, ws: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {StageWorkspace, ResearchHistory} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
+    const active = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: {
+      project, experiment_executions: executions, timeline: [],
+    }}));
+    assert.match(active, /当前计划 V19/);
+    assert.match(active, /历史轮次（3）/);
+    assert.match(active, /1 个阶段/);
+    assert.match(active, /Studio 任务 #2874/);
+    assert.doesNotMatch(active, /旧训练|2831|2839|v474|foreign|执行历史/);
+    const waiting = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: {
+      project, experiment_executions: [failed, retry], timeline: [],
+    }}));
+    assert.match(waiting, /尚未执行/);
+    assert.doesNotMatch(waiting, /旧训练|2839|报告已就绪/);
+    const summary = {job_id: 'one', stage_id: 'stage', status: 'ready', run_ids: ['retry'],
+      plan_sequence: 18, report_version_id: 'v475'};
+    const previous = renderToStaticMarkup(createElement(ResearchHistory, {history, onClose: () => {},
+      analyses: [summary, {...summary, plan_sequence: 19, report_version_id: 'v485'},
+        {...summary, run_ids: ['another'], report_version_id: 'v486'}]}));
+    assert.match(previous, /旧训练/);
+    assert.match(previous, /第 1 次.*已失败.*#2831.*第 2 次.*#2839/);
+    assert.match(previous, /#echomind-report=v474/);
+    assert.match(previous, /#echomind-report=v475/);
+    assert.doesNotMatch(previous, /调试与发布|新训练|2874|v485|v486|foreign/);
+    const archived = renderToStaticMarkup(createElement(ResearchHistory, {
+      history: researchRounds(project, executions, preparation).history, onClose: () => {},
+    }));
+    assert.match(archived, /首轮研发.*训练阶段 → 首次评测.*无执行记录/);
+    assert.doesNotMatch(archived, /新训练|2874/);
+  } finally { await server.close(); }
 });
 
 test('Dataset file details show label counts for a single class', async () => {

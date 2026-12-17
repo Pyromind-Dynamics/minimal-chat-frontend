@@ -232,6 +232,14 @@ test('workbench client exposes conversation, project, publication, and graph-run
     await client.generateConsolidation('original', {}, {}, undefined, undefined, true);
     assert.deepEqual(JSON.parse(fetch.mock.calls[0].arguments[1].body), {task_ids: {}, background: true});
     fetch.mock.resetCalls();
+    await client.reviewConsolidation('original', {}, {}, true, {readOnly: true});
+    assert.equal(fetch.mock.calls.length, 1);
+    const [previewHref, init] = fetch.mock.calls[0].arguments;
+    const previewRequest = new URL(previewHref, 'http://localhost');
+    assert.equal(previewRequest.pathname, `${PROJECTS_PATH}/original/runtime-contract/consolidation`);
+    assert.equal(init?.method ?? 'GET', 'GET');
+    assert.deepEqual(Object.fromEntries(previewRequest.searchParams), {script_only: 'true', read_only: 'true'});
+    fetch.mock.resetCalls();
     await client.compileConsolidation('original', taskIds, {}, undefined, true);
     await client.generateConsolidation('original', taskIds, {}, 'retry-job', undefined, true, false);
     assert.deepEqual(fetch.mock.calls.map(call => JSON.parse(call.arguments[1].body)), [

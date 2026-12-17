@@ -132,7 +132,15 @@ export interface DatasetReplayEvidence {
 
 export interface ConsolidationReview {
   context: {
-    evidence: Record<ConsolidationStage, { task_id: string; definition_sha256: string }>;
+    project_id?: string;
+    evidence: Record<ConsolidationStage, {
+      task_id: string; definition_sha256: string; source?: string;
+      native_evaluation?: {
+        project_id: string; conversation_id: string; plan_sequence: number; task_id: string;
+        training_task_id: string; training_attempt: number; run_id: number; model_uri: string;
+        config: {kind: string; step: number};
+      } | null;
+    }> & {conversation_id?: string};
     evidence_sha256: string;
     source_batch?: string;
     image_directory?: string;
@@ -457,10 +465,15 @@ export function pendingArtifactVerificationTask(detail: GraphRunDetail): TaskRun
     if (stage.status !== 'waiting_external' || !detail.run.current_stage_ids.includes(stage.run_id)) continue;
     const legacyStorageWait = stage.message ===
       `${stage.node_id} is waiting for request credentials to poll the platform task: Storage verification requires the project owner's browser session.`;
-    const task = stage.task_runs.find(task => task.provider_run_id && !task.finished_at
-      && (task.status === 'submitted' || task.status === 'running')
-      && (task.provider_reported_status === 'succeeded' || task.requires_request_credentials
-        || (task.requires_request_credentials === undefined && legacyStorageWait)));
+    const task = stage.task_runs.find(task => {
+      if (task.finished_at) return false;
+      if (task.status === 'submitting') {
+        return task.provider_run_id == null && task.requires_request_credentials === true;
+      }
+      return task.provider_run_id && (task.status === 'submitted' || task.status === 'running')
+        && (task.provider_reported_status === 'succeeded' || task.requires_request_credentials
+          || (task.requires_request_credentials === undefined && legacyStorageWait));
+    });
     if (task) return task;
   }
 }

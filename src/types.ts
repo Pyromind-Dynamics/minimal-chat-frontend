@@ -373,7 +373,15 @@ export interface UserInputQuestion {
 
 export type ReadInputHtml = (requestId: string, questionId?: string) => Promise<{html: string}>;
 
+export interface RubricPreview {
+  expected_output?: string;
+  rationale?: string;
+  aggregation: string;
+  items: {id: string; label?: string; criterion: string; weight: number; hard_constraint: boolean}[];
+}
+
 export interface UserInputPresentation {
+  rubric_preview?: RubricPreview;
   html_artifact?: {path: string; sha256: string};
   title?: string | null;
   content: ProductContent[];
@@ -458,7 +466,7 @@ export interface ConversationSnapshot {
       task_kind?: string;
       execution?: { project_id: string; plan_sequence: number; task_id: string } | null;
     } | null;
-    error_summary?: string | null; resume_auto_run?: boolean;
+    error_summary?: string | null; resume_auto_run?: boolean; resume_pending?: boolean;
   }[];
   pending_permissions: ProductPermission[];
   pending_inputs?: PendingUserInput[];

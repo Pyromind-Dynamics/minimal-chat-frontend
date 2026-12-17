@@ -1,4 +1,6 @@
 import type { WorkflowContext } from './workflowPlan';
+import type { ProjectSummary } from './echomindContract';
+import type { ExperimentExecution } from './experimentExecutions';
 import type { ChatEvent, ConversationSnapshot, TimelineOperation } from './types';
 
 export type { WorkflowContext } from './workflowPlan';
@@ -18,6 +20,7 @@ export interface PreparationBaseline {
 }
 
 export interface PreparationView {
+  restart_available?: boolean;
   baseline?: PreparationBaseline | null;
   route_evidence?: string | null;
   policy: { allowed_roles: string[]; workflow_nodes: WorkflowNodeDefinition[] };
@@ -25,7 +28,7 @@ export interface PreparationView {
   phase: 'collecting' | 'planning' | 'ready' | 'active';
   plan: WorkflowContext | null;
   entry_task?: {request_id: string} | null;
-  plan_history?: (ProjectPlanRevision & {entry_task: {request_id: string}})[];
+  plan_history?: (ProjectPlanRevision & {entry_task?: {request_id: string}})[];
   review_pending: boolean;
   project_id: string | null;
 }
@@ -150,6 +153,24 @@ export function canCreateProject(snapshot: ConversationSnapshot): boolean {
     && snapshot.pending_permissions.length === 0;
 }
 
+export function canRestartPreparation(snapshot: ConversationSnapshot, project?: ProjectSummary): boolean {
+  const id = snapshot.project?.project_id.replaceAll('-', '');
+  return !!id && project?.lifecycle === 'development'
+    && project.conversation_id === snapshot.conversation_id
+    && project.project_id.replaceAll('-', '') === id
+    && snapshot.preparation?.phase === 'active'
+    && snapshot.preparation.restart_available === true
+    && snapshot.preparation.project_id?.replaceAll('-', '') === id
+    && !snapshot.capabilities.read_only && snapshot.status === 'idle' && !snapshot.active_run_id
+    && !snapshot.pending_permissions.length && !snapshot.pending_inputs?.length
+    && !snapshot.experiment_queue?.length && !snapshot.active_subagents?.length
+    && !snapshot.stage_analyses?.some(job => job.status === 'queued')
+    && !snapshot.external_tasks?.some(task => task.resume_pending || ['pending', 'running', 'waiting'].includes(task.status))
+    && !snapshot.experiment_executions?.some(run => run.project_id.replaceAll('-', '') === id
+      && (run.plan_sequence == null || run.plan_sequence === snapshot.project?.plan_sequence)
+      && !['succeeded', 'failed', 'cancelled', 'needs_input'].includes(run.state));
+}
+
 export function preparationPlanStatus(snapshot: ConversationSnapshot | null) {
   const view = snapshot?.preparation;
   if (!snapshot || !view?.plan || (snapshot.project && !(view.phase === 'ready' && view.plan_history?.length))) return null;
@@ -232,9 +253,41 @@ export function projectExecutionQueue(snapshot: ConversationSnapshot): { id: str
   return Array.from(queued, ([id, name]) => ({ id, name }));
 }
 
+export function researchRounds(project: ProjectView, executions: ExperimentExecution[], preparation?: PreparationView | null) {
+  const scoped = executions.filter(run => run.stage_id && (run.project_id === project.project_id ||
+    (run.project_id == null && run.plan_sequence == null && project.plan_sequence == null)));
+  const current: ExperimentExecution[] = [];
+  type Round = {plan?: WorkflowContext; stages: Map<string, ExperimentExecution[]>};
+  const history = new Map<number | null, Round>();
+  const prepared = preparation?.project_id === project.project_id ? preparation.plan_history ?? [] : [];
+  for (const {plan_sequence, plan} of [...prepared, ...(project.plan_history ?? [])]) {
+    if (plan_sequence >= project.plan_sequence) continue;
+    history.set(plan_sequence, {plan, stages: new Map(plan.stages.map(stage => [stage.id, []]))});
+  }
+  // Only unversioned snapshots can infer membership from the stage ID.
+  const versioned = history.size > 0 || scoped.some(run => run.plan_sequence != null);
+  for (const run of scoped) {
+    const active = run.plan_sequence != null ? run.plan_sequence === project.plan_sequence
+      : !versioned && project.plan.stages.some(stage => stage.id === run.stage_id);
+    if (active) {
+      current.push(run);
+      continue;
+    }
+    const version = run.plan_sequence ?? null;
+    const round = history.get(version) ?? {stages: new Map<string, ExperimentExecution[]>()};
+    const attempts = round.stages.get(run.stage_id!) ?? [];
+    attempts.push(run);
+    round.stages.set(run.stage_id!, attempts);
+    history.set(version, round);
+  }
+  return { current, history: Array.from(history).sort(([a], [b]) => (b ?? -1) - (a ?? -1)) };
+}
+
 export function stageOperations(snapshot: ConversationSnapshot, stageId: string): TimelineOperation[] {
   return snapshot.timeline.filter((item): item is TimelineOperation => item.kind === 'operation'
     && item.category === 'subagent' && item.execution?.project_id === snapshot.project?.project_id
+    && (snapshot.project?.plan_sequence == null || item.execution?.plan_sequence == null ||
+      item.execution.plan_sequence === snapshot.project.plan_sequence)
     && item.execution?.stage_id === stageId);
 }
 
