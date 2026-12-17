@@ -122,6 +122,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [respondingPermission, setRespondingPermission] = useState(false);
   const [loading, setLoading] = useState(false);
   const [workspaceKey, setWorkspaceKey] = useState(0);
+  const [roundSelection, setRoundSelection] = useState<{scope: string; id: string}>();
   const [savedChat, setSavedChat] = useState<SavedChat | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -724,6 +725,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const selectedProject = projects.find(project => project.project_id.replaceAll('-', '') === currentProjectId?.replaceAll('-', ''));
   const isManagerProject = !!currentProjectId && !!managerProject
     && currentProjectId.replaceAll('-', '') === managerProject.project_id.replaceAll('-', '');
+  const roundScope = JSON.stringify([workspaceKey, snapshot?.conversation_id, managerProject?.project_id, managerProject?.plan_sequence]);
+  const roundId = roundSelection?.scope === roundScope ? roundSelection.id : '';
   const runtimeOptions = useMemo(() => selectedProject?.cluster && selectedProject.cluster !== options.xCluster
     ? { ...options, xCluster: selectedProject.cluster } : options, [options, selectedProject?.cluster]);
   const lineage = useProjectLineage(client, currentProjectId, runtimeOptions, !!currentProjectId && runtimeWorkbench?.projectId === currentProjectId, selectedProject?.lifecycle === 'frozen');
@@ -1027,13 +1030,14 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 preferredDebugRunId={runtimeWorkbench.preferredDebugRunId}
                 resourceProposalDisabled={loading || busy || !!snapshot.capabilities.read_only}
               />
-              : <StageWorkspace snapshot={snapshot}
+              : <StageWorkspace snapshot={snapshot} roundId={roundId}
+                onRoundChange={id => setRoundSelection({scope: roundScope, id})}
                 cleanup={{client, conversationId: snapshot.conversation_id, options, onDone: () => { void refresh(); void refreshProjects(); }}}
                 onOpenRuntime={() => {
-                const runtime = {projectId: currentProjectId};
-                setRuntimeWorkbench(runtime);
-                updateWorkbenchUrl(currentProjectId, snapshot.conversation_id, runtime);
-              }} />}</div>}
+                  const runtime = {projectId: currentProjectId};
+                  setRuntimeWorkbench(runtime);
+                  updateWorkbenchUrl(currentProjectId, snapshot.conversation_id, runtime);
+                }} />}</div>}
             <section aria-label="Main Agent 消息" className="main-agent-messages mx-4 mb-4 flex max-h-80 shrink-0 flex-col overflow-hidden rounded-lg border bg-white sm:mx-5">
               <h2 className="shrink-0 border-b bg-slate-50 px-4 py-2">Main Agent</h2>
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
@@ -1133,6 +1137,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       pending={busy} error={deleteError} onClose={() => setDeleteTarget(null)}
       onConfirm={() => { void deleteConversation(); }} />}
     {currentProjectId && <ProjectOverview snapshot={state.snapshot} client={client} projectId={currentProjectId} options={runtimeOptions} lineage={lineage}
+      workspaceRoundId={isManagerProject && runtimeWorkbench?.projectId !== currentProjectId ? roundId : undefined}
       onRequestDashboard={isManagerProject && !state.snapshot?.capabilities.read_only
         ? async (query, direction) => {
           if (workspaceUnavailable || !state.snapshot) return false;

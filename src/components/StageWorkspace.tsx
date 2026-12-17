@@ -43,16 +43,30 @@ function deliveryLabel(run: ExperimentExecution) {
 
 function ReportLink({id, title}: {id: string; title: string}) {
   return <a href={`#echomind-report=${encodeURIComponent(id)}&view=readable`}
-    className="text-xs font-medium text-violet-700 underline underline-offset-2">{title} · {id}</a>;
+    className="break-all text-xs font-medium text-violet-700 underline underline-offset-2">{title} · {id}</a>;
 }
 
-export function ResearchHistory({history, analyses, onClose}: {
+function RunReports({run}: {run?: ExperimentExecution}) {
+  if (run?.report_state !== 'ready') return null;
+  return run.artifacts?.map(artifact => artifact.artifact_id &&
+    <ReportLink key={artifact.artifact_id} id={artifact.artifact_id} title="查看报告" />);
+}
+
+function stageSummaries(analyses: ConversationSnapshot['stage_analyses'], sequence: number | null,
+  stageId: string, attempts: ExperimentExecution[]) {
+  return analyses?.filter(item => item.plan_sequence === sequence && item.stage_id === stageId &&
+    item.status === 'ready' && item.report_version_id && item.run_ids.length > 0 &&
+    item.run_ids.every(runId => attempts.some(run => run.run_id === runId)));
+}
+
+export function ResearchHistory({history, analyses, initialSequence, onClose}: {
   history: ReturnType<typeof researchRounds>['history'];
   analyses: ConversationSnapshot['stage_analyses'];
+  initialSequence?: number;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [version, setVersion] = useState(String(history[0][0]));
+  const [version, setVersion] = useState(String(initialSequence ?? history[0][0]));
   const [sequence, {plan, stages}] = history.find(([id]) => String(id) === version) ?? history[0];
   const planned = new Map(plan?.stages.map(stage => [stage.id, stage]));
   useEffect(() => {
@@ -60,18 +74,18 @@ export function ResearchHistory({history, analyses, onClose}: {
     element?.showModal();
     return () => element?.close();
   }, []);
-  return <dialog ref={dialog} onCancel={onClose} aria-label="历史研发轮次"
+  return <dialog ref={dialog} onCancel={onClose} aria-label="计划版本记录"
     className="fixed inset-0 m-auto max-h-[86dvh] w-[min(1120px,94vw)] overflow-auto rounded-xl bg-slate-50 p-5 text-slate-800 shadow-xl backdrop:bg-slate-900/40">
     <header className="mb-4 flex flex-wrap items-center gap-3">
-      <h2 className="font-semibold">历史研发轮次</h2>
+      <h2 className="font-semibold">计划版本记录</h2>
       <select aria-label="研发计划版本" value={String(sequence)} onChange={event => setVersion(event.target.value)}
         className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
-        {history.map(([id]) => <option key={String(id)} value={String(id)}>
-          {id == null ? '未标注版本' : `计划 V${id}`}
+        {history.map(([id, revision]) => <option key={String(id)} value={String(id)}>
+          {id == null ? '未标注版本' : `计划 V${id}`}{revision.replaced && ' · 已替换'}
         </option>)}
       </select>
       <span className="text-xs text-slate-500">只读 · {stages.size} 个阶段</span>
-      <button type="button" className="ml-auto rounded-md border bg-white px-3 py-1.5 text-sm" onClick={onClose}>返回当前计划</button>
+      <button type="button" className="ml-auto rounded-md border bg-white px-3 py-1.5 text-sm" onClick={onClose}>返回工作台</button>
     </header>
     {plan && <div className="mb-4 text-sm leading-6 text-slate-700">
       <p>{plan.goal}</p>
@@ -82,9 +96,7 @@ export function ResearchHistory({history, analyses, onClose}: {
     <div className="grid items-start gap-3 [grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr))]">
       {Array.from(stages, ([id, attempts]) => {
         const stage = planned.get(id) ?? attempts.find(run => run.stage_snapshot)?.stage_snapshot;
-        const summaries = analyses?.filter(item => item.plan_sequence === sequence && item.stage_id === id &&
-          item.status === 'ready' && item.report_version_id && item.run_ids.length > 0 &&
-          item.run_ids.every(runId => attempts.some(run => run.run_id === runId)));
+        const summaries = stageSummaries(analyses, sequence, id, attempts);
         return <section key={id} className="min-w-0 break-words rounded-lg border border-slate-200 bg-white p-4">
           <h3 className="text-sm font-semibold">{stage?.name || id}</h3>
           {!attempts.length && <p className="mt-2 text-xs text-slate-500">{planned.get(id)?.enabled ? '无执行记录' : '未启用'}</p>}
@@ -92,8 +104,7 @@ export function ResearchHistory({history, analyses, onClose}: {
             <h4 className="font-medium">{run.task_name}{run.plan_attempt != null && ` · 第 ${run.plan_attempt} 次`}</h4>
             <p className="text-slate-600">{statusLabel(run)}{run.platform_task_id && ` · Studio 任务 #${run.platform_task_id}`}</p>
             {run.waiting_reason && <p className="text-amber-800">{run.waiting_reason}</p>}
-            {run.report_state === 'ready' && run.artifacts?.map(artifact => artifact.artifact_id &&
-              <ReportLink key={artifact.artifact_id} id={artifact.artifact_id} title="查看报告" />)}
+            <RunReports run={run} />
           </article>)}
           {summaries?.map(item => <div className="mt-3 border-t pt-2" key={item.job_id}>
             <ReportLink id={item.report_version_id!} title="阶段汇总" />
@@ -104,17 +115,18 @@ export function ResearchHistory({history, analyses, onClose}: {
   </dialog>;
 }
 
-export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
+export function StageWorkspace({ snapshot, roundId, onRoundChange, onOpenRuntime, cleanup }: {
   cleanup?: LifecycleControl;
-  snapshot: ConversationSnapshot; onOpenRuntime?: () => void;
+  snapshot: ConversationSnapshot; roundId: string; onRoundChange: (id: string) => void; onOpenRuntime?: () => void;
 }) {
   const [selectedRuns, setSelectedRuns] = useState<Record<string, string>>({});
-  const [selectedRound, setSelectedRound] = useState('');
   const [historyProject, setHistoryProject] = useState<string | null>(null);
   const currentProject = snapshot.project;
   if (!currentProject) return null;
   const rounds = projectPlanRounds(currentProject);
-  const round = rounds.find(item => item.id === selectedRound) ?? rounds.at(-1);
+  const latestRound = rounds.at(-1);
+  const round = rounds.find(item => item.id === roundId) ?? latestRound;
+  const isLatest = round === latestRound;
   const project = projectAtRound(currentProject, round?.planSequence);
   const preparation = round?.preparation;
   const prior = preparation && projectAtRound(currentProject, preparation.planSequence);
@@ -196,7 +208,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
         ? '待校验登记' : deliveryLabel(run));
       const label = blocked ? statusLabel(run) : delivery
         ?? (source === currentProject ? baselineAnalysisTurnStatus(snapshot, task.id) : undefined) ?? (run ? statusLabel(run) : '待执行');
-      return {id: task.id, title: stage.kind === 'init' && analysisTasks.length === 1 ? BASELINE_ANALYSIS_TITLE : task.name,
+      return {id: task.id, run, title: stage.kind === 'init' && analysisTasks.length === 1 ? BASELINE_ANALYSIS_TITLE : task.name,
         label, awaitingReport, failed: blocked || run?.report_state === 'registration_failed' || run?.report_state === 'failed'};
     });
     if (executionRuns.length && executionRuns.every(isComplete) && !pendingDelivery) {
@@ -205,7 +217,8 @@ export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
     }
     if (replaced) status = '已替代';
     else if (tasks.length && tasks.every(task => pendingTasks.has(task.id))) status = '待用户确认';
-    return [stageKey(stage), { runs, latest, byTask, status, analysis, replaced }];
+    const summaries = stageSummaries(snapshot.stage_analyses, source.plan_sequence, stage.id, stageRuns);
+    return [stageKey(stage), { runs, latest, byTask, status, analysis, replaced, summaries }];
   }));
   const visibleStages = stages.map(stage => ({...stage, id: stageKey(stage),
     // Keep the actual names when preparation and extra data work share a catalog label.
@@ -216,27 +229,31 @@ export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
   const columns = { gridTemplateColumns: `repeat(${stages.length}, ${stageWidth}px)` };
   return <section aria-label="阶段工作台" className="min-w-0 shrink-0 px-4 py-4 sm:px-5">
     <header className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2>workflowPLAN · 阶段状态</h2>
-        {project.plan_sequence != null && <span className="text-xs font-medium text-violet-700">{project === currentProject ? '当前计划' : '历史计划'} V{project.plan_sequence}</span>}
-        {history.length > 0 && <button type="button" aria-haspopup="dialog" onClick={() => setHistoryProject(project.project_id)}
-          className="rounded border border-violet-200 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-800 hover:bg-violet-100">
-          历史轮次（{history.length}）
-        </button>}
-        {project === currentProject && onOpenRuntime && <button type="button" onClick={onOpenRuntime} className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white">调试与发布</button>}
-        {rounds.length > 1 && <label className="text-xs text-slate-600">训练轮次
-          <select aria-label="训练轮次" value={round?.id} onChange={event => setSelectedRound(event.target.value)} className="ml-2 rounded border px-2 py-1">
-            {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        {rounds.length > 1 && <label className="flex items-center gap-2 text-xs text-slate-600">训练轮次
+          <select aria-label="训练轮次" value={round?.id} onChange={event => onRoundChange(event.target.value === latestRound?.id ? '' : event.target.value)}
+            className="rounded-md border border-violet-200 bg-violet-50 px-2 py-1 font-medium text-violet-900">
+            {rounds.map(item => <option key={item.id} value={item.id}>{item.name}{item === latestRound && '（当前）'}</option>)}
           </select>
         </label>}
         {cleanup && round?.planSequence != null && <LifecycleAction key={round.planSequence} control={cleanup}
           kind="development" target={String(round.planSequence)} label={'研发' + round.name} />}
         <span className="text-xs text-slate-500">{stages.length} 个阶段</span>
+        <div className="flex items-center gap-2 text-xs text-slate-500">
+          {project.plan_sequence != null && <span>{project === currentProject ? '当前计划' : '历史计划'} V{project.plan_sequence}</span>}
+          {!isLatest && <span>只读</span>}
+          {history.length > 0 && <button type="button" aria-haspopup="dialog" onClick={() => setHistoryProject(project.project_id)}
+            className="py-1 text-violet-700 underline-offset-4 hover:underline">版本记录</button>}
+        </div>
+        {isLatest && onOpenRuntime && <button type="button" onClick={onOpenRuntime} className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white">调试与发布</button>}
       </div>
       <span className="font-mono text-xs text-slate-500" title={project.project_id}>Project {project.project_id.slice(0, 12)}</span>
     </header>
     {historyProject === project.project_id && history.length > 0 &&
-      <ResearchHistory history={history} analyses={snapshot.stage_analyses} onClose={() => setHistoryProject(null)} />}
+      <ResearchHistory history={history} analyses={snapshot.stage_analyses}
+        initialSequence={project.plan_sequence}
+        onClose={() => setHistoryProject(null)} />}
     {stages.length > 0 && <div role="region" aria-label="工作流阶段与执行详情" tabIndex={0}
       className="stage-workspace-track mt-2 overflow-x-auto pb-3">
       <WorkflowStageRow plan={{...project.plan, stages: visibleStages, edges}} columnWidth={stageWidth} catalog={catalog}
@@ -244,7 +261,7 @@ export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
           : !stage.enabled ? '未启用' : stageActivity.get(stage.id)!.status} />
       <div className="mt-3 grid w-max items-start gap-3" style={columns}>
         {visibleStages.map(stage => {
-          const { runs, latest, byTask, analysis, replaced } = stageActivity.get(stage.id)!;
+          const { runs, latest, byTask, analysis, replaced, summaries } = stageActivity.get(stage.id)!;
           const selectionKey = `${project.project_id}:${project.plan_sequence}:${stage.id}`;
           const selected = runs.find(run => run.run_id === selectedRuns[selectionKey]) ?? latest;
           const delivery = selected && deliveryLabel(selected);
@@ -265,14 +282,20 @@ export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
               </label>}
               {selected?.platform_task_id && <p className="mt-1 text-xs text-slate-500">Studio 任务 #{selected.platform_task_id}</p>}
               {delivery && <p className="mt-1 text-xs text-slate-500">{selected?.report_evidence_key && 'Subagent · '}{delivery}</p>}
+              <div className="flex flex-wrap gap-x-3 break-all">
+                <RunReports run={selected} />
+                {summaries?.filter(item => !selected || item.run_ids.includes(selected.run_id))
+                  .map(item => <ReportLink key={item.job_id} id={item.report_version_id!} title="阶段汇总" />)}
+              </div>
               {selected?.waiting_reason && (replaced
                 ? <details className="mt-2 text-xs text-slate-500"><summary>历史阻塞原因</summary>{selected.waiting_reason}</details>
                 : <p role={selected.report_state === 'failed' ? 'alert' : 'status'} className="mt-2 break-words whitespace-pre-wrap text-xs text-amber-800">{selected.waiting_reason}</p>)}
             </section>
             {stage.enabled && analysis.map(task => <div key={task.id}
-              className="flex items-baseline justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+              className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
               <span className="min-w-0 text-slate-700">{task.title}</span>
               <span className="shrink-0 text-slate-500">{task.label}</span>
+              <RunReports run={task.run} />
             </div>)}
           </div>;
         })}

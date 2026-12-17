@@ -76,14 +76,19 @@ test('later rounds display a confirmation card and default to the latest round i
     const preparing = renderToStaticMarkup(createElement(PreparationPlanMessage, {...props, snapshot: {...state, status: 'running'}}));
     assert.match(preparing, /disabled=""/);
     const workspace = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: state})).replaceAll('<!-- -->', '');
-    assert.match(workspace, /训练轮次/);
+    assert.match(workspace, /<select aria-label="训练轮次"/);
     assert.match(workspace, /第1轮/);
     assert.match(workspace, /第2轮/);
-    assert.match(workspace, /第3轮/);
+    assert.match(workspace, /value="extension-4" selected="">第3轮（当前）<\/option>/);
     assert.match(workspace, /3 个阶段/);
     assert.match(workspace, /待用户确认/);
     assert.match(workspace, /Third training/);
     assert.doesNotMatch(workspace, /10 个阶段|First training|Second training|Second report repair/);
+    const earlier = renderToStaticMarkup(createElement(StageWorkspace, {
+      snapshot: state, roundId: 'extension-1', onRoundChange() {}, onOpenRuntime() {},
+    }));
+    assert.match(earlier, /Second training.*Second report repair/);
+    assert.doesNotMatch(earlier, /调试与发布|Third training/);
     const approved = {...state, project: {...state.project!, plan_extensions: state.project!.plan_extensions!.map(item => ({...item, approved: true}))}};
     assert.equal(renderToStaticMarkup(createElement(PreparationPlanMessage, {...props, snapshot: approved})), '');
     // Verify active Project view renders the pending extension confirmation card when approved === false.
@@ -331,10 +336,16 @@ test('evaluation sidebar lists completion and pending tasks separately and offer
     assert.match(progress, /Independent test/);
     assert.match(progress, /待执行/);
     assert.doesNotMatch(progress, /First evaluation|Second report repair/);
-    const sidebar = renderToStaticMarkup(createElement(ProjectOverview, {snapshot: state, projectId: project.project_id,
-      client: {}, options: {}, lineage: {view: 'research'}}));
+    const overview = {snapshot: state, projectId: project.project_id, client: {}, options: {}, lineage: {view: 'research'}};
+    const sidebar = renderToStaticMarkup(createElement(ProjectOverview, overview));
     assert.match(sidebar, /看板训练轮次/);
     assert.match(sidebar, /value="extension-4" selected=""/);
+    for (const [workspaceRoundId, label] of [['', '第3轮'], ['extension-1', '第2轮']] as const) {
+      const linked = renderToStaticMarkup(createElement(ProjectOverview, {...overview, workspaceRoundId}));
+      assert.match(linked, /训练轮次/);
+      assert.ok(linked.includes(label));
+      assert.doesNotMatch(linked, /看板训练轮次/);
+    }
   } finally {await server.close();}
 });
 
@@ -411,9 +422,10 @@ test('archiving three extension rounds preserves their grouping beside a new ite
     assert.match(html, /Fourth dataset/);
     assert.doesNotMatch(html, /data-stage-id="train2"|data-stage-id="train3"/);
     const historical = renderToStaticMarkup(createElement(StageWorkspace, {
-      snapshot: {...state, project: projectAtRound(project, 3)}}));
+      snapshot: state, roundId: 'plan-3:extension-4', onRoundChange() {}, onOpenRuntime() {}}));
+    assert.match(historical, /value="plan-3:extension-4" selected="">第3轮<\/option>/);
     assert.match(historical, /data-stage-id="train3"/);
-    assert.doesNotMatch(historical, /data-stage-id="train2"|Fourth dataset|10 个阶段/);
+    assert.doesNotMatch(historical, /调试与发布|data-stage-id="train2"|Fourth dataset|10 个阶段/);
     const sidebar = renderToStaticMarkup(createElement(ProjectOverview, {snapshot: state,
       projectId: project.project_id, client: {}, options: {}, lineage: {view: 'research'}}));
     for (const round of rounds) assert.ok(sidebar.includes(`value="${round.id}"`));
@@ -471,9 +483,9 @@ test('preparation and its following training plan stay in one round with separat
         state: 'failed', task_name: 'Unrelated export', platform_task_id: '888'},
     ]};
     const workspace = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: state}));
-    assert.match(workspace, /value="plan-4" selected=""/);
+    assert.match(workspace, /value="plan-4" selected="">第4轮（当前）<\/option>/);
     assert.match(workspace, /当前计划 V5/);
-    assert.match(workspace, /历史轮次（2）/);
+    assert.match(workspace, /<button[^>]*>版本记录<\/button>/);
     assert.doesNotMatch(workspace, /第5轮/);
     assert.doesNotMatch(workspace, /计划记录|版本 5|Deferred train|Deferred eval|Unrelated export|#888|data-stage-id="train3"/);
     assert.match(workspace, /Prepared dataset/);

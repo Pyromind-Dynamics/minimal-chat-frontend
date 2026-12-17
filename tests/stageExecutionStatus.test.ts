@@ -52,7 +52,7 @@ test('research history separates reused stage IDs, attempts and reports from the
   assert.deepEqual(history.map(([sequence]) => sequence), [18, 17, null]);
   assert.deepEqual(researchRounds(project, [run]).current, [run]);
   const preparation = {project_id: 'project', plan_history: [{plan_sequence: 18, plan: {
-    goal: '首轮研发', stages: [{id: 'stage', name: '训练阶段'}, {id: 'eval', name: '首次评测', enabled: true}],
+    goal: '首轮研发', stages: [{id: 'stage', name: '训练阶段', enabled: true}, {id: 'eval', name: '首次评测', enabled: true}],
     edges: [{source: 'stage', target: 'eval'}],
   }}]} as PreparationView;
   assert.equal(researchRounds(project, [], {...preparation, project_id: 'other'}).history.length, 0);
@@ -60,24 +60,42 @@ test('research history separates reused stage IDs, attempts and reports from the
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   try {
     const {StageWorkspace, ResearchHistory} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
-    const active = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: {
-      project, experiment_executions: executions, timeline: [],
-    }}));
+    const summary = {job_id: 'one', stage_id: 'stage', status: 'ready', run_ids: ['retry'],
+      plan_sequence: 18, report_version_id: 'v475'};
+    const analyses = [summary, {...summary, plan_sequence: 19, report_version_id: 'v485'},
+      {...summary, run_ids: ['another'], report_version_id: 'v486'}];
+    const snapshot = {project: {...project, plan_history: preparation.plan_history},
+      experiment_executions: executions, stage_analyses: analyses, timeline: []};
+    const workspace = (roundId: string) => renderToStaticMarkup(createElement(StageWorkspace, {
+      snapshot, roundId, onRoundChange() {}, onOpenRuntime() {},
+    }));
+    const active = workspace('');
     assert.match(active, /当前计划 V19/);
-    assert.match(active, /历史轮次（3）/);
+    assert.match(active, /value="plan-19" selected="">第2轮（当前）<\/option>/);
+    assert.match(active, /调试与发布/);
     assert.match(active, /1 个阶段/);
     assert.match(active, /Studio 任务 #2874/);
-    assert.doesNotMatch(active, /旧训练|2831|2839|v474|foreign|执行历史/);
+    assert.doesNotMatch(active, /旧训练|2831|2839|v474|v475|v485|foreign|执行历史/);
+    const historical = workspace('plan-18');
+    assert.match(historical, /历史计划 V18.*只读/);
+    assert.match(historical, /训练阶段 的执行记录.*第 1 次.*已失败.*value="retry" selected="">第 2 次/);
+    assert.match(historical, /Studio 任务 #2839/);
+    assert.match(historical, /#echomind-report=v474/);
+    assert.match(historical, /#echomind-report=v475[^>]*>阶段汇总/);
+    assert.doesNotMatch(historical, /调试与发布|新训练|2874|v485|v486|foreign/);
     const waiting = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: {
       project, experiment_executions: [failed, retry], timeline: [],
     }}));
     assert.match(waiting, /尚未执行/);
     assert.doesNotMatch(waiting, /旧训练|2839|报告已就绪/);
-    const summary = {job_id: 'one', stage_id: 'stage', status: 'ready', run_ids: ['retry'],
-      plan_sequence: 18, report_version_id: 'v475'};
-    const previous = renderToStaticMarkup(createElement(ResearchHistory, {history, onClose: () => {},
-      analyses: [summary, {...summary, plan_sequence: 19, report_version_id: 'v485'},
-        {...summary, run_ids: ['another'], report_version_id: 'v486'}]}));
+    const versions = (initialSequence: number) => renderToStaticMarkup(createElement(ResearchHistory, {
+      history, analyses, initialSequence, onClose() {},
+    }));
+    const older = versions(17);
+    assert.match(older, /计划版本记录.*value="17" selected="">计划 V17/);
+    assert.doesNotMatch(older, /2839|v474|v475/);
+    const previous = versions(99);
+    assert.match(previous, /value="18" selected="">计划 V18/);
     assert.match(previous, /旧训练/);
     assert.match(previous, /第 1 次.*已失败.*#2831.*第 2 次.*#2839/);
     assert.match(previous, /#echomind-report=v474/);

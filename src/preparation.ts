@@ -262,12 +262,12 @@ export function researchRounds(project: ProjectView, executions: ExperimentExecu
   const scoped = executions.filter(run => run.stage_id && (run.project_id === project.project_id ||
     (run.project_id == null && run.plan_sequence == null && project.plan_sequence == null)));
   const current: ExperimentExecution[] = [];
-  type Round = {plan?: WorkflowContext; stages: Map<string, ExperimentExecution[]>};
-  const history = new Map<number | null, Round>();
+  type Version = {plan?: WorkflowContext; replaced?: boolean; stages: Map<string, ExperimentExecution[]>};
+  const history = new Map<number | null, Version>();
   const prepared = preparation?.project_id === project.project_id ? preparation.plan_history ?? [] : [];
-  for (const {plan_sequence, plan} of [...prepared, ...(project.plan_history ?? [])]) {
+  for (const {plan_sequence, plan, replaced_in_round} of [...prepared, ...(project.plan_history ?? [])]) {
     if (plan_sequence >= project.plan_sequence) continue;
-    history.set(plan_sequence, {plan, stages: new Map(plan.stages.map(stage => [stage.id, []]))});
+    history.set(plan_sequence, {plan, replaced: replaced_in_round, stages: new Map(plan.stages.map(stage => [stage.id, []]))});
   }
   // Only unversioned snapshots can infer membership from the stage ID.
   const versioned = history.size > 0 || scoped.some(run => run.plan_sequence != null);
