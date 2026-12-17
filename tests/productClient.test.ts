@@ -29,14 +29,17 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'dashboardSeries',
       'dashboardState',
       'deleteConversation',
+      'deleteConversationWithStorage',
       'eventsUrl',
       'generateConsolidation',
+      'getConversationDeletionStatus',
       'getGraphRepairProposal',
       'getGraphRun',
       'getProject',
       'getPublication',
       'inputHtml',
       'inputMedia',
+      'lifecycle',
       'lineageResources',
       'lineageRun',
       'lineageRuns',
@@ -49,6 +52,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'observations',
       'pauseGraphRun',
       'prepareConsolidation',
+      'previewConversationDeletion',
       'previewDebugExecutionAdoption',
       'project',
       'publicationPreflight',
@@ -82,6 +86,24 @@ test('workbench client exposes conversation, project, publication, and graph-run
       else Reflect.deleteProperty(globalThis, 'localStorage');
     });
     const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+    const scope = 'development';
+    await client.lifecycle('conversation', scope, '4', {});
+    await client.lifecycle('conversation', scope, '4', {}, 'approved');
+    await client.lifecycle('conversation', 'flywheel', 'run-id', {}, 'approved');
+    await client.lifecycle('conversation', 'offline', 'project-id', {}, 'approved');
+    assert.deepEqual(fetch.mock.calls.map(call => {
+      const url = new URL(call.arguments[0], 'http://localhost');
+      const request = call.arguments[1];
+      assert.equal(request.credentials, 'include');
+      assert.equal(request.body, undefined);
+      return [url.pathname, request.method ?? 'GET', request.headers['X-Cleanup-Confirmation']];
+    }), [
+      [ECHOMIND_CONVERSATIONS_PATH + '/conversation/lifecycle/development/4', 'GET', undefined],
+      [ECHOMIND_CONVERSATIONS_PATH + '/conversation/lifecycle/development/4', 'POST', 'approved'],
+      [ECHOMIND_CONVERSATIONS_PATH + '/conversation/lifecycle/flywheel/run-id', 'POST', 'approved'],
+      [ECHOMIND_CONVERSATIONS_PATH + '/conversation/lifecycle/offline/project-id', 'POST', 'approved'],
+    ]);
+    fetch.mock.resetCalls();
     await client.lineageRuns('project/id', {}, 'cursor/one');
     await client.lineageRun('project/id', 'run/one', {});
     assert.deepEqual(fetch.mock.calls.map(call => {

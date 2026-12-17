@@ -12,6 +12,7 @@ const BUTTON = 'rounded border bg-white px-3 py-1.5 text-xs disabled:opacity-40'
 const PRIMARY = 'rounded bg-blue-700 px-3 py-1.5 text-xs font-medium text-white disabled:opacity-40';
 
 interface Props {
+  offline?: React.ReactNode;
   sectionRef: Ref<HTMLElement>;
   publication: Pick<PublishedGraph, 'publication_mode' | 'release_id' | 'nodes'> | null;
   slot: ProjectRuntimeSlot | null;
@@ -29,7 +30,7 @@ interface Props {
 }
 
 export function ProjectModelSwitch({
-  sectionRef, publication, slot, candidates, history, currentDeployment, activeDeployment,
+  offline, sectionRef, publication, slot, candidates, history, currentDeployment, activeDeployment,
   choice, busy, loading, readError, actionError, onChoose, onConfirm,
 }: Props) {
   const serving = slot?.serving_inference;
@@ -44,7 +45,8 @@ export function ProjectModelSwitch({
   const ready = modelSwitchReady(publication, slot);
   const selectionDisabled = busy || !!activeDeployment;
   const confirmationDisabled = selectionDisabled || !!readError || !ready;
-  const selectedIsServing = sameServingModel(uri, selectedCandidate?.deployment_model_uri);
+  const selectedIsServing = sameServingModel(uri, selectedCandidate?.deployment_model_uri)
+    || (!!selectedId && currentDeployment?.candidate_id === selectedId);
   const canConfirm = !!rollback || (!!selectedCandidate && !selectedIsServing);
   const confirmationReason = publication?.publication_mode !== 'production' ? '正式发布后可确认切换。'
     : !releaseActive ? '等待运行资源绑定到当前发布版本后可确认切换。'
@@ -59,7 +61,8 @@ export function ProjectModelSwitch({
   const earlier = history.filter(item => item.deployment_id !== recent?.deployment_id);
 
   return <section ref={sectionRef} tabIndex={-1} aria-label="模型切换" className="min-w-0 rounded-lg border bg-white p-4 xl:col-span-2">
-    <h3 className="text-sm font-semibold">模型切换</h3>
+    <div className="flex items-center justify-between"><h3 className="text-sm font-semibold">模型切换</h3>{offline}</div>
+    <p className="mt-1 text-xs text-slate-500">确认切换后将复制完整权重至 /workspace/datasets/echomind/，校验成功后部署。删除项目时保留已采纳的模型。</p>
     <dl className="mt-3 space-y-2 rounded border border-slate-200 bg-slate-50 p-3 text-xs">
       <div><dt className="font-semibold">当前 Inference 模型</dt>
         <dd className="mt-1 break-all font-mono text-slate-700">{uri ?? (loading ? '正在读取…' : slot ? '尚未记录当前模型' : '暂时无法读取当前模型')}</dd>

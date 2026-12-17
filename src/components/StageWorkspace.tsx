@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ConversationSnapshot } from '../types';
 import { executionProgressLabel, type ExperimentExecution } from '../experimentExecutions';
 import { projectAtRound, projectContinuationTaskId, projectPlanRounds, researchRounds, stageOperations } from '../preparation';
+import { LifecycleAction, type LifecycleControl } from './LifecycleAction';
 import { WorkflowStageRow } from './WorkflowPlanPreview';
 
 const BASELINE_ANALYSIS_TITLE = '基线解读与 badcase 归因';
@@ -103,7 +104,8 @@ export function ResearchHistory({history, analyses, onClose}: {
   </dialog>;
 }
 
-export function StageWorkspace({ snapshot, onOpenRuntime }: {
+export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
+  cleanup?: LifecycleControl;
   snapshot: ConversationSnapshot; onOpenRuntime?: () => void;
 }) {
   const [selectedRuns, setSelectedRuns] = useState<Record<string, string>>({});
@@ -227,6 +229,8 @@ export function StageWorkspace({ snapshot, onOpenRuntime }: {
             {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>}
+        {cleanup && round?.planSequence != null && <LifecycleAction key={round.planSequence} control={cleanup}
+          kind="development" target={String(round.planSequence)} label={'研发' + round.name} />}
         <span className="text-xs text-slate-500">{stages.length} 个阶段</span>
       </div>
       <span className="font-mono text-xs text-slate-500" title={project.project_id}>Project {project.project_id.slice(0, 12)}</span>

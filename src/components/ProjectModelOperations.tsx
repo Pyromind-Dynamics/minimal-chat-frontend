@@ -17,7 +17,8 @@ const checkpointLabels = {waiting: '等待评测', running: '正在评测', comp
 const reportVersion = (item: ModelEvaluationRecord) => `${item.candidate_id}:${item.checkpoint_attempt ?? 0}:${item.metrics_uri ?? item.report_uri ?? ''}`;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function ProjectModelOperations({ projectId, requestOptions, publication, onOpenRun, onReportsChanged, onVerifiedServingSlot }: {
+export function ProjectModelOperations({ offline, projectId, requestOptions, publication, onOpenRun, onReportsChanged, onVerifiedServingSlot }: {
+  offline?: React.ReactNode;
   projectId: string; requestOptions: RequestOptions; publication: PublishedGraph | null; onOpenRun: (runId: string) => void;
   onReportsChanged?: (reports: ModelEvaluationRecord[], error: string, loading: boolean) => void;
   onVerifiedServingSlot?: (slot: ProjectRuntimeSlot) => void;
@@ -133,7 +134,7 @@ export function ProjectModelOperations({ projectId, requestOptions, publication,
   }
 
   return <>
-    <ProjectModelSwitch sectionRef={switchSection} publication={publication} slot={slot} candidates={candidates}
+    <ProjectModelSwitch offline={offline} sectionRef={switchSection} publication={publication} slot={slot} candidates={candidates}
       history={deployments} currentDeployment={currentDeployment} activeDeployment={activeDeployment}
       choice={deploymentChoice} busy={!!busy} loading={loading} readError={switchReadError}
       actionError={errors.action} onChoose={setDeploymentChoice} onConfirm={() => void act('deploy', deploy)} />

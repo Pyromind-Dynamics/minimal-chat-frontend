@@ -91,6 +91,28 @@ test('same-round repair replaces failed Train and keeps its original preparation
   } finally { await server.close(); }
 });
 
+test('deleted development rounds leave gaps and the dialog requires a fresh preview', async () => {
+  const server = await createServer({server: { middlewareMode: true, ws: false },
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const { projectPlanRounds } = await server.ssrLoadModule('/src/preparation.ts');
+    const plan = {stages: [{id: 'train', kind: 'train', name: 'Train'}]};
+    const rounds = projectPlanRounds({plan, plan_sequence: 10, deleted_rounds: [1, 3],
+      plan_history: [{plan_sequence: 4, plan}]});
+    assert.deepEqual(rounds.map(round => round.name), ['第2轮', '第4轮']);
+    const {DeleteConversationDialog} = await server.ssrLoadModule('/src/components/DeleteConversationDialog.tsx');
+    const base = {title: 'Test', projectNames: [], pending: false, error: null};
+    const render = preview => renderToStaticMarkup(createElement(DeleteConversationDialog, {...base, preview}));
+    assert.match(render(null), /disabled=""[^>]*>确认删除/);
+    const html = render({confirmation: 'new', online: true, delete_paths: ['/output'], registered_in_workspace: [],
+      registered_outside_workspace: [], plan_input_paths: [], referenced_by_other_plans: []});
+    assert.doesNotMatch(html, /预计释放空间|暂时无法核实/);
+    assert.match(html, /将删除.*\/output/);
+    assert.match(html, /下线飞轮并删除项目/);
+    assert.match(html, /保留已采纳的模型/);
+  } finally { await server.close(); }
+});
+
 test('a disabled Train placeholder alone does not merge independent rounds', async () => {
   const server = await createServer({server: {middlewareMode: true, ws: false},
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});

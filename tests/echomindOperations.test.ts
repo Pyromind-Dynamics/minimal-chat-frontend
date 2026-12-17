@@ -159,6 +159,7 @@ test('Project model operations preserve evaluation and manual deployment boundar
       assert.equal(servingDeployment([{...served, target: {...served.target!, model_uri: '/elsewhere'}}], slot), undefined);
       const html = render();
       assert.match(html, /aria-label="模型切换"/);
+      assert.ok(html.includes('/workspace/datasets/echomind/'));
       assert.match(html, /下一轮 Train 基模.*当前发布版本已绑定线上模型/s);
       assert.match(html, /当前 Tracer 实例 tracer-a/);
       assert.match(html, /新开 Train 轮次使用激活模型的完整权重/);

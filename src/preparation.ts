@@ -42,6 +42,7 @@ export interface ProjectPlanRevision {
   plan_extension_version?: number;
 }
 export interface ProjectView {
+  deleted_rounds?: number[];
   plan_extension_version?: number;
   plan_extensions?: {
     extension_version: number; approved?: boolean; reason: string;
@@ -139,7 +140,11 @@ export function projectPlanRounds(project: ProjectView): ProjectRound[] {
         preparation: {planSequence: previous.planSequence, stageIds}};
     } else grouped.push(round);
   }
-  return grouped.map((round, index) => ({...round, name: `第${index + 1}轮`}));
+  let number = 0;
+  return grouped.map(round => {
+    do { number += 1; } while (project.deleted_rounds?.includes(number));
+    return {...round, name: `第${number}轮`};
+  });
 }
 export interface ExecutionBinding {
   project_id: string; task_run_id: string; stage_id: string; plan_sequence: number;

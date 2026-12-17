@@ -8,6 +8,7 @@ import { DebugExecutionAdoption } from './DebugExecutionAdoption';
 import { ExecutionPlanConsolidation } from './ExecutionPlanConsolidation';
 import type { CompletedSelection } from '../consolidationProgress';
 import { ProductionFlywheel } from './ProductionFlywheel';
+import { LifecycleAction } from './LifecycleAction';
 import { FlywheelRoundSelect } from './FlywheelLineagePanel';
 import type { ProjectLineage } from '../hooks/useProjectLineage';
 import { ProjectReportViewer } from './ProjectReportViewer';
@@ -115,6 +116,7 @@ export function ProjectRuntimeWorkbench({
   const [repairError, setRepairError] = useState<string | null>(null);
   const [repairRefresh, setRepairRefresh] = useState(0);
   const [runInputs, setRunInputs] = useState<Record<string, string>>({});
+  const [cleanupRevision, setCleanupRevision] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -273,7 +275,14 @@ export function ProjectRuntimeWorkbench({
     return () => {
       generation.current += 1;
     };
-  }, [client, loadProject, projectId, requestOptions]);
+  }, [client, loadProject, projectId, requestOptions, cleanupRevision]);
+  const cleanup = project && {client, options: requestOptions, conversationId: project.project.conversation_id,
+    onDone: () => {
+      lineage.selectRun('');
+      lineage.retry();
+      setReadyResourceReleaseId(null);
+      setCleanupRevision(value => value + 1);
+    }};
 
   useEffect(() => {
     if (!productionReleaseId || !verifiedServingSlot?.active_release_id
@@ -539,6 +548,8 @@ export function ProjectRuntimeWorkbench({
           lineageDetail={sharedEvidence ?? undefined} detailError={flywheelDetail?.error ?? lineage.error ?? undefined} sampling={sampling && !historyRunId} simulation={historyRunId || sampling ? null : collectionBeforeRun}
           actions={<>
             <FlywheelRoundSelect lineage={lineage} />
+            {cleanup && flywheelRun && <LifecycleAction key={flywheelRun.run_id} control={cleanup}
+              kind="flywheel" target={flywheelRun.run_id} label={`飞轮第${flywheelRun.round_no}轮`} />}
             {flywheelRun && (reportCandidateId
               ? <button type="button" onClick={() => setOpenReportId(reportCandidateId)} className="rounded border border-slate-300 px-2.5 py-1.5 text-xs text-blue-700">查看评测报告</button>
               : <span className="text-xs text-slate-500">{!reportCatalog || reportCatalog.loading ? '正在读取报告列表…'
@@ -635,7 +646,9 @@ export function ProjectRuntimeWorkbench({
           }}
           managerWorkbenchHref={debugRunToAdopt || !loading ? managerWorkbenchHref?.(debugRunToAdopt) : undefined}
           onGraphRunStarted={refreshStartedRun} />
-        <ProjectModelOperations key={projectId} projectId={projectId} requestOptions={requestOptions} publication={publication}
+        <ProjectModelOperations key={projectId}
+          offline={cleanup && <LifecycleAction kind="offline" control={cleanup} label="项目下线" target={projectId} />}
+          projectId={projectId} requestOptions={requestOptions} publication={publication}
           onReportsChanged={onReportsChanged} onVerifiedServingSlot={setVerifiedServingSlot} onOpenRun={openRunRecord} />
         {draft && <section aria-label="正式发布" className="min-w-0 rounded-lg border bg-white p-4">
           <h3 className="text-sm font-semibold">正式发布</h3>

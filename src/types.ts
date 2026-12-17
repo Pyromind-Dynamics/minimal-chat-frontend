@@ -418,6 +418,7 @@ export type RespondToUserInput = (
 ) => Promise<void>;
 
 export interface ConversationSummary {
+  cleanup_pending?: boolean;
   conversation_id: string;
   status: ExecutionStatus;
   through_seq: number;
