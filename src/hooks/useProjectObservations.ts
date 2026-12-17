@@ -8,20 +8,21 @@ import { startObservationPolling } from '../observationsPolling';
 function useObservationOptions(options: RequestOptions) {
   return useMemo(() => ({ cookie: options.cookie, xCluster: options.xCluster, userId: options.userId }), [options.cookie, options.xCluster, options.userId]);
 }
-export function useProjectObservations(client: ProductClient, projectId: string, options: RequestOptions, evidenceVersion = '') {
+export function useProjectObservations(client: ProductClient, projectId: string, options: RequestOptions, evidenceVersion = '', planSequence?: number, enabled = true) {
   const auth = useObservationOptions(options);
-  const identity = JSON.stringify([projectId, auth]);
+  const identity = JSON.stringify([projectId, planSequence, auth]);
   const [result, setResult] = useState<{ identity: string; overview: ObservationOverview } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refreshRef = useRef<() => void>(() => {});
   const evidenceRef = useRef(evidenceVersion);
   useEffect(() => {
+    if (!enabled) return;
     setError(null); setResult(current => current?.identity === identity ? current : null);
     const poller = startObservationPolling({
       isVisible: () => document.visibilityState !== 'hidden',
       read: async signal => {
-        const overview = await client.observations(projectId, auth, signal);
-        if (overview.project_id !== projectId) throw new Error('项目状态归属不一致');
+        const overview = await client.observations(projectId, auth, signal, planSequence);
+        if (overview.project_id !== projectId || (planSequence != null && overview.plan_sequence !== planSequence)) throw new Error('项目状态归属不一致');
         return overview;
       },
       onData: overview => {
@@ -33,7 +34,7 @@ export function useProjectObservations(client: ProductClient, projectId: string,
     refreshRef.current = poller.invalidate;
     document.addEventListener('visibilitychange', poller.visibilityChanged);
     return () => { poller.stop(); document.removeEventListener('visibilitychange', poller.visibilityChanged); };
-  }, [client, projectId, auth, identity]);
+  }, [client, projectId, planSequence, auth, identity, enabled]);
   useEffect(() => {
     if (evidenceRef.current !== evidenceVersion) {
       evidenceRef.current = evidenceVersion;
@@ -41,7 +42,7 @@ export function useProjectObservations(client: ProductClient, projectId: string,
     }
   }, [evidenceVersion]);
   return {
-    overview: result?.identity === identity ? result.overview : null,
+    overview: enabled && result?.identity === identity ? result.overview : null,
     error,
     refresh: () => refreshRef.current(),
   };

@@ -195,6 +195,37 @@ test('current stage workspace displays blocked artifact delivery without old con
   } finally { await server.close(); }
 });
 
+test('superseded Eval stays historical and a report-only Eval shows completion', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {StageWorkspace} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
+    const snapshot = {
+      conversation_id: 'chat', timeline: [], status: 'idle',
+      project: {project_id: 'project', plan_sequence: 3, superseded_task_ids: ['old'], plan: {
+        stages: [{id: 'old', name: '旧评测', kind: 'eval', enabled: true},
+          {id: 'report', name: '最终报告', kind: 'eval', enabled: true}], edges: [],
+        tasks: [{id: 'old', stage_id: 'old', kind: 'model_eval', name: '旧评测'},
+          {id: 'report', stage_id: 'report', kind: 'analysis', name: '已验证的比较报告', outputs: [{name: 'report', kind: 'report'}]}],
+      }},
+      experiment_executions: [
+        {...run, task_id: 'old', stage_id: 'old', plan_sequence: 3, state: 'needs_input', waiting_reason: '原模型绑定失败'},
+        {...run, run_id: 'report:1', task_id: 'report', task_name: '已验证的比较报告', stage_id: 'report',
+          plan_sequence: 3, state: 'succeeded', report_state: 'ready', report_evidence_key: 'verified',
+          artifacts: [{artifact_id: 'v277'}]},
+      ],
+    };
+    const html = renderToStaticMarkup(createElement(StageWorkspace, {snapshot})).replaceAll('<!-- -->', '');
+    assert.match(html, /已替代/);
+    assert.match(html, /历史阻塞原因/);
+    assert.match(html, /已验证的比较报告 · 执行已完成/);
+    assert.doesNotMatch(html, /尚未执行/);
+    const pending = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: {...snapshot,
+      experiment_executions: [snapshot.experiment_executions[0]]}}));
+    assert.match(pending, /尚未执行/);
+  } finally { await server.close(); }
+});
+
 test('Main Agent keeps current tools below sent progress and archives them after completion', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
     server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});

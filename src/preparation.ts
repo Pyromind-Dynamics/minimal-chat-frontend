@@ -25,22 +25,125 @@ export interface PreparationView {
   phase: 'collecting' | 'planning' | 'ready' | 'active';
   plan: WorkflowContext | null;
   entry_task?: {request_id: string} | null;
+  plan_history?: (ProjectPlanRevision & {entry_task: {request_id: string}})[];
   review_pending: boolean;
   project_id: string | null;
 }
+export interface ProjectPlanRevision {
+  replaced_in_round?: boolean;
+  baseline?: PreparationBaseline | null;
+  route_evidence?: string | null;
+  plan_sequence: number;
+  plan: WorkflowContext;
+  plan_extensions?: ProjectView["plan_extensions"];
+  plan_extension_version?: number;
+}
 export interface ProjectView {
+  plan_extension_version?: number;
+  plan_extensions?: {
+    extension_version: number; approved?: boolean; reason: string;
+    added_stage_ids: string[]; added_task_ids: string[];
+    updated_task_ids?: string[];
+    supersedes_task_ids?: string[];
+    source_task_id?: string | null;
+  }[];
+  plan_history?: ProjectPlanRevision[];
+  superseded_task_ids?: string[];
   baseline?: PreparationBaseline | null;
   route_evidence?: string | null;
   project_id: string; conversation_id: string; plan_sequence: number;
   plan: WorkflowContext; creation_command_id: string;
   cluster?: string | null;
 }
+export function projectAtRound(project: ProjectView, sequence = project.plan_sequence): ProjectView {
+  if (sequence === project.plan_sequence) return project;
+  const revision = project.plan_history?.find(item => item.plan_sequence === sequence);
+  if (!revision) throw new Error('所选训练轮次不存在');
+  return {...project, plan_sequence: sequence, plan: revision.plan,
+    plan_extensions: revision.plan_extensions ?? [], plan_extension_version: revision.plan_extension_version ?? 0,
+    baseline: revision.baseline, route_evidence: revision.route_evidence,
+    superseded_task_ids: revision.plan_extensions?.filter(item => item.approved !== false)
+      .flatMap(item => item.supersedes_task_ids ?? []) ?? [],
+    plan_history: project.plan_history?.filter(item => item.plan_sequence < sequence)};
+}
+
+export interface ProjectRoundPlan { planSequence: number; stageIds: string[] }
+export interface ProjectRound {
+  id: string; name: string; planSequence?: number; stageIds: string[];
+  preparation?: ProjectRoundPlan;
+}
+export function projectPlanRounds(project: ProjectView): ProjectRound[] {
+  const history = project.plan_history ?? [];
+  const rounds: ProjectRound[] = [];
+  for (const revision of history) {
+    const historical = projectPlanRounds({...project, ...revision,
+      plan_extensions: revision.plan_extensions ?? [], plan_history: []});
+    // A legacy definition may contain several rounds. Only its last one
+    // is replaced. Keep the original deferred Dataset available for inheritance.
+    if (revision.replaced_in_round) historical.pop();
+    for (const round of historical) {
+      rounds.push({...round,
+        id: round.id === 'initial' ? `plan-${revision.plan_sequence}` : `plan-${revision.plan_sequence}:${round.id}`,
+        name: `第${rounds.length + 1}轮`,
+      });
+    }
+  }
+  const extensions = project.plan_extensions ?? [];
+  const appended = new Set(extensions.flatMap(item => item.added_stage_ids));
+  const initialStageIds = project.plan.stages
+    .filter(stage => !appended.has(stage.id))
+    .map(stage => stage.id);
+  const seqField = project.plan_sequence != null ? { planSequence: project.plan_sequence } : {};
+  const currentRounds: ProjectRound[] = [
+    {
+      id: history.length ? `plan-${project.plan_sequence}` : 'initial',
+      name: `第${rounds.length + 1}轮`,
+      ...seqField,
+      stageIds: initialStageIds,
+    },
+  ];
+  for (const extension of extensions) {
+    const stages = project.plan.stages.filter(stage => extension.added_stage_ids.includes(stage.id));
+    const training = stages.some(stage => stage.kind === 'train');
+    const source = project.plan.tasks?.find(task => task.id === extension.source_task_id);
+    let round = !training && source ? currentRounds.find(item => item.stageIds.includes(source.stage_id)) : undefined;
+    if (training) {
+      round = {
+        id: `extension-${extension.extension_version}`,
+        name: `第${rounds.length + currentRounds.length + 1}轮`,
+        ...seqField,
+        stageIds: [],
+      };
+      currentRounds.push(round);
+    }
+    (round ?? currentRounds.at(-1)!).stageIds.push(...stages.map(stage => stage.id));
+  }
+  const grouped: ProjectRound[] = [];
+  const stagesFor = (round: ProjectRound) => projectAtRound(project, round.planSequence).plan.stages
+    .filter(stage => round.stageIds.includes(stage.id));
+  for (const round of [...rounds, ...currentRounds].filter(item => item.stageIds.length)) {
+    const previous = grouped.at(-1);
+    const previousStages = previous ? stagesFor(previous) : [];
+    const continuesPreparation = previous && previous.planSequence !== round.planSequence
+      && previousStages.some(stage => stage.kind === 'dataset' && stage.enabled && !stage.placeholder)
+      && previousStages.some(stage => stage.kind === 'train' && stage.placeholder && !stage.enabled)
+      && !previousStages.some(stage => stage.kind === 'train' && stage.enabled && !stage.placeholder)
+      && stagesFor(round).some(stage => stage.kind === 'train' && stage.enabled && !stage.placeholder);
+    if (continuesPreparation && previous.planSequence != null && round.planSequence != null) {
+      const stageIds = previousStages.filter(stage => stage.enabled && !stage.placeholder && stage.kind === 'dataset')
+        .map(stage => stage.id);
+      grouped[grouped.length - 1] = {...round, id: previous.id,
+        preparation: {planSequence: previous.planSequence, stageIds}};
+    } else grouped.push(round);
+  }
+  return grouped.map((round, index) => ({...round, name: `第${index + 1}轮`}));
+}
 export interface ExecutionBinding {
   project_id: string; task_run_id: string; stage_id: string; plan_sequence: number;
 }
 export function canCreateProject(snapshot: ConversationSnapshot): boolean {
   const preparation = snapshot.preparation;
-  return !!preparation?.plan && !snapshot.project && preparation.phase === 'ready'
+  return !!preparation?.plan && (!snapshot.project || !!preparation.plan_history?.length) && preparation.phase === 'ready'
     && !preparation.review_pending
     && snapshot.status !== 'running' && !(snapshot.pending_inputs?.length)
     && !snapshot.experiment_queue?.length
@@ -49,7 +152,7 @@ export function canCreateProject(snapshot: ConversationSnapshot): boolean {
 
 export function preparationPlanStatus(snapshot: ConversationSnapshot | null) {
   const view = snapshot?.preparation;
-  if (!snapshot || !view?.plan || snapshot.project) return null;
+  if (!snapshot || !view?.plan || (snapshot.project && !(view.phase === 'ready' && view.plan_history?.length))) return null;
   if (snapshot.pending_inputs?.length || snapshot.pending_permissions.length) return 'input';
   if (snapshot.automatic_turns_suspended) return 'paused';
   if (snapshot.status === 'running') return 'running';

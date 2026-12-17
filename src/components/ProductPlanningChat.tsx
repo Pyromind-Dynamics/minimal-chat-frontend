@@ -566,12 +566,16 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
 
   const createProject = () => {
     const snapshot = state.snapshot, id = activeId.current;
-    if (!snapshot?.preparation || !id || busy) return;
-    const revision = snapshot.preparation.revision;
-    if (createRequest.current?.conversation !== id || createRequest.current.revision !== revision) createRequest.current = {conversation: id, revision, command: crypto.randomUUID()};
+    const revision = snapshot?.preparation?.revision ?? snapshot?.project?.plan_sequence;
+    if (revision === undefined || !id || busy) return;
+    const extensionVersion = snapshot?.project?.plan_extensions?.some(item => item.approved === false)
+      ? snapshot.project.plan_extension_version : undefined;
+    const requestRevision = extensionVersion === undefined ? revision : -extensionVersion;
+    if (createRequest.current?.conversation !== id || createRequest.current.revision !== requestRevision) createRequest.current = {conversation: id, revision: requestRevision, command: crypto.randomUUID()};
     const commandId = createRequest.current.command;
     setBusy(true); setError(null);
-    void client.command(id, {type: 'create_project', command_id: commandId, expected_preparation_revision: revision}, options)
+    void client.command(id, {type: 'create_project', command_id: commandId, expected_preparation_revision: revision,
+      ...(extensionVersion === undefined ? {} : {expected_extension_version: extensionVersion})}, options)
       .then(async () => {
         await refresh();
         const items = await refreshProjects();
@@ -945,6 +949,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             </details>}
           </section>
           {state.snapshot.project?.baseline && <BaselineSummary baseline={state.snapshot.project.baseline} evidence={state.snapshot.project.route_evidence} />}
+          {((state.snapshot.preparation?.phase === 'ready' && !!state.snapshot.preparation.plan_history?.length) || state.snapshot.project?.plan_extensions?.some(item => item.approved === false)) && !state.snapshot.capabilities.read_only && <div className="shrink-0 px-3">
+            <PreparationPlanMessage snapshot={state.snapshot} busy={busy} onCreate={createProject} onReview={() => { void reviewPreparation(); }} />
+          </div>}
           {pendingCount > 0 && <ExecutionActions snapshot={state.snapshot} onOpenPlan={openPlan}
             onOpenConfirmation={() => openConfirmation()} />}
           {isManagerProject && !state.snapshot.capabilities.read_only && <ProjectExecutionQueue snapshot={state.snapshot} />}

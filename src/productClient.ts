@@ -202,7 +202,7 @@ export function createProductClient(path: string) {
     },
     dashboardReport: (id: string, query: DashboardQuery, options: RequestOptions, signal?: AbortSignal) =>
       readProduct<unknown>(`${projectBase(id)}/observations/dashboard-report?${dashboardQueryString(query)}`, options, '阶段报告', signal),
-    observations: (id: string, options: RequestOptions, signal?: AbortSignal) => productRequest<ObservationOverview>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/overview`, { signal, cache: 'no-store' }, options),
+    observations: (id: string, options: RequestOptions, signal?: AbortSignal, planSequence?: number) => productRequest<ObservationOverview>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/overview${planSequence === undefined ? "" : `?plan_sequence=${planSequence}`}`, { signal, cache: 'no-store' }, options),
     retryArtifactDelivery: (id: string, nodeId: string, options: RequestOptions, reportVersionId?: string) =>
       productRequest<{ status: 'accepted'; report_version_id?: string }>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}/observations/retry-artifact-delivery`, {
         method: 'POST', body: JSON.stringify({ project_node_id: nodeId, report_version_id: reportVersionId }),
