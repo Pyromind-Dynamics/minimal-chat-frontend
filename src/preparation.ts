@@ -21,6 +21,8 @@ export interface PreparationBaseline {
 
 export interface PreparationView {
   restart_available?: boolean;
+  reward_approval_id?: string | null;
+  next_reward_approval_id?: string | null;
   baseline?: PreparationBaseline | null;
   route_evidence?: string | null;
   policy: { allowed_roles: string[]; workflow_nodes: WorkflowNodeDefinition[] };
@@ -53,6 +55,7 @@ export interface ProjectView {
   }[];
   plan_history?: ProjectPlanRevision[];
   superseded_task_ids?: string[];
+  reward_bundle?: {approval_id: string} | null;
   baseline?: PreparationBaseline | null;
   route_evidence?: string | null;
   project_id: string; conversation_id: string; plan_sequence: number;
@@ -149,9 +152,25 @@ export function projectPlanRounds(project: ProjectView): ProjectRound[] {
 export interface ExecutionBinding {
   project_id: string; task_run_id: string; stage_id: string; plan_sequence: number;
 }
+export function pendingProjectPlan({project, preparation}: ConversationSnapshot) {
+  const previous = preparation?.plan_history?.at(-1);
+  if (!project || !previous || preparation?.phase !== 'ready' || !preparation.plan
+    || (preparation.project_id != null && preparation.project_id !== project.project_id)
+    || previous.plan_sequence !== project.plan_sequence
+    || preparation.revision <= project.plan_sequence) return null;
+  return previous.replaced_in_round ? 'revision' : 'iteration';
+}
+
+export function rewardApprovals(snapshot: ConversationSnapshot) {
+  const {project, preparation} = snapshot;
+  const active = project?.reward_bundle?.approval_id;
+  const candidate = pendingProjectPlan(snapshot) ? preparation?.reward_approval_id : preparation?.next_reward_approval_id;
+  return {active, pending: candidate && candidate !== active ? candidate : undefined};
+}
+
 export function canCreateProject(snapshot: ConversationSnapshot): boolean {
   const preparation = snapshot.preparation;
-  return !!preparation?.plan && (!snapshot.project || !!preparation.plan_history?.length) && preparation.phase === 'ready'
+  return !!preparation?.plan && (!snapshot.project || !!pendingProjectPlan(snapshot)) && preparation.phase === 'ready'
     && !preparation.review_pending
     && snapshot.status !== 'running' && !(snapshot.pending_inputs?.length)
     && !snapshot.experiment_queue?.length
@@ -178,7 +197,7 @@ export function canRestartPreparation(snapshot: ConversationSnapshot, project?: 
 
 export function preparationPlanStatus(snapshot: ConversationSnapshot | null) {
   const view = snapshot?.preparation;
-  if (!snapshot || !view?.plan || (snapshot.project && !(view.phase === 'ready' && view.plan_history?.length))) return null;
+  if (!snapshot || !view?.plan || (snapshot.project && !pendingProjectPlan(snapshot))) return null;
   if (snapshot.pending_inputs?.length || snapshot.pending_permissions.length) return 'input';
   if (snapshot.automatic_turns_suspended) return 'paused';
   if (snapshot.status === 'running') return 'running';

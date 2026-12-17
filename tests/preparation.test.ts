@@ -205,6 +205,24 @@ test('preparation card and workspace render the current plan, creation and stage
     assert.match(chat, /workflowPLAN/); assert.match(chat, /确认计划并启动/); assert.match(chat, /确认计划前/);
     assert.doesNotMatch(chat, /准备 Checklist|信息收集进度|查看信息与依据/);
     assert.match(chat, /计划阶段 · 未启动/);
+    const baseline = {run_id: 'original', task_id: '3232', status: 'completed' as const,
+      sample_ids: [], failed_samples: 0, output_dir: '/init'};
+    const revision = {...prep,
+      project: {project_id: 'p', conversation_id: 'chat', plan_sequence: 1, creation_command_id: 'start',
+        plan: prep.preparation.plan!, reward_bundle: {approval_id: 'approved-old'}, baseline},
+      preparation: {...prep.preparation, project_id: 'p', reward_approval_id: 'approved-new',
+        plan_history: [{plan_sequence: 1, plan: prep.preparation.plan!, replaced_in_round: true}],
+        baseline: {...baseline, scoring: {task_id: '3248', status: 'completed' as const, reward_manifest_sha256: 'digest'}}}};
+    assert.equal(preparationPlanStatus(revision), 'ready');
+    const revised = renderToStaticMarkup(createElement(PreparationPlanMessage, {...props, snapshot: revision}));
+    assert.match(revised, /确认修订并继续/);
+    assert.match(revised, /当前生效的 Reward.*approved-old/);
+    assert.match(revised, /已批准待切换的 Reward.*approved-new/);
+    assert.match(revised, /复用基模预测.*3232.*原预测重评分任务 3248/);
+    assert.equal(preparationPlanStatus({...revision, preparation: {...revision.preparation, phase: 'active'}}), null);
+    assert.equal(preparationPlanStatus({...revision, project: {...revision.project, plan_sequence: 2}}), null);
+    assert.equal(preparationPlanStatus({...revision, project: {...revision.project, project_id: 'other'}}), null);
+    assert.equal(preparationPlanStatus({...revision, status: 'running'}), 'running');
     const stale = {...prep, preparation: {...prep.preparation, phase: 'planning' as const, review_pending: true}};
     const requiresReview = renderToStaticMarkup(createElement(PreparationPlanMessage, {...props, snapshot: stale}));
     assert.match(requiresReview, /草稿需要重新核对/);
