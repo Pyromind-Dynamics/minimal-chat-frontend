@@ -21,15 +21,10 @@ export function CleanupDetails({ preview }: { preview: Partial<CleanupPreview> }
   </>;
 }
 
-export function LifecycleAction({ control, kind, target, label }: {
-  control: LifecycleControl; kind: LifecycleKind; target: string; label: string;
+export function RoundMenu({ label, onHistory, onDelete }: {
+  label: string; onHistory?: () => void; onDelete?: () => void;
 }) {
-  const [preview, setPreview] = useState<CleanupPreview>();
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const dialog = useRef<HTMLDialogElement>(null);
   const menu = useRef<HTMLDetailsElement>(null);
-  const offline = kind === 'offline';
   useEffect(() => {
     const element = menu.current;
     if (!element) return;
@@ -38,7 +33,32 @@ export function LifecycleAction({ control, kind, target, label }: {
     };
     document.addEventListener('click', closeOutside, true);
     return () => document.removeEventListener('click', closeOutside, true);
-  }, [offline]);
+  }, []);
+  const close = () => {
+    menu.current?.removeAttribute('open');
+    menu.current?.querySelector('summary')?.focus();
+  };
+  return <details ref={menu} className="relative text-xs" onKeyDown={event => {
+    if (event.key === 'Escape' && event.currentTarget.open) close();
+  }}>
+    <summary aria-label={label + '更多操作'} className="cursor-pointer list-none rounded border px-2 py-1">更多 ⋯</summary>
+    <div className="absolute right-0 top-full z-20 mt-1 grid whitespace-nowrap rounded border bg-white shadow">
+      {onHistory && <button type="button" className="px-3 py-2 text-left hover:bg-slate-50"
+        aria-haspopup="dialog" onClick={() => { close(); onHistory(); }}>计划修订历史</button>}
+      {onDelete && <button type="button" className="px-3 py-2 text-left text-red-700 hover:bg-slate-50"
+        aria-haspopup="dialog" onClick={() => { close(); onDelete(); }}>删除本轮数据</button>}
+    </div>
+  </details>;
+}
+
+export function LifecycleAction({ control, kind, target, label, onHistory }: {
+  control: LifecycleControl; kind: LifecycleKind; target: string; label: string; onHistory?: () => void;
+}) {
+  const [preview, setPreview] = useState<CleanupPreview>();
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const offline = kind === 'offline';
 
   const request = async (apply: boolean) => {
     if (busy || (apply && (!preview?.confirmation || preview.blocked))) return;
@@ -58,21 +78,12 @@ export function LifecycleAction({ control, kind, target, label }: {
     } finally { setBusy(false); }
   };
   const open = () => {
-    menu.current?.removeAttribute('open');
     dialog.current?.showModal();
     void request(false);
   };
   return <>
     {offline ? <button type="button" onClick={open} className="rounded border px-2 py-1 text-xs">下线项目</button>
-      : <details ref={menu} className="relative text-xs" onKeyDown={event => {
-        if (event.key === 'Escape' && event.currentTarget.open) {
-          event.currentTarget.open = false;
-          event.currentTarget.querySelector('summary')?.focus();
-        }
-      }}>
-        <summary aria-label={label + '更多操作'} className="cursor-pointer list-none rounded border px-2 py-1">更多 ⋯</summary>
-        <button type="button" className="absolute right-0 top-full z-20 mt-1 whitespace-nowrap rounded border bg-white px-3 py-2 text-red-700 shadow" onClick={open}>删除本轮数据</button>
-      </details>}
+      : <RoundMenu label={label} onHistory={onHistory} onDelete={open} />}
     <dialog ref={dialog} className="echomind-delete-dialog text-left" aria-label={label}
       onCancel={e => { if (busy) e.preventDefault(); }}>
       <h2>{offline ? '确认下线项目' : '删除' + label + '数据'}</h2>

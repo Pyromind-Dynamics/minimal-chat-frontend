@@ -2,7 +2,7 @@ import type { PreparationBaseline } from "../preparation";
 import './ProductPlanningChat.css';
 import { ProjectResourceLineage } from './ProjectResourceLineage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { RequestOptions } from '../api';
+import { ProductApiError, type RequestOptions } from '../api';
 import { useChatContext } from '../ChatContext';
 import { useProductEventStream } from '../hooks/useProductEventStream';
 import type {
@@ -116,6 +116,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const orderedConversations = useMemo(() => conversations.toSorted(newestActivityFirst), [conversations]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  const [roundId, setRoundId] = useState('');
   const [runtimeWorkbench, setRuntimeWorkbench] = useState<RuntimeWorkbenchLocation | null>(null);
   const [snapshotRefreshFailed, setSnapshotRefreshFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -291,6 +292,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       setAfterSeq(snapshot.through_seq);
       const projectId = snapshot.project ? selection.projectId ?? snapshot.project.project_id : null;
       setSelectedProjectId(projectId);
+      setRoundId('');
       const runtime = projectId && selection.runtime?.projectId === projectId ? selection.runtime : null;
       setRuntimeWorkbench(runtime);
       updateWorkbenchUrl(projectId, id, runtime);
@@ -513,6 +515,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
 
   const newConversation = () => {
     resetRequests();
+    setRoundId('');
     target.current = null;
     setSelectedProjectId(null); setRuntimeWorkbench(null); setSnapshotRefreshFailed(false);
     activeId.current = null;
@@ -620,7 +623,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       const result = await client.deleteConversationWithStorage(id, deletionOptions, deletePreview?.confirmation);
       setDeleteCleanupStatus(result);
     } catch (failure) {
-      setDeleteError(messageOf(failure));
+      if (failure instanceof ProductApiError && failure.status === 409 && deletePreview) {
+        setDeletePreview({ ...deletePreview, blocked: failure.message });
+      } else {
+        setDeleteError(messageOf(failure));
+      }
     } finally {
       setBusy(false);
     }
@@ -1027,7 +1034,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 preferredDebugRunId={runtimeWorkbench.preferredDebugRunId}
                 resourceProposalDisabled={loading || busy || !!snapshot.capabilities.read_only}
               />
-              : <StageWorkspace snapshot={snapshot}
+              : <StageWorkspace snapshot={snapshot} roundId={roundId} onRoundChange={setRoundId}
                 cleanup={{client, conversationId: snapshot.conversation_id, options, onDone: () => { void refresh(); void refreshProjects(); }}}
                 onOpenRuntime={() => {
                 const runtime = {projectId: currentProjectId};
@@ -1133,6 +1140,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       pending={busy} error={deleteError} onClose={() => setDeleteTarget(null)}
       onConfirm={() => { void deleteConversation(); }} />}
     {currentProjectId && <ProjectOverview snapshot={state.snapshot} client={client} projectId={currentProjectId} options={runtimeOptions} lineage={lineage}
+      roundId={roundId} onRoundChange={setRoundId}
       onRequestDashboard={isManagerProject && !state.snapshot?.capabilities.read_only
         ? async (query, direction) => {
           if (workspaceUnavailable || !state.snapshot) return false;

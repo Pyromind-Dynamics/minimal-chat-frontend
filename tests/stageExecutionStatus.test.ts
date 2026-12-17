@@ -63,8 +63,8 @@ test('research history separates reused stage IDs, attempts and reports from the
     const active = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: {
       project, experiment_executions: executions, timeline: [],
     }}));
-    assert.match(active, /当前计划 V19/);
-    assert.match(active, /历史轮次（3）/);
+    assert.doesNotMatch(active, /当前计划 V|历史计划 V|历史轮次（|删除本轮数据/);
+    assert.match(active, /<details[^>]*><summary[^>]*>更多 ⋯<\/summary>.*计划修订历史.*<\/details>/);
     assert.match(active, /1 个阶段/);
     assert.match(active, /Studio 任务 #2874/);
     assert.doesNotMatch(active, /旧训练|2831|2839|v474|foreign|执行历史/);
@@ -75,9 +75,10 @@ test('research history separates reused stage IDs, attempts and reports from the
     assert.doesNotMatch(waiting, /旧训练|2839|报告已就绪/);
     const summary = {job_id: 'one', stage_id: 'stage', status: 'ready', run_ids: ['retry'],
       plan_sequence: 18, report_version_id: 'v475'};
-    const previous = renderToStaticMarkup(createElement(ResearchHistory, {history, onClose: () => {},
+    const previous = renderToStaticMarkup(createElement(ResearchHistory, {history, activeSequence: 19, onClose: () => {},
       analyses: [summary, {...summary, plan_sequence: 19, report_version_id: 'v485'},
         {...summary, run_ids: ['another'], report_version_id: 'v486'}]}));
+    assert.match(previous, /计划修订历史.*计划 V18.*计划 V17.*未标注版本.*当前生效 V19/);
     assert.match(previous, /旧训练/);
     assert.match(previous, /第 1 次.*已失败.*#2831.*第 2 次.*#2839/);
     assert.match(previous, /#echomind-report=v474/);

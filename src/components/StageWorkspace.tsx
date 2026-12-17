@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ConversationSnapshot } from '../types';
 import { executionProgressLabel, type ExperimentExecution } from '../experimentExecutions';
 import { projectAtRound, projectContinuationTaskId, projectPlanRounds, researchRounds, stageOperations } from '../preparation';
-import { LifecycleAction, type LifecycleControl } from './LifecycleAction';
+import { LifecycleAction, RoundMenu, type LifecycleControl } from './LifecycleAction';
 import { WorkflowStageRow } from './WorkflowPlanPreview';
 
 const BASELINE_ANALYSIS_TITLE = '基线解读与 badcase 归因';
@@ -46,13 +46,15 @@ function ReportLink({id, title}: {id: string; title: string}) {
     className="text-xs font-medium text-violet-700 underline underline-offset-2">{title} · {id}</a>;
 }
 
-export function ResearchHistory({history, analyses, onClose}: {
+export function ResearchHistory({history, analyses, activeSequence, selectedSequence, onClose}: {
   history: ReturnType<typeof researchRounds>['history'];
   analyses: ConversationSnapshot['stage_analyses'];
+  activeSequence?: number;
+  selectedSequence?: number;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [version, setVersion] = useState(String(history[0][0]));
+  const [version, setVersion] = useState(String(selectedSequence ?? history[0][0]));
   const [sequence, {plan, stages}] = history.find(([id]) => String(id) === version) ?? history[0];
   const planned = new Map(plan?.stages.map(stage => [stage.id, stage]));
   useEffect(() => {
@@ -60,10 +62,10 @@ export function ResearchHistory({history, analyses, onClose}: {
     element?.showModal();
     return () => element?.close();
   }, []);
-  return <dialog ref={dialog} onCancel={onClose} aria-label="历史研发轮次"
+  return <dialog ref={dialog} onCancel={onClose} aria-label="计划修订历史"
     className="fixed inset-0 m-auto max-h-[86dvh] w-[min(1120px,94vw)] overflow-auto rounded-xl bg-slate-50 p-5 text-slate-800 shadow-xl backdrop:bg-slate-900/40">
     <header className="mb-4 flex flex-wrap items-center gap-3">
-      <h2 className="font-semibold">历史研发轮次</h2>
+      <h2 className="font-semibold">计划修订历史</h2>
       <select aria-label="研发计划版本" value={String(sequence)} onChange={event => setVersion(event.target.value)}
         className="rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm">
         {history.map(([id]) => <option key={String(id)} value={String(id)}>
@@ -71,7 +73,8 @@ export function ResearchHistory({history, analyses, onClose}: {
         </option>)}
       </select>
       <span className="text-xs text-slate-500">只读 · {stages.size} 个阶段</span>
-      <button type="button" className="ml-auto rounded-md border bg-white px-3 py-1.5 text-sm" onClick={onClose}>返回当前计划</button>
+      {activeSequence != null && <span className="text-xs text-slate-500">当前生效 V{activeSequence}</span>}
+      <button type="button" className="ml-auto rounded-md border bg-white px-3 py-1.5 text-sm" onClick={onClose}>关闭</button>
     </header>
     {plan && <div className="mb-4 text-sm leading-6 text-slate-700">
       <p>{plan.goal}</p>
@@ -104,22 +107,24 @@ export function ResearchHistory({history, analyses, onClose}: {
   </dialog>;
 }
 
-export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
+export function StageWorkspace({ snapshot, roundId, onRoundChange, onOpenRuntime, cleanup }: {
+  roundId: string;
+  onRoundChange: (id: string) => void;
   cleanup?: LifecycleControl;
   snapshot: ConversationSnapshot; onOpenRuntime?: () => void;
 }) {
   const [selectedRuns, setSelectedRuns] = useState<Record<string, string>>({});
-  const [selectedRound, setSelectedRound] = useState('');
   const [historyProject, setHistoryProject] = useState<string | null>(null);
   const currentProject = snapshot.project;
   if (!currentProject) return null;
   const rounds = projectPlanRounds(currentProject);
-  const round = rounds.find(item => item.id === selectedRound) ?? rounds.at(-1);
+  const round = rounds.find(item => item.id === roundId) ?? rounds.at(-1);
   const project = projectAtRound(currentProject, round?.planSequence);
   const preparation = round?.preparation;
   const prior = preparation && projectAtRound(currentProject, preparation.planSequence);
   const inherited = prior?.plan.stages.filter(stage => preparation?.stageIds.includes(stage.id)) ?? [];
   const {current: executions, history} = researchRounds(currentProject, snapshot.experiment_executions ?? [], snapshot.preparation);
+  const openHistory = history.length ? () => setHistoryProject(currentProject.project_id) : undefined;
   const archived = new Map(history);
   const catalog = snapshot.preparation?.policy.workflow_nodes;
   const known = new Set(project.plan.stages.map(stage => stage.id));
@@ -218,25 +223,23 @@ export function StageWorkspace({ snapshot, onOpenRuntime, cleanup }: {
     <header className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <h2>workflowPLAN · 阶段状态</h2>
-        {project.plan_sequence != null && <span className="text-xs font-medium text-violet-700">{project === currentProject ? '当前计划' : '历史计划'} V{project.plan_sequence}</span>}
-        {history.length > 0 && <button type="button" aria-haspopup="dialog" onClick={() => setHistoryProject(project.project_id)}
-          className="rounded border border-violet-200 bg-violet-50 px-2 py-1 text-xs font-medium text-violet-800 hover:bg-violet-100">
-          历史轮次（{history.length}）
-        </button>}
-        {project === currentProject && onOpenRuntime && <button type="button" onClick={onOpenRuntime} className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white">调试与发布</button>}
         {rounds.length > 1 && <label className="text-xs text-slate-600">训练轮次
-          <select aria-label="训练轮次" value={round?.id} onChange={event => setSelectedRound(event.target.value)} className="ml-2 rounded border px-2 py-1">
+          <select aria-label="训练轮次" value={round?.id} onChange={event => onRoundChange(event.target.value)} className="ml-2 rounded border px-2 py-1">
             {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
         </label>}
-        {cleanup && round?.planSequence != null && <LifecycleAction key={round.planSequence} control={cleanup}
-          kind="development" target={String(round.planSequence)} label={'研发' + round.name} />}
+        {project === currentProject && onOpenRuntime && <button type="button" onClick={onOpenRuntime} className="rounded bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white">调试与发布</button>}
+        {cleanup && round?.planSequence != null
+          ? <LifecycleAction key={round.planSequence} control={cleanup} onHistory={openHistory}
+            kind="development" target={String(round.planSequence)} label={'研发' + round.name} />
+          : openHistory && <RoundMenu label="研发" onHistory={openHistory} />}
         <span className="text-xs text-slate-500">{stages.length} 个阶段</span>
       </div>
       <span className="font-mono text-xs text-slate-500" title={project.project_id}>Project {project.project_id.slice(0, 12)}</span>
     </header>
     {historyProject === project.project_id && history.length > 0 &&
-      <ResearchHistory history={history} analyses={snapshot.stage_analyses} onClose={() => setHistoryProject(null)} />}
+      <ResearchHistory history={history} analyses={snapshot.stage_analyses} activeSequence={currentProject.plan_sequence}
+        selectedSequence={round?.planSequence} onClose={() => setHistoryProject(null)} />}
     {stages.length > 0 && <div role="region" aria-label="工作流阶段与执行详情" tabIndex={0}
       className="stage-workspace-track mt-2 overflow-x-auto pb-3">
       <WorkflowStageRow plan={{...project.plan, stages: visibleStages, edges}} columnWidth={stageWidth} catalog={catalog}
