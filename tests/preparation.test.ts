@@ -477,16 +477,16 @@ test('preparation and its following training plan stay in one round with separat
     const {StageWorkspace} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
     const {ProjectOverview} = await server.ssrLoadModule('/src/components/observations/ProjectOverview.tsx');
     const state = {...multiRoundSnapshot(), project, experiment_executions: [
-      {project_id: project.project_id, stage_id: 'prepare4', task_id: 'export', plan_sequence: 4,
+      {run_id: 'export4', project_id: project.project_id, stage_id: 'prepare4', task_id: 'export', plan_sequence: 4,
         state: 'succeeded', task_name: 'Verified export', report_state: 'ready', platform_task_id: '2979'},
-      {project_id: project.project_id, stage_id: 'prepare4', task_id: 'export', plan_sequence: 3,
+      {run_id: 'export3', project_id: project.project_id, stage_id: 'prepare4', task_id: 'export', plan_sequence: 3,
         state: 'failed', task_name: 'Unrelated export', platform_task_id: '888'},
     ]};
     const workspace = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: state}));
     assert.match(workspace, /value="plan-4" selected="">第4轮（当前）<\/option>/);
     assert.match(workspace, /当前计划 V5/);
     assert.match(workspace, /<button[^>]*>版本记录<\/button>/);
-    assert.doesNotMatch(workspace, /第5轮/);
+    assert.doesNotMatch(workspace, /第5轮|历史计划 V|历史轮次（/);
     assert.doesNotMatch(workspace, /计划记录|版本 5|Deferred train|Deferred eval|Unrelated export|#888|data-stage-id="train3"/);
     assert.match(workspace, /Prepared dataset/);
     assert.match(workspace, /Verified export · 已完成/);
@@ -513,5 +513,31 @@ test('preparation and its following training plan stay in one round with separat
     assert.match(sidebar, /value="plan-4" selected=""/);
     assert.doesNotMatch(sidebar, /第5轮/);
     assert.doesNotMatch(sidebar, /计划记录|版本 5/);
+
+    // Several training rounds share one legacy plan; a later plan was revised within round four.
+    const revised = {...state, project: {...project, plan_sequence: 7, plan_history: [
+      ...history, {plan_sequence: 5, plan: train, replaced_in_round: true},
+    ]}};
+    const roundId = 'plan-3:extension-1';
+    const second = renderToStaticMarkup(createElement(StageWorkspace, {
+      snapshot: revised, roundId, onRoundChange() {}, cleanup: {}, onOpenRuntime() {},
+    }));
+    const panel = renderToStaticMarkup(createElement(ProjectOverview, {snapshot: revised, workspaceRoundId: roundId,
+      projectId: project.project_id, client: {}, options: {}, lineage: {view: 'research'}}));
+    assert.match(panel, /训练轮次.*第2轮/);
+    assert.doesNotMatch(panel, /看板训练轮次|第5轮|历史轮次（|计划 V[3457]/);
+    assert.match(second, /value="plan-3:extension-1" selected="">第2轮/);
+    assert.match(second, /历史计划 V3.*只读.*版本记录/);
+    assert.match(second, /研发第2轮更多操作.*删除本轮数据/);
+    assert.match(second, /data-stage-id="train2"/);
+    assert.doesNotMatch(second, /调试与发布|第5轮|历史轮次（|data-stage-id="train3"|Fourth GRPO|Verified export/);
+    const {ResearchHistory} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
+    const {researchRounds} = await server.ssrLoadModule('/src/preparation.ts');
+    const revisions = renderToStaticMarkup(createElement(ResearchHistory, {
+      history: researchRounds(revised.project, revised.experiment_executions).history,
+      activeSequence: 7, selectedSequence: 3, onClose() {},
+    }));
+    assert.match(revisions, /计划 V5.*计划 V4.*value="3" selected="">计划 V3.*当前生效 V7/);
+    assert.doesNotMatch(revisions, /计划 V6|删除本轮数据/);
   } finally {await server.close();}
 });

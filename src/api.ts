@@ -206,7 +206,7 @@ export async function productRequest<T>(
   });
   if (!response.ok) {
     const detail = await response.text();
-    throw new ProductApiError(response.status, formatApiError(response.status, detail));
+    throw new ProductApiError(response.status, formatApiError(response.status, detail, init.method));
   }
   return response.json() as Promise<T>;
 }

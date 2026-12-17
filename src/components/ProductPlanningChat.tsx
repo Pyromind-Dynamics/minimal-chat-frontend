@@ -2,7 +2,7 @@ import type { PreparationBaseline } from "../preparation";
 import './ProductPlanningChat.css';
 import { ProjectResourceLineage } from './ProjectResourceLineage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { RequestOptions } from '../api';
+import { ProductApiError, type RequestOptions } from '../api';
 import { useChatContext } from '../ChatContext';
 import { useProductEventStream } from '../hooks/useProductEventStream';
 import type {
@@ -292,6 +292,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       setAfterSeq(snapshot.through_seq);
       const projectId = snapshot.project ? selection.projectId ?? snapshot.project.project_id : null;
       setSelectedProjectId(projectId);
+      setRoundSelection(undefined);
       const runtime = projectId && selection.runtime?.projectId === projectId ? selection.runtime : null;
       setRuntimeWorkbench(runtime);
       updateWorkbenchUrl(projectId, id, runtime);
@@ -514,6 +515,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
 
   const newConversation = () => {
     resetRequests();
+    setRoundSelection(undefined);
     target.current = null;
     setSelectedProjectId(null); setRuntimeWorkbench(null); setSnapshotRefreshFailed(false);
     activeId.current = null;
@@ -621,7 +623,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       const result = await client.deleteConversationWithStorage(id, deletionOptions, deletePreview?.confirmation);
       setDeleteCleanupStatus(result);
     } catch (failure) {
-      setDeleteError(messageOf(failure));
+      if (failure instanceof ProductApiError && failure.status === 409 && deletePreview) {
+        setDeletePreview({ ...deletePreview, blocked: failure.message });
+      } else {
+        setDeleteError(messageOf(failure));
+      }
     } finally {
       setBusy(false);
     }

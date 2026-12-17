@@ -32,6 +32,8 @@ import { ResearchStageDashboard } from './ResearchStageDashboard';
 type Props = {
   client: ProductClient;
   projectId: string;
+  roundId?: string;
+  onRoundChange?: (id: string) => void;
   snapshot?: ConversationSnapshot | null;
   workspaceRoundId?: string;
   options: RequestOptions;
@@ -118,10 +120,10 @@ export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { 
   </aside>;
 }
 
-function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot, workspaceRoundId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs }: Props & {visible: boolean; authoringJobs: Record<string, DashboardAuthoringJob>}) {
-  const [roundId, setRoundId] = useState('');
+function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot, workspaceRoundId, roundId, onRoundChange, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs }: Props & {visible: boolean; authoringJobs: Record<string, DashboardAuthoringJob>}) {
+  const [localRoundId, setLocalRoundId] = useState('');
   const rounds = sourceSnapshot?.project ? projectPlanRounds(sourceSnapshot.project) : [];
-  const round = rounds.find(item => item.id === (workspaceRoundId ?? roundId)) ?? rounds.at(-1);
+  const round = rounds.find(item => item.id === (workspaceRoundId ?? roundId ?? localRoundId)) ?? rounds.at(-1);
   const planSequence = round?.planSequence;
   const stageIds = round ? new Set(round.stageIds) : undefined;
   const prep = round?.preparation;
@@ -131,7 +133,7 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
   return <div className="rsi-toolbar project-observations">
     {workspaceRoundId !== undefined && round && <div className="rsi-phase-row"><span>训练轮次</span><strong>{round.name}</strong></div>}
     {workspaceRoundId === undefined && rounds.length > 1 && <label className="observation-field">查看轮次
-      <select aria-label="看板训练轮次" value={round?.id} onChange={event => setRoundId(event.target.value)}>
+      <select aria-label="看板训练轮次" value={round?.id} onChange={event => (onRoundChange ?? setLocalRoundId)(event.target.value)}>
         {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
     </label>}

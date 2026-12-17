@@ -59,14 +59,16 @@ function stageSummaries(analyses: ConversationSnapshot['stage_analyses'], sequen
     item.run_ids.every(runId => attempts.some(run => run.run_id === runId)));
 }
 
-export function ResearchHistory({history, analyses, initialSequence, onClose}: {
+export function ResearchHistory({history, analyses, initialSequence, selectedSequence, activeSequence, onClose}: {
   history: ReturnType<typeof researchRounds>['history'];
   analyses: ConversationSnapshot['stage_analyses'];
   initialSequence?: number;
+  selectedSequence?: number;
+  activeSequence?: number;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [version, setVersion] = useState(String(initialSequence ?? history[0][0]));
+  const [version, setVersion] = useState(String(initialSequence ?? selectedSequence ?? history[0][0]));
   const [sequence, {plan, stages}] = history.find(([id]) => String(id) === version) ?? history[0];
   const planned = new Map(plan?.stages.map(stage => [stage.id, stage]));
   useEffect(() => {
@@ -85,6 +87,7 @@ export function ResearchHistory({history, analyses, initialSequence, onClose}: {
         </option>)}
       </select>
       <span className="text-xs text-slate-500">只读 · {stages.size} 个阶段</span>
+      {activeSequence != null && <span className="text-xs text-slate-500">当前生效 V{activeSequence}</span>}
       <button type="button" className="ml-auto rounded-md border bg-white px-3 py-1.5 text-sm" onClick={onClose}>返回工作台</button>
     </header>
     {plan && <div className="mb-4 text-sm leading-6 text-slate-700">
@@ -237,8 +240,10 @@ export function StageWorkspace({ snapshot, roundId, onRoundChange, onOpenRuntime
             {rounds.map(item => <option key={item.id} value={item.id}>{item.name}{item === latestRound && '（当前）'}</option>)}
           </select>
         </label>}
-        {cleanup && round?.planSequence != null && <LifecycleAction key={round.planSequence} control={cleanup}
-          kind="development" target={String(round.planSequence)} label={'研发' + round.name} />}
+        {cleanup && round?.planSequence != null
+          ? <LifecycleAction key={round.planSequence} control={cleanup}
+            kind="development" target={String(round.planSequence)} label={'研发' + round.name} />
+          : null}
         <span className="text-xs text-slate-500">{stages.length} 个阶段</span>
         <div className="flex items-center gap-2 text-xs text-slate-500">
           {project.plan_sequence != null && <span>{project === currentProject ? '当前计划' : '历史计划'} V{project.plan_sequence}</span>}

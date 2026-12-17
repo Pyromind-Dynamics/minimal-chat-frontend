@@ -104,8 +104,14 @@ test('deleted development rounds leave gaps and the dialog requires a fresh prev
     const base = {title: 'Test', projectNames: [], pending: false, error: null};
     const render = preview => renderToStaticMarkup(createElement(DeleteConversationDialog, {...base, preview}));
     assert.match(render(null), /disabled=""[^>]*>确认删除/);
-    const html = render({confirmation: 'new', online: true, delete_paths: ['/output'], registered_in_workspace: [],
-      registered_outside_workspace: [], plan_input_paths: [], referenced_by_other_plans: []});
+    const preview = {confirmation: 'new', online: true, delete_paths: ['/output'], registered_in_workspace: [],
+      registered_outside_workspace: [], plan_input_paths: [], referenced_by_other_plans: []};
+    const blocked = render({...preview, blocked: '请先点击「取消并暂停」，再删除会话。'});
+    assert.match(blocked, /暂时无法删除会话/);
+    assert.match(blocked, /取消并暂停/);
+    assert.match(blocked, />关闭</);
+    assert.doesNotMatch(blocked, /下线飞轮并删除项目|确认删除|将被删除|重试清理/);
+    const html = render(preview);
     assert.doesNotMatch(html, /预计释放空间|暂时无法核实/);
     assert.match(html, /将删除.*\/output/);
     assert.match(html, /下线飞轮并删除项目/);

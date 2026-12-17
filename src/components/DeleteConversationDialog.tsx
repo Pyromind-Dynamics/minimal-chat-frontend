@@ -46,6 +46,7 @@ export function DeleteConversationDialog({
       cleanupStatus?.status === 'running') &&
       !error);
   const isFailed = cleanupStatus?.status === 'failed' || Boolean(error && cleanupStatus);
+  const blocked = !cleanupStatus && preview?.blocked;
   const registeredCount = preview
     ? preview.registered_in_workspace.length +
       preview.registered_outside_workspace.length
@@ -69,12 +70,14 @@ export function DeleteConversationDialog({
         if (!isCleaning) onClose();
       }}
     >
-      <h2 id={heading}>删除会话并清理文件</h2>
+      <h2 id={heading}>{blocked ? '暂时无法删除会话' : '删除会话并清理文件'}</h2>
       <p id={description}>
-        「{title}」及其关联 Project 将被删除，并清理该会话专属的 Storage 文件。
-        用户原始数据、公共模型和其他项目引用的文件会自动保留。
+        {blocked || <>
+          「{title}」及其关联 Project 将被删除，并清理该会话专属的 Storage 文件。
+          用户原始数据、公共模型和其他项目引用的文件会自动保留。
+        </>}
       </p>
-      {projectNames.length > 0 && (
+      {!blocked && projectNames.length > 0 && (
         <ul aria-label="将一同移除的 Project">
           {projectNames.map((name, index) => (
             <li key={index}>{name}</li>
@@ -89,7 +92,7 @@ export function DeleteConversationDialog({
           预览加载失败（{previewError}），请关闭后重试。
         </p>
       )}
-      {preview && !cleanupStatus && (
+      {preview && !cleanupStatus && !blocked && (
         <div className="my-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700">
           <p>{preview.online ? '飞轮已上线，删除前将先下线。' : '飞轮未上线。'}
             停止新批次，释放项目独占资源，删除所有研发和飞轮轮次及其关联记录。保留已采纳的模型。</p>
@@ -135,11 +138,13 @@ export function DeleteConversationDialog({
       )}
       <footer>
         <button type="button" ref={cancel} disabled={isCleaning} onClick={onClose}>
-          {isFailed ? '关闭' : '取消'}
+          {isFailed || blocked ? '关闭' : '取消'}
         </button>
-        <button type="button" disabled={isCleaning || (!isFailed && (!preview?.confirmation || !!preview.blocked || previewLoading))} onClick={onConfirm}>
-          {isCleaning ? '清理中…' : isFailed ? '重试清理' : preview?.online ? '下线飞轮并删除项目' : '确认删除'}
-        </button>
+        {!blocked && (
+          <button type="button" disabled={isCleaning || (!isFailed && (!preview?.confirmation || previewLoading))} onClick={onConfirm}>
+            {isCleaning ? '清理中…' : isFailed ? '重试清理' : preview?.online ? '下线飞轮并删除项目' : '确认删除'}
+          </button>
+        )}
       </footer>
     </dialog>
   );

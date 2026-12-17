@@ -73,6 +73,8 @@ test('research history separates reused stage IDs, attempts and reports from the
     assert.match(active, /当前计划 V19/);
     assert.match(active, /value="plan-19" selected="">第2轮（当前）<\/option>/);
     assert.match(active, /调试与发布/);
+    assert.doesNotMatch(active, /历史计划 V|历史轮次（|删除本轮数据/);
+    assert.match(active, /<button[^>]*aria-haspopup="dialog"[^>]*>版本记录<\/button>/);
     assert.match(active, /1 个阶段/);
     assert.match(active, /Studio 任务 #2874/);
     assert.doesNotMatch(active, /旧训练|2831|2839|v474|v475|v485|foreign|执行历史/);
@@ -89,13 +91,13 @@ test('research history separates reused stage IDs, attempts and reports from the
     assert.match(waiting, /尚未执行/);
     assert.doesNotMatch(waiting, /旧训练|2839|报告已就绪/);
     const versions = (initialSequence: number) => renderToStaticMarkup(createElement(ResearchHistory, {
-      history, analyses, initialSequence, onClose() {},
+      history, analyses, initialSequence, activeSequence: 19, onClose() {},
     }));
     const older = versions(17);
     assert.match(older, /计划版本记录.*value="17" selected="">计划 V17/);
     assert.doesNotMatch(older, /2839|v474|v475/);
     const previous = versions(99);
-    assert.match(previous, /value="18" selected="">计划 V18/);
+    assert.match(previous, /计划版本记录.*value="18" selected="">计划 V18.*计划 V17.*未标注版本.*当前生效 V19/);
     assert.match(previous, /旧训练/);
     assert.match(previous, /第 1 次.*已失败.*#2831.*第 2 次.*#2839/);
     assert.match(previous, /#echomind-report=v474/);
