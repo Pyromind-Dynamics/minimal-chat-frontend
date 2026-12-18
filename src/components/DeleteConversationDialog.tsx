@@ -73,8 +73,9 @@ export function DeleteConversationDialog({
       <h2 id={heading}>{blocked ? '暂时无法删除会话' : '删除会话并清理文件'}</h2>
       <p id={description}>
         {blocked || <>
-          「{title}」及其关联 Project 将被删除，并清理该会话专属的 Storage 文件。
-          用户原始数据、公共模型和其他项目引用的文件会自动保留。
+          将永久删除「{title}」及其关联项目，包括整个会话目录和项目归档目录。
+          其他会话引用的目录内文件也会被删除，相关引用将失效。
+          目录外的原始数据、公共模型和已采纳的模型会保留。
         </>}
       </p>
       {!blocked && projectNames.length > 0 && (
@@ -95,12 +96,12 @@ export function DeleteConversationDialog({
       {preview && !cleanupStatus && !blocked && (
         <div className="my-2 rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-700">
           <p>{preview.online ? '飞轮已上线，删除前将先下线。' : '飞轮未上线。'}
-            停止新批次，释放项目独占资源，删除所有研发和飞轮轮次及其关联记录。保留已采纳的模型。</p>
+            停止新批次，释放项目独占资源，删除所有研发和飞轮轮次及其关联记录。</p>
           <CleanupDetails preview={preview} />
           <div>会话目录：<code>{preview.workspace}</code></div>
           <div>已登记产物：{registeredCount} 项（其中目录外 {preview.registered_outside_workspace.length} 项）</div>
           {retainedPreviewCount > 0 && (
-            <div>将自动保留：{retainedPreviewCount} 项（计划输入或其他项目引用）</div>
+            <div>将自动保留：{retainedPreviewCount} 项（专属目录外的输入或引用）</div>
           )}
         </div>
       )}

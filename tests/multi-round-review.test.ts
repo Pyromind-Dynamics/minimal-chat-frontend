@@ -115,7 +115,9 @@ test('deleted development rounds leave gaps and the dialog requires a fresh prev
     assert.doesNotMatch(html, /预计释放空间|暂时无法核实/);
     assert.match(html, /将删除.*\/output/);
     assert.match(html, /下线飞轮并删除项目/);
-    assert.match(html, /保留已采纳的模型/);
+    assert.match(html, /已采纳的模型会保留/);
+    assert.match(html, /其他会话引用的目录内文件也会被删除/);
+    assert.doesNotMatch(html, /其他项目引用的文件会自动保留/);
   } finally { await server.close(); }
 });
 
