@@ -151,3 +151,27 @@ test('an idle project offers continuation for a unique paused step or an unsubmi
   assert.equal(pausedProjectAction({...snapshot, experiment_executions: [run,
     {...run, run_id: 'p:dataset:2', plan_attempt: 2, state: 'succeeded'}]} as ConversationSnapshot), undefined);
 });
+
+test('Train recheck matches the single eligible server attempt and current plan', () => {
+  const run = {
+    run_id: 'p:train:1', project_id: 'p', plan_sequence: 6, task_id: 'train',
+    stage_snapshot: {id: 'train', kind: 'train', name: 'LoRA'},
+    role_id: 'main', state: 'needs_input', plan_attempt: 1, platform_task_id: null,
+    blockers: [], waiting_reason: 'No first-batch export',
+  };
+  const snapshot = {
+    status: 'idle', capabilities: {read_only: false}, pending_permissions: [], timeline: [],
+    project: {project_id: 'p', plan_sequence: 6}, experiment_executions: [run],
+    train_recheck_run_id: run.run_id,
+  } as unknown as ConversationSnapshot;
+  assert.equal(pausedProjectAction(snapshot), 'recheckTrain');
+  for (const patch of [
+    {train_recheck_run_id: null}, {train_recheck_run_id: 'p:train:2'}, {active_run_id: 'other'},
+    {pending_inputs: [{request_id: 'q', questions: []}]}, {pending_permissions: [{}]},
+    {external_tasks: [{task_id: 'id', status: 'running'}]}, {capabilities: {read_only: true}},
+    {experiment_executions: [{...run, platform_task_ids: ['17']}]},
+    {experiment_executions: [{...run, blockers: ['review_required']}]},
+    {experiment_executions: [{...run, plan_sequence: 7}]},
+    {experiment_executions: [run, {...run, run_id: 'p:other:1', task_id: 'other'}]},
+  ]) assert.equal(pausedProjectAction({...snapshot, ...patch} as ConversationSnapshot), undefined);
+});

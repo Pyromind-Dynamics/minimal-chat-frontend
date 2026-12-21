@@ -54,6 +54,34 @@ const PRIVATE_PREVIEW_LINE = /(?:\b(?:api[-_ ]?key|access[-_ ]?key|password|secr
 const PRIVATE_PREVIEW_VALUE = /(?:\bsk-[\w-]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|https?:\/\/[^\s]+[?@])/i;
 const RESPONSE_PREVIEW_LIMIT = 200;
 
+function boundedPreview(text: string): string {
+  return text.length > RESPONSE_PREVIEW_LIMIT ? `${text.slice(0, RESPONSE_PREVIEW_LIMIT)}…` : text;
+}
+
+export function getToolPreview(
+  toolName: string, args: Record<string, unknown>, observation?: BaseObservation,
+): string {
+  if (observation && (observation.is_error || getUserInputInterruption(toolName, observation))) {
+    return getToolResponsePreview(toolName, observation);
+  }
+  let hint: unknown;
+  switch (toolName) {
+    case 'terminal': case 'bash': hint = args.command; break;
+    case 'read': case 'write': case 'edit': case 'file_editor': case 'ls': hint = args.path; break;
+    case 'grep': case 'find': case 'glob': hint = args.pattern; break;
+    case 'df_submit_pipeline': hint = args.script_path; break;
+    case 'sdk_query': hint = args.operation; break;
+    case 'sdk_describe':
+      if (Array.isArray(args.symbols)) hint = args.symbols.filter(item => typeof item === 'string').join(', ');
+      break;
+  }
+  if (typeof hint === 'string' && hint.trim()) {
+    if (PRIVATE_PREVIEW_LINE.test(hint) || PRIVATE_PREVIEW_VALUE.test(hint)) return '';
+    return boundedPreview(hint.trim().split(/\r?\n/, 1)[0]);
+  }
+  return observation ? getToolResponsePreview(toolName, observation) : '';
+}
+
 export function getToolResponsePreview(toolName: string, observation: BaseObservation): string {
   if (observation.operation_status === 'running') return '';
   const text = getUserInputInterruption(toolName, observation)?.message
@@ -63,8 +91,7 @@ export function getToolResponsePreview(toolName: string, observation: BaseObserv
     && line !== LEGACY_TOOL_ERROR_HEADER
     && !PRIVATE_PREVIEW_LINE.test(line)
     && !PRIVATE_PREVIEW_VALUE.test(line));
-  const excerpt = lines.slice(0, 2).join(' · ');
-  return excerpt.length > RESPONSE_PREVIEW_LIMIT ? `${excerpt.slice(0, RESPONSE_PREVIEW_LIMIT)}…` : excerpt;
+  return boundedPreview(lines.slice(0, 2).join(' · '));
 }
 
 export function getObservationContent(observation: BaseObservation): ContentItem[] {

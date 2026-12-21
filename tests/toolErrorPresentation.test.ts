@@ -5,6 +5,7 @@ import {
   getObservationDisplayText,
   getObservationContent,
   getToolErrorPresentation,
+  getToolPreview,
   getToolResponsePreview,
   getUserInputInterruption,
 } from '../src/toolErrorPresentation.ts';
@@ -76,6 +77,19 @@ test('inline previews show bounded output and leave credential material in the e
   assert.equal(preview.length, 201);
   assert.equal(getToolResponsePreview('terminal', { operation_status: 'running', content: 'partial log' }), '');
   assert.equal(getToolResponsePreview('terminal', { result: { token: 'structured-credential' } }), '');
+});
+
+test('tool rows show a short hint without exposing other arguments or sensitive commands', () => {
+  assert.equal(getToolPreview('read', { path: 'src/file.ts' }), 'src/file.ts');
+  assert.equal(getToolPreview('terminal', { command: 'ls -la\npwd' }), 'ls -la');
+  assert.equal(getToolPreview('sdk_query', { operation: 'get_task', task_id: 'private' }), 'get_task');
+  assert.equal(getToolPreview('sdk_describe', { symbols: ['A', 'B'] }), 'A, B');
+  assert.equal(getToolPreview('terminal', { command: 'curl --token secret-value' }), '');
+  assert.equal(getToolPreview('terminal', { command: 'API_KEY=private run' }), '');
+  assert.equal(getToolPreview('read', { path: 'https://test/path?signature=secret' }), '');
+  assert.equal(getToolPreview('terminal', { command: 'x'.repeat(240) }).length, 201);
+  assert.equal(getToolPreview('other', {api_key: 'secret'}, { content: 'done' }), 'done');
+  assert.equal(getToolPreview('read', { path: 'test.ts' }, { is_error: true, content: 'file missing' }), 'file missing');
 });
 
 test('resource preview text is not mistaken for a media content array', () => {

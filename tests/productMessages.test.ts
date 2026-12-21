@@ -78,6 +78,8 @@ test('tool status is projected from SSE and rebased on the snapshot cursor', () 
   const tool = result.timeline[1];
   assert.ok(tool.kind === 'operation');
   assert.equal(tool.status, 'failed');
+  assert.equal(tool.started_at, start.occurred_at);
+  assert.equal(tool.completed_at, fail.occurred_at);
   assert.equal(tool.completed_seq, 4);
   assert.equal(tool.error_code, 'tool_timeout');
   assert.deepEqual(tool.output, update.payload.output);
@@ -92,6 +94,8 @@ test('an operation completed without a start frame appears immediately', () => {
   const item = projectTimelineEvents(snapshot, [finish]).timeline[1];
   assert.ok(item.kind === 'operation');
   assert.equal(item.category, 'observation');
+  assert.equal(item.started_at, undefined);
+  assert.equal(item.completed_at, finish.occurred_at);
   assert.equal(item.status, 'completed');
   assert.equal(item.turn_id, 'turn');
   assert.deepEqual(item.output, finish.payload.output);

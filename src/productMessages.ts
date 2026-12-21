@@ -80,6 +80,7 @@ function applyOperationEvent(timeline: TimelineItem[], event: ProductEvent) {
   const operation: TimelineOperation & Pick<TimelineItem, 'turn_id' | 'task_id'> =
     existing?.kind === 'operation' ? { ...existing } : {
       kind: 'operation', item_id: id, started_seq: event.seq, name: typeof name === 'string' ? name : 'operation',
+      started_at: starting ? event.occurred_at : undefined,
       category: starting && category !== 'observation' ? 'tool' : 'observation', status: 'running',
       arguments: starting ? args ?? {} : {}, output: [], thought: [], details: null,
       run_id: event.run_id, task_id: event.task_id, turn_id: event.turn_id,
@@ -98,6 +99,7 @@ function applyOperationEvent(timeline: TimelineItem[], event: ProductEvent) {
     if (event.type !== 'operation.progress') {
       operation.status = event.type === 'operation.failed' ? 'failed' : 'completed';
       operation.completed_seq = event.seq;
+      operation.completed_at = event.occurred_at;
     }
   }
   if (index < 0) timeline.push(operation);

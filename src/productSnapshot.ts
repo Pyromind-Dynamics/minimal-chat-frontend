@@ -14,7 +14,7 @@ import type {
   TimelineOperation,
 } from './types';
 
-export function pausedProjectAction(snapshot: ConversationSnapshot): 'resumeQueue' | 'reask' | 'continue' | undefined {
+export function pausedProjectAction(snapshot: ConversationSnapshot): 'resumeQueue' | 'reask' | 'continue' | 'recheckTrain' | undefined {
   if (!['idle', 'paused'].includes(snapshot.status) || snapshot.capabilities?.read_only
       || snapshot.pending_inputs?.length || snapshot.pending_permissions.length) return;
   if (snapshot.status === 'paused') {
@@ -38,6 +38,8 @@ export function pausedProjectAction(snapshot: ConversationSnapshot): 'resumeQueu
     && !run.platform_task_id && !run.platform_task_ids?.length);
   const [run] = unfinished;
   if (unfinished.length !== 1 || run.state !== 'needs_input' || !run.waiting_reason?.trim()) return;
+  if (snapshot.train_recheck_run_id === run.run_id && run.stage_snapshot?.kind === 'train'
+      && !snapshot.active_run_id && !run.blockers?.length) return 'recheckTrain';
   if (run.blockers?.includes('unsubmitted_turn_paused')
       || (run.stage_snapshot?.kind === 'dataset' && !run.blockers?.length)) return 'continue';
 }
@@ -190,7 +192,7 @@ function toAction(item: TimelineOperation): ActionEvent {
     category: item.category,
     run_id: item.run_id,
     details: item.details,
-    timestamp: subagentDisplay(item.details)?.started_at ?? '',
+    timestamp: subagentDisplay(item.details)?.started_at ?? item.started_at ?? '',
     source: 'agent',
     tool_name: item.name,
     thought: item.thought.map(toLegacyContent).filter(isTextContent),
@@ -215,7 +217,7 @@ function toObservation(item: TimelineOperation): ObservationEvent {
   return {
     kind: 'ObservationEvent',
     id: `${item.item_id}:observation`,
-    timestamp: subagentDisplay(item.details)?.ended_at ?? '',
+    timestamp: subagentDisplay(item.details)?.ended_at ?? item.completed_at ?? '',
     source: 'environment',
     tool_name: item.name,
     tool_call_id: item.item_id,

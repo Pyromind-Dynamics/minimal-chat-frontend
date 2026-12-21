@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ActionEvent, ObservationEvent } from '../types';
 import { object, readableResult, subagentDisplay, subagentStatus, subagentStatusLabel } from '../subagentPresentation';
+import { toolInterval } from '../toolDuration';
+import { ToolDuration } from './ToolDuration';
 import { ContentList } from './ContentList';
 
 export function SubAgentBlock({ action, observation, initiallyExpanded = false, roleLabel, statusText }: {
   action: ActionEvent; observation?: ObservationEvent; initiallyExpanded?: boolean; roleLabel?: string; statusText?: string;
 }) {
   const [expanded, setExpanded] = useState(initiallyExpanded);
-  const [now, setNow] = useState(() => Date.now());
   const scroll = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   const display = subagentDisplay(action.details);
@@ -26,15 +27,7 @@ export function SubAgentBlock({ action, observation, initiallyExpanded = false, 
   const trace = display?.trace;
   const output = readableResult((observation?.observation.to_llm_content ?? [])
     .filter(item => item.type === 'text').map(item => item.text).join('\n'));
-  const start = Date.parse(display?.started_at ?? action.timestamp);
-  const end = running ? now : Date.parse(display?.ended_at ?? observation?.timestamp ?? '');
-  const duration = Number.isFinite(start) && Number.isFinite(end) ? `${Math.max(0, Math.floor((end - start) / 1000))}s` : '—';
-
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
+  const interval = toolInterval(display?.started_at ?? action.timestamp, running ? undefined : observation);
   useEffect(() => {
     if (expanded && follow.current && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight;
   }, [trace?.text, expanded]);
@@ -48,7 +41,7 @@ export function SubAgentBlock({ action, observation, initiallyExpanded = false, 
           {phase && <span className="text-slate-500">{phase}</span>}
           {runs.length > 1 && <span className="text-slate-400">已续跑 {runs.length - 1} 次</span>}
           <span className={failed ? 'text-red-600' : running ? 'text-blue-600' : 'text-slate-500'}>{statusLabel}</span>
-          <span className="ml-auto text-slate-400">{duration}</span></div>
+          <ToolDuration intervals={[interval]} /></div>
         <p className="mt-1 line-clamp-2 break-words text-sm text-slate-700">{task}</p>
       </div>
     </button>

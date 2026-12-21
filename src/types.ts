@@ -287,6 +287,8 @@ export interface TimelineOperation {
   kind: 'operation';
   item_id: string;
   started_seq: number;
+  started_at?: string | null;
+  completed_at?: string | null;
   completed_seq?: number | null;
   name: string;
   category: 'tool' | 'subagent' | 'observation';
@@ -431,14 +433,17 @@ export interface ConversationSummary {
 }
 
 export interface SubagentActivity {
+  started_at?: string | null;
   job_id: string;
   role: string;
   task_name: string;
   phase: 'delivery' | 'analysis';
   tool?: string | null;
+  tool_started_at?: string | null;
 }
 
 export interface ConversationSnapshot {
+  train_recheck_run_id?: string | null;
   project_identity?: { project_id: string; name: string | null; cluster: string | null } | null;
   preparation?: import('./preparation').PreparationView | null;
   project?: import('./preparation').ProjectView | null;

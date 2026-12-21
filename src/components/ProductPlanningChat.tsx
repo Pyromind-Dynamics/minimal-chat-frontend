@@ -23,6 +23,8 @@ import { PreparationWelcome } from './PreparationWelcome';
 import { ChatEventList, ChatPanel } from './ChatPanel';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
+import { ToolDuration } from './ToolDuration';
+import { toolInterval } from '../toolDuration';
 import { MessageInput } from './MessageInput';
 import { ECHOMIND_MESSAGE_PLACEHOLDER, mainAgentMessages, mainAgentProjectEntries, mainAgentToolbars, mergeChatHistory, preparationChatEvents, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
 import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
@@ -633,14 +635,17 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     }
   };
 
-  const controlManager = async (action: 'cancel' | 'continue' | 'reask' | 'resumeQueue') => {
+  const controlManager = async (action: 'cancel' | 'continue' | 'reask' | 'resumeQueue' | 'recheckTrain') => {
     const id = activeId.current;
     if (!id || busy) return;
     setBusy(true);
     setError(null);
     try {
       const commandId = crypto.randomUUID();
+      const recheckId = state.snapshot?.train_recheck_run_id;
+      if (action === 'recheckTrain' && (!recheckId || !isManagerProject || id !== state.snapshot?.conversation_id)) return;
       const resumeMessages = {
+        recheckTrain: '请复查原训练尝试，在已授权的范围内继续。保留原评测 Watch，确认未提交、必检项通过且没有待决问题后才继续。缺少可选诊断时请用其他证据核验，不要重复提交。',
         continue: '用户要求继续已授权的任务。',
         reask: '请用 ask_user 重新发出上一次中断的问题和原选项，并等待我选择。在我回答前不要提交、重试或执行任何其他任务。',
         resumeQueue: '请恢复项目待办队列。请直接结束本次唤醒回合，等待调度器交付已入队的需求后按其内容执行。',
@@ -648,6 +653,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       const receipt = await client.command(id, action === 'cancel'
         ? { type: 'cancel', command_id: commandId }
         : { type: 'user_message', command_id: commandId, ...(action === 'continue' && isManagerProject ? {immediate: true} : {}),
+          ...(action === 'recheckTrain' ? {immediate: true, train_recheck_run_id: recheckId} : {}),
           content: [{ type: 'text', text: resumeMessages[action] }] }, options);
       if (receipt.status === 'failed' || receipt.response.accepted === false) throw new Error(JSON.stringify(receipt.response));
       if (action === 'cancel' && receipt.response.cancelled === false) throw new Error('中断未生效，请重试。');
@@ -849,7 +855,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     if (!runtimeWorkbench && !workspaceUnavailable) revealProjectConfirmation(confirmationsRef.current, pendingProjectConfirmationId);
   }, [currentProjectId, pendingProjectConfirmationId, runtimeWorkbench, workspaceUnavailable]);
 
-  const recoveryAction = isProject && state.snapshot ? pausedProjectAction(state.snapshot) : undefined;
+  const pausedAction = isProject && state.snapshot ? pausedProjectAction(state.snapshot) : undefined;
+  const recoveryAction = pausedAction === 'recheckTrain' && (!isManagerProject || snapshotRefreshFailed || workspaceUnavailable)
+    ? undefined : pausedAction;
   const controlAction = canInterruptExecution ? 'cancel' : recoveryAction ?? 'continue';
   const canRestart = snapshot && isManagerProject && !workspaceUnavailable && !snapshotRefreshFailed
     && state.status === 'idle' && !activeSubagents.size && canRestartPreparation(snapshot, selectedProject);
@@ -885,7 +893,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const managerStatus = state.snapshot && <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-4 py-2">
     <span className="flex flex-wrap items-center gap-2 text-sm text-slate-700" role="status">
       {(state.status === 'running' || (platformTaskRunning && !executionSuspended)) && <span aria-hidden="true" className="size-2 rounded-full bg-blue-500" />}
-      <span>{executionStatus}</span>
+      <span>{recoveryAction === 'recheckTrain' ? '训练提交待复查，继续前将核对平台回执' : executionStatus}</span>
       {queuedCount > 0 && <span className="text-xs text-slate-500">待处理 {queuedCount} 项</span>}
       {pendingCount > 0 && <span className="text-xs text-amber-700">待确认 {pendingCount} 项</span>}
       {!loading && progressConnection === 'connecting' && <span className="text-xs text-slate-500">正在同步进度</span>}
@@ -896,7 +904,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     {!state.snapshot.capabilities.read_only && (canInterruptExecution || (!pendingCount && (state.status === 'error' || state.status === 'stuck' || executionSuspended || recoveryAction))) && (
       <button type="button" disabled={busy} className="rounded border bg-white px-3 py-1 text-xs disabled:opacity-50"
         onClick={() => void controlManager(controlAction)}>
-        {{cancel: '中断执行', reask: '重新提问', resumeQueue: '执行待办', continue: '继续执行'}[controlAction]}
+        {{cancel: '中断执行', recheckTrain: '复查并继续训练', reask: '重新提问', resumeQueue: '执行待办', continue: '继续执行'}[controlAction]}
       </button>
     )}
   </div>;
@@ -1056,25 +1064,28 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                   {projectTimeline.map(entry => {
                     if (entry.kind === 'conversation') return <EchoMindConversationTimeline key={`conversation:${entry.id}`}
                       events={entry.events} executionEvents={entry.tools} snapshot={state.snapshot}
-                      options={options} onOpenConfirmation={() => openConfirmation()} showToolResponses />;
+                      options={options} onOpenConfirmation={() => openConfirmation()} />;
                     if (entry.kind === 'reply') return <ChatEventList key={`message:${entry.message.id}`}
                       events={[entry.message]} requestOptions={options} />;
                     const activity = summarizeToolActivity(entry.events);
                     return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                      summary={activity?.text ?? '工具活动'} events={entry.events} options={options} showResponses />;
+                      summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
                   })}
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} running={liveProjectActivity.running}
-                    events={liveProjectTools} options={options} showResponses />}
+                    events={liveProjectTools} options={options} />}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;
                     const status = tool ?? subagentStatuses[agent.role]
                       ?? (agent.phase === 'analysis' ? '正在分析' : '正在整理报告');
                     return <ExecutionDetails key={agent.job_id} label={`Subagent · ${role} 工具活动`}
-                      summary={`Subagent · ${role} · ${status}`} running events={[]} options={options}>
+                      summary={`Subagent · ${role} · ${status}`} running startedAt={agent.started_at} events={[]} options={options}>
                       <p className="text-xs leading-5 text-slate-600">{agent.task_name}</p>
-                      {tool && <p className="text-xs leading-5 text-slate-600">{tool}</p>}
+                      {tool && <p className="flex items-center gap-2 text-xs leading-5 text-slate-600">
+                        <span className="min-w-0 truncate">{tool}</span>
+                        <ToolDuration intervals={[toolInterval(agent.tool_started_at ?? '')]} />
+                      </p>}
                     </ExecutionDetails>;
                   })}
                 </>}

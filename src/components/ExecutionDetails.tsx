@@ -1,16 +1,19 @@
 import './ExecutionDetails.css';
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useMemo, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../api';
 import { getLatestPlan, type ChatEvent } from '../types';
 import { ChatEventList } from './ChatPanel';
+import { toolInterval, toolIntervals } from '../toolDuration';
+import { ToolTimingScope, ToolDuration } from './ToolDuration';
 import { PlanBlock } from './PlanBlock';
 
-export function ExecutionDetails({ label, summary, running = false, children, events, options, showResponses = false }: {
+export function ExecutionDetails({ label, summary, running = false, children, events, options, startedAt }: {
   label: string; summary: string; running?: boolean; children?: ReactNode; events: ChatEvent[]; options: RequestOptions;
-  showResponses?: boolean;
+  startedAt?: string | null;
 }) {
   const [open, setOpen] = useState(false);
   const arcGradientId = useId();
+  const intervals = useMemo(() => startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt]);
   const hasDetails = events.length > 0 || Boolean(children);
   if (!hasDetails && !running) return null;
   const plan = open ? getLatestPlan(events) : undefined;
@@ -34,25 +37,28 @@ export function ExecutionDetails({ label, summary, running = false, children, ev
       </svg>
     </span>}
     <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]" title={summary}>{summary}</span>
+    <ToolDuration intervals={intervals} group />
   </>;
   if (!hasDetails) return <div role="status" aria-label={label} className={`mb-2 ${rowClasses}`}>{heading}</div>;
 
   return (
-    <details onToggle={event => setOpen(event.currentTarget.open)} className="group/activity mb-2 min-w-0">
-      <summary className={`${rowClasses} cursor-pointer list-none hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden`}>
-        {heading}
-        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
-          strokeLinecap="round" strokeLinejoin="round"
-          className="size-3 shrink-0 text-slate-500 transition-transform group-open/activity:rotate-90 motion-reduce:transition-none">
-          <path d="m6 4 4 4-4 4" />
-        </svg>
-      </summary>
-      {open && <div role="region" aria-label={label} tabIndex={0}
-        className="ml-0.5 max-h-[min(12rem,30dvh)] min-w-0 overflow-auto overscroll-contain border-l border-slate-200 px-3 py-1 sm:max-w-[80%]">
-        {children}
-        <ChatEventList events={events} requestOptions={options} compactTools showToolResponses={showResponses} />
-        {plan && <PlanBlock plan={plan.plan} />}
-      </div>}
-    </details>
+    <ToolTimingScope running={running}>
+      <details onToggle={event => setOpen(event.currentTarget.open)} className="group/activity mb-2 min-w-0">
+        <summary className={`${rowClasses} cursor-pointer list-none hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden`}>
+          {heading}
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+            strokeLinecap="round" strokeLinejoin="round"
+            className="size-3 shrink-0 text-slate-500 transition-transform group-open/activity:rotate-90 motion-reduce:transition-none">
+            <path d="m6 4 4 4-4 4" />
+          </svg>
+        </summary>
+        {open && <div role="region" aria-label={label} tabIndex={0}
+          className="ml-0.5 max-h-[min(12rem,30dvh)] min-w-0 overflow-auto overscroll-contain border-l border-slate-200 px-3 py-1 sm:max-w-[80%]">
+          {children}
+          <ChatEventList events={events} requestOptions={options} compactTools />
+          {plan && <PlanBlock plan={plan.plan} />}
+        </div>}
+      </details>
+    </ToolTimingScope>
   );
 }

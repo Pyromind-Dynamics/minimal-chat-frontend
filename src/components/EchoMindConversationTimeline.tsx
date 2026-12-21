@@ -7,7 +7,7 @@ import { ChatEventList } from './ChatPanel';
 import { ExecutionDetails } from './ExecutionDetails';
 
 export function EchoMindConversationTimeline({
-  events, executionEvents, snapshot, options, onOpenConfirmation, activeRunId, workingText, projectChat, readOnly, showToolResponses = false,
+  events, executionEvents, snapshot, options, onOpenConfirmation, activeRunId, workingText, projectChat, readOnly,
 }: {
   events: ChatEvent[];
   snapshot: ConversationSnapshot | null;
@@ -16,7 +16,6 @@ export function EchoMindConversationTimeline({
   activeRunId?: string | null;
   workingText?: string;
   readOnly?: boolean;
-  showToolResponses?: boolean;
 } & ({ projectChat: true; executionEvents?: never } | { projectChat?: false; executionEvents: ChatEvent[] })) {
   const { entries, turns, background } = useMemo(() => groupEchoMindTurns(events, executionEvents ?? [], snapshot, projectChat),
     [events, executionEvents, snapshot, projectChat]);
@@ -42,25 +41,24 @@ export function EchoMindConversationTimeline({
       return <Fragment key={entry.id}>
         <ChatEventList events={entry.messages.slice(0, 1)} requestOptions={options} />
         <TurnExecution turn={entry.turn} options={options} onOpenConfirmation={onOpenConfirmation}
-          workingText={entry.turn === activeTurn ? currentWork : undefined} showToolResponses={showToolResponses} />
+          workingText={entry.turn === activeTurn ? currentWork : undefined} />
         <ChatEventList events={entry.messages.slice(1)} requestOptions={options} />
       </Fragment>;
     })}
     {background.length > 0 && <ExecutionDetails label="会话执行记录"
       summary={backgroundStatus ? `会话执行记录 · ${backgroundStatus.text}` : '会话执行记录'}
       running={backgroundStatus?.running}
-      events={background} options={options} showResponses={showToolResponses} />}
+      events={background} options={options} />}
     {currentWork && !activeTurn && !activeBackground && <ExecutionDetails label="实时工具活动"
       summary={currentWork} running events={[]} options={options} />}
   </>;
 }
 
-function TurnExecution({ turn, options, onOpenConfirmation, workingText, showToolResponses }: {
+function TurnExecution({ turn, options, onOpenConfirmation, workingText }: {
   turn: EchoMindTurn;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
   workingText?: string;
-  showToolResponses: boolean;
 }) {
   const { execution: events, progress, needsConfirmation } = turn;
   if (!progress.length && !events.length && !needsConfirmation && !workingText) return null;
@@ -78,7 +76,7 @@ function TurnExecution({ turn, options, onOpenConfirmation, workingText, showToo
     ? activity.text : pendingProgress ?? activity?.text) ?? progressText ?? '执行详情';
   return <section aria-label="本轮执行" className="min-w-0">
     {primary && !events.length && !hasDetails && <p className="mb-2 break-words text-xs text-slate-600">{progressText}</p>}
-    <ExecutionDetails label="执行详情" summary={summary} running={live?.running} events={events} options={options} showResponses={showToolResponses}>
+    <ExecutionDetails label="执行详情" summary={summary} running={live?.running} events={events} options={options}>
       {hasDetails && <>
         {taskDetails.length > 0 && <ul className="mb-2 space-y-1 text-xs text-slate-700">
           {taskDetails.map(item => <li key={item.id} className="break-words">

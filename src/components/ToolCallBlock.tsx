@@ -4,12 +4,14 @@ import type { ActionEvent, ObservationEvent } from '../types';
 import { ContentList } from './ContentList';
 import { ProgressBlock } from './ProgressBlock';
 import { SampleRecordsBlock } from './SampleRecordsBlock';
+import { toolInterval } from '../toolDuration';
+import { ToolDuration } from './ToolDuration';
 import { parseToolArgs } from '../toolActivityPresentation';
 import {
   getObservationDisplayText,
   getObservationContent,
   getToolErrorPresentation,
-  getToolResponsePreview,
+  getToolPreview,
   getUserInputInterruption,
 } from '../toolErrorPresentation';
 
@@ -18,14 +20,13 @@ interface ToolCallBlockProps {
   observation?: ObservationEvent;
   requestOptions: RequestOptions;
   compact?: boolean;
-  showResponsePreview?: boolean;
 }
 
-export function ToolCallBlock({ action, observation, requestOptions, compact = false, showResponsePreview = false }: ToolCallBlockProps) {
+export function ToolCallBlock({ action, observation, requestOptions, compact = false }: ToolCallBlockProps) {
   const [isExpanded, setIsExpanded] = useState(false);
 
   const progress = observation?.observation as Record<string, unknown> | undefined;
-  const running = progress?.operation_status === 'running';
+  const running = (compact && !observation) || progress?.operation_status === 'running';
   const cancelled = progress?.status === 'cancelled';
   const node = typeof progress?.node === 'string' ? progress.node : null;
   const command = typeof progress?.command === 'string' ? progress.command : null;
@@ -47,8 +48,9 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
     .join('\n')
     .trim();
 
-  // Extract human-readable summary
-  const summary = getSummary(toolName, args, compact);
+  const summary = compact
+    ? getToolPreview(toolName, args, observation?.observation)
+    : getSummary(toolName, args);
   const interruption = getUserInputInterruption(toolName, observation?.observation);
   const isError = !interruption && Boolean(observation?.observation.is_error);
   const error = isError && observation
@@ -56,8 +58,6 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
     : null;
 
   const showDetails = isExpanded || (!compact && running);
-  const responsePreview = compact && showResponsePreview && observation && !showDetails
-    ? getToolResponsePreview(toolName, observation.observation) : '';
   const obsText = (!compact || showDetails)
     ? interruption?.message ?? (observation ? getObservationDisplayText(observation.observation) : null)
     : null;
@@ -82,7 +82,7 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
 
   return (
     <div className={`border-l-2 ${compact ? 'mb-1 w-full min-w-0 pl-2' : 'mb-3 ml-2 pl-3'} ${interruption ? 'border-gray-300' : isError ? 'border-red-400' : 'border-amber-300'}`}>
-      {thought && (
+      {thought && (!compact || showDetails) && (
         <p className="mb-2 whitespace-pre-wrap text-xs leading-5 text-purple-700">
           {thought}
         </p>
@@ -102,13 +102,11 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
             {interruption?.label ?? (cancelled ? '已取消' : running ? '执行中' : '失败')}
           </span>
         )}
-        {summary && <span className={`text-gray-500 ${compact ? 'min-w-0 truncate' : ''}`} title={compact ? summary : undefined}>{summary}</span>}
-        <span aria-hidden="true" className={`shrink-0 text-gray-400 ${compact ? 'ml-auto' : ''}`}>{showDetails ? '▼' : '▶'}</span>
+        {summary && <span className={compact ? 'min-w-0 flex-1 truncate text-slate-500' : 'text-gray-500'}
+          title={compact ? summary : undefined}>{summary}</span>}
+        <ToolDuration intervals={[toolInterval(action.timestamp, observation)]} />
+        <span aria-hidden="true" className="shrink-0 text-gray-400">{showDetails ? '▼' : '▶'}</span>
       </button>
-
-      {responsePreview && <p className={`mb-1 ml-1.5 line-clamp-2 text-xs [overflow-wrap:anywhere] ${isError ? 'text-red-700' : 'text-slate-600'}`}>
-        {responsePreview}
-      </p>}
 
       {(!compact || isExpanded) && <>
         {typeof progress?.validation_case === 'string' && <p className="mt-1 break-all text-xs text-gray-600">验证案例：{progress.validation_case}{typeof progress.candidate_version === 'string' ? ` · 候选版本 ${progress.candidate_version}` : ''}</p>}
@@ -152,12 +150,12 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
   );
 }
 
-function getSummary(toolName: string, args: Record<string, unknown>, compact: boolean): string {
+function getSummary(toolName: string, args: Record<string, unknown>): string {
   if (toolName === 'terminal' && args.command) {
     const cmd = String(args.command);
     return cmd.length > 60 ? cmd.slice(0, 60) + '...' : cmd;
   }
-  if (args.path && (toolName === 'file_editor' || (compact && ['read', 'write', 'edit'].includes(toolName)))) {
+  if (args.path && toolName === 'file_editor') {
     return String(args.path);
   }
   if (toolName === 'df_submit_pipeline' && args.script_path) {
