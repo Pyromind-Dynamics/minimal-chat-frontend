@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { before, after, test, type TestContext } from 'node:test';
+import { chromium, type Browser } from 'playwright-core';
+import { preview, type PreviewServer } from 'vite';
+
+let browser: Browser;
+let server: PreviewServer;
+const base = '/api/v2/echomind/conversations';
+const key = 'minimal-chat.echomind.v2.1001.selected';
+const snapshot = (conversation_id: string) => ({
+  conversation_id, status: 'idle', through_seq: 1, capabilities: {}, timeline: [],
+  pending_inputs: [], pending_permissions: [], usage: {},
+});
+
+before(async () => {
+  browser = await chromium.launch({ channel: 'chrome' });
+  server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
+});
+after(async () => {
+  await browser?.close();
+  await server?.close();
+});
+
+async function setup(t: TestContext) {
+  const page = await browser.newPage({ baseURL: server.resolvedUrls!.local[0] });
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  const writes: string[] = [];
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (route.request().method() === 'POST') writes.push(path);
+    if (path === '/api/echomind/projects') return route.fulfill({ json: [] });
+    if (path === base + '/summaries') return route.fulfill({ json: [
+      { ...snapshot('available'), title: '历史对话' },
+      { ...snapshot('missing'), title: '失效对话' },
+    ] });
+    if (path === base) return route.fulfill({ json: snapshot('fresh') });
+    if (path === base + '/fresh/commands') return route.fulfill({ json: { status: 'completed', response: { accepted: true } } });
+    if (path.endsWith('/events')) return route.fulfill({ contentType: 'text/event-stream', body: ': ok\n\n' });
+    if (path === base + '/available/snapshot') return route.fulfill({ json: snapshot('available') });
+    if (path === base + '/fresh/snapshot') return route.fulfill({ json: snapshot('fresh') });
+    return route.fulfill({ status: 404, json: { detail: 'Conversation not found' } });
+  });
+  const input = page.locator('textarea[placeholder*="EchoMind"]');
+  const notice = page.getByText(/原对话暂时不可用/);
+  const open = (id: string) => page.goto('/?chat=echomind&userId=1001&conversation=' + id);
+  return { page, input, notice, writes, open };
+}
+
+test('a stale deep link opens a writable new chat, with no automatic send or selection', async t => {
+  const { page, input, notice, writes, open } = await setup(t);
+  await page.addInitScript(key => {
+    localStorage.setItem(key, 'missing');
+    localStorage.setItem(key.replace('1001', '1002'), 'other');
+  }, key);
+  await open('missing&project=old&view=runtime&debugRun=old');
+  await notice.waitFor();
+  await page.getByText('历史对话').waitFor();
+  assert.equal(new URL(page.url()).search, '?chat=echomind&userId=1001');
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), key), null);
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), key.replace('1001', '1002')), 'other');
+  assert.equal(await page.getByText('失效对话').count(), 0);
+  assert.equal(await page.getByRole('alert').count(), 0);
+  await input.fill('新任务');
+  assert.deepEqual(writes, []);
+  await Promise.all([page.waitForResponse('**/fresh/commands'), input.press('Enter')]);
+  assert.deepEqual(writes, [base, base + '/fresh/commands']);
+  assert.equal(new URL(page.url()).searchParams.get('conversation'), 'fresh');
+});
+
+test('a refresh after switching databases keeps the draft and other conversations usable', async t => {
+  const { page, input, notice, writes, open } = await setup(t);
+  await open('available');
+  await page.locator('[aria-current="true"]').waitFor();
+  await input.fill('未发送的草稿');
+  await page.route('**/available/snapshot', route => route.fulfill({ status: 404 }));
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await notice.waitFor();
+  assert.equal(await input.inputValue(), '未发送的草稿');
+  await input.fill('可以继续编辑');
+  assert.deepEqual(writes, []);
+  await page.reload();
+  await page.getByText('历史对话').waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('conversation'), false);
+  await page.unroute('**/available/snapshot');
+  await page.getByText('历史对话').click();
+  await page.locator('[aria-current="true"]').waitFor();
+  await input.fill('历史对话可用');
+});
+
+test('a rejected send restores the message without replaying it in another conversation', async t => {
+  const { page, input, notice, writes, open } = await setup(t);
+  await open('available');
+  await page.locator('[aria-current="true"]').waitFor();
+  await input.fill('保留这条消息');
+  await input.press('Enter');
+  await notice.waitFor();
+  assert.equal(await input.inputValue(), '保留这条消息');
+  assert.deepEqual(writes, [base + '/available/commands']);
+});
+
+test('switching conversations while a missing snapshot is loading keeps the new selection', async t => {
+  const { page, input, notice, open } = await setup(t);
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  await page.route('**/missing/snapshot', async route => {
+    started.resolve();
+    await pending.promise;
+    await route.fulfill({ status: 404 });
+  });
+  await open('missing');
+  await started.promise;
+  await page.getByText('历史对话').click();
+  await page.locator('[aria-current="true"]').waitFor();
+  pending.resolve();
+  await input.fill('继续当前对话');
+  assert.equal(await notice.count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
+});
+
+test('a server error keeps the retry action and the requested conversation', async t => {
+  const { page, input, open } = await setup(t);
+  await page.route('**/available/snapshot', route => route.fulfill({ status: 503 }), { times: 1 });
+  await open('available');
+  await page.getByRole('button', { name: '重试' }).click();
+  await page.locator('[aria-current="true"]').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
+  await input.fill('重试成功');
+});

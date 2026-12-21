@@ -4,7 +4,8 @@ import type { ExecutionStatus, GuidanceStatus } from '../types';
 interface MessageInputProps {
   compact?: boolean;
   placeholder?: string;
-  onSend: (text: string) => void;
+  /** Return false to restore a rejected draft without overwriting newer input. */
+  onSend: (text: string) => void | Promise<void | boolean>;
   onImmediateSend?: (text: string) => Promise<boolean>;
   immediateDisabled?: boolean;
   onInterrupt: () => void;
@@ -66,13 +67,14 @@ export function MessageInput({
     helperText = '发送消息后，Agent 会按新要求继续运行。';
   }
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = text.trim();
     if (!trimmed || disabled || sending || interrupting) return;
     if (historyPanelId) inputRef.current?.focus();
-    onSend(trimmed);
+    const sent = onSend(trimmed);
     setText('');
+    if (sent && await sent === false) setText(current => current || text);
   };
 
   return (

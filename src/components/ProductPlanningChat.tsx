@@ -143,7 +143,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const newKey = `${storageNamespace}.${userId}.new`;
   const activeId = useRef<string | null>(null);
   const dashboardRequests = useRef(new Map<string, string>());
-  const deletedConversations = useRef(new Set<string>());
+  const excludedConversations = useRef(new Set<string>());
   const newConversationButton = useRef<HTMLButtonElement>(null);
   const didRestore = useRef(false);
   const generation = useRef(0);
@@ -157,7 +157,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const reviewRequest = useRef<{conversation: string; revision: number; command: string} | null>(null);
 
   const apply = useCallback((snapshot: ConversationSnapshot, chatMessageAt?: string | null) => {
-    if (activeId.current !== snapshot.conversation_id || deletedConversations.current.has(snapshot.conversation_id)) return;
+    if (activeId.current !== snapshot.conversation_id || excludedConversations.current.has(snapshot.conversation_id)) return;
     dispatch({ type: 'SET_PRODUCT_SNAPSHOT', snapshot });
     setSubagentUpdates(events => events.filter(e => e.conversation_id === snapshot.conversation_id && e.seq > snapshot.through_seq));
     const summary: ConversationSummary = {
@@ -199,6 +199,35 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     lastRefresh.current = 0;
   }, []);
 
+  const excludeConversation = useCallback((id: string) => {
+    // A list request started before the 404 or deletion may still include this row.
+    excludedConversations.current.add(id);
+    setConversations(items => items.filter(item => item.conversation_id !== id));
+    setProjects(items => items.filter(item => item.conversation_id !== id));
+  }, []);
+
+  const newConversation = useCallback((unavailable?: { conversationId?: string }) => {
+    resetRequests();
+    didRestore.current = true;
+    if (unavailable?.conversationId) excludeConversation(unavailable.conversationId);
+    setRoundSelection(undefined);
+    target.current = null;
+    setSelectedProjectId(null); setRuntimeWorkbench(null); setSnapshotRefreshFailed(false);
+    activeId.current = null;
+    setLoading(false);
+    setOpenError(null);
+    localStorage.removeItem(selectedKey);
+    localStorage.setItem(newKey, '1');
+    updateWorkbenchUrl(null, null);
+    dispatch({ type: 'RESET_CONVERSATION' });
+    setSavedChat(null);
+    setSubagentUpdates([]);
+    // Keep the composer mounted if a refresh discovers a missing conversation.
+    if (!unavailable) setWorkspaceKey(key => key + 1);
+    setError(null); setAfterSeq(0); setHasConnected(false);
+    setNotice(unavailable ? '原对话暂时不可用。你可以直接开始新对话，或从左侧选择其他对话。' : null);
+  }, [dispatch, excludeConversation, newKey, resetRequests, selectedKey]);
+
   const refresh = useCallback(async function refresh(): Promise<number> {
     const id = activeId.current, epoch = generation.current;
     if (!id || loading || openError) return 0;
@@ -218,6 +247,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       return snapshot.through_seq;
     }).catch(failure => {
       if (generation.current !== epoch) return 0;
+      if (failure instanceof ProductApiError && failure.status === 404) {
+        newConversation({ conversationId: id });
+        return 0;
+      }
       setSnapshotRefreshFailed(true);
       throw failure;
     }).finally(() => {
@@ -233,11 +266,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     });
     inFlight.current = pending;
     return pending;
-  }, [apply, client, loading, openError, options]);
+  }, [apply, client, loading, newConversation, openError, options]);
 
   const refreshProjects = useCallback(async (signal?: AbortSignal) => {
     const items = (await client.listProjects(navigationOptions, signal))
-      .filter(item => !deletedConversations.current.has(item.conversation_id));
+      .filter(item => !excludedConversations.current.has(item.conversation_id));
     if (!signal?.aborted) setProjects(items);
     return items;
   }, [client, navigationOptions]);
@@ -265,8 +298,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     const { signal } = controller;
     activeId.current = null;
     setOpenError(null); setLoading(true);
+    let id = selection.conversationId;
     try {
-      let id = selection.conversationId;
       let cluster = selection.cluster;
       if (!id && selection.projectId) {
         const { project } = await client.project(selection.projectId, navigationOptions, signal);
@@ -300,11 +333,16 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       updateWorkbenchUrl(projectId, id, runtime);
       localStorage.setItem(selectedKey, id); localStorage.removeItem(newKey);
     } catch (failure) {
-      if (!signal.aborted) setOpenError(String(failure));
+      if (signal.aborted) return;
+      if (failure instanceof ProductApiError && failure.status === 404) {
+        newConversation({ conversationId: id });
+        return;
+      }
+      setOpenError(messageOf(failure));
     } finally {
       if (!signal.aborted) setLoading(false);
     }
-  }, [apply, chatClient, client, dispatch, navigationOptions, newKey, resetRequests, selectedKey]);
+  }, [apply, chatClient, client, dispatch, navigationOptions, newConversation, newKey, resetRequests, selectedKey]);
 
   const selectConversation = (selection: ConversationSelection & { conversationId: string }) => {
     const alreadySelected = loading
@@ -339,7 +377,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     });
     void client.list(navigationOptions, signal).then(items => {
       if (signal.aborted) return;
-      const visible = items.filter(item => !deletedConversations.current.has(item.conversation_id));
+      const visible = items.filter(item => !excludedConversations.current.has(item.conversation_id));
       setConversations(current => {
         const byId = new Map(visible.map(item => [item.conversation_id, item]));
         for (const item of current) {
@@ -466,27 +504,34 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   };
 
   const sendToMain = async (text: string) => {
-    if (busy || loading || openError || state.snapshot?.project) return;
+    if (busy || loading || openError || state.snapshot?.project) return false;
+    didRestore.current = true;
     const epoch = generation.current;
     const commandId = crypto.randomUUID();
     setBusy(true);
     setError(null);
+    setNotice(null);
+    let id: string | undefined;
     try {
-      const id = await ensureManager();
-      if (generation.current !== epoch) return;
+      id = await ensureManager();
+      if (generation.current !== epoch) return false;
       dispatch({ type: 'ADD_PENDING_OUTBOUND', message: { commandId, text, timestamp: new Date().toISOString(), status: 'pending' } });
       const receipt = await client.command(id, {
         type: 'user_message', command_id: commandId, content: [{ type: 'text', text }],
       }, options);
-      if (generation.current !== epoch) return;
+      if (generation.current !== epoch) return false;
       if (receipt.status === 'failed' || receipt.response.accepted === false) throw new Error('EchoMind 未接收消息，请重试。');
       dispatch({ type: 'SET_PENDING_OUTBOUND_STATUS', commandId, status: 'acknowledged' });
       scheduleRefresh();
     } catch (failure) {
-      if (generation.current === epoch) {
-        setError(String(failure));
-        dispatch({ type: 'MARK_PENDING_OUTBOUND_FAILED', commandId });
+      if (generation.current !== epoch) return false;
+      if (id && failure instanceof ProductApiError && failure.status === 404) {
+        newConversation({ conversationId: id });
+        return false;
       }
+      setError(messageOf(failure));
+      dispatch({ type: 'MARK_PENDING_OUTBOUND_FAILED', commandId });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -513,23 +558,6 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     } finally {
       setRespondingPermission(false);
     }
-  };
-
-  const newConversation = () => {
-    resetRequests();
-    setRoundSelection(undefined);
-    target.current = null;
-    setSelectedProjectId(null); setRuntimeWorkbench(null); setSnapshotRefreshFailed(false);
-    activeId.current = null;
-    setLoading(false);
-    setOpenError(null);
-    localStorage.removeItem(selectedKey);
-    localStorage.setItem(newKey, '1');
-    updateWorkbenchUrl(null, null);
-    dispatch({ type: 'RESET_CONVERSATION' });
-    setSavedChat(null);
-    setWorkspaceKey(key => key + 1);
-    setError(null); setNotice(null); setAfterSeq(0); setHasConnected(false);
   };
 
   const deletionOptions = useMemo<RequestOptions>(() => ({
@@ -566,9 +594,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   }, [client, deleteTarget, deletionOptions]);
 
   const finishDeletedConversation = useCallback((id: string, result: ConversationStorageCleanupStatus) => {
-    deletedConversations.current.add(id);
-    setConversations(current => current.filter(item => item.conversation_id !== id));
-    setProjects(current => current.filter(item => item.conversation_id !== id));
+    excludeConversation(id);
     if (id === state.conversationId || id === activeId.current || id === target.current?.conversationId) {
       newConversation();
     }
@@ -582,7 +608,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       ? `会话已删除（${parts.join('，')}）。`
       : '会话及专属 Storage 文件已删除。');
     window.requestAnimationFrame(() => newConversationButton.current?.focus());
-  }, [state.conversationId]);
+  }, [excludeConversation, newConversation, state.conversationId]);
 
   useEffect(() => {
     if (!deleteTarget || !deleteCleanupStatus) return;
@@ -937,7 +963,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
           {identityId && projectCluster && <ProjectResourceLineage key={identityId} projectId={identityId} client={client} options={options} />}
         </div>}
       </div>
-      <div className="flex items-center gap-3 text-sm"><span>用户 {userId}</span><a href="./" className="text-blue-700">Workbench</a><button ref={newConversationButton} type="button" onClick={newConversation} disabled={busy || loading} className="rounded border px-3 py-1 disabled:opacity-40">新会话</button></div>
+      <div className="flex items-center gap-3 text-sm"><span>用户 {userId}</span><a href="./" className="text-blue-700">Workbench</a><button ref={newConversationButton} type="button" onClick={() => newConversation()} disabled={busy || loading} className="rounded border px-3 py-1 disabled:opacity-40">新会话</button></div>
     </header>
     <details className="shrink-0 border-b bg-slate-50 px-4 py-2 text-xs text-slate-500">
       <summary className="cursor-pointer">连接设置 · 用户 {userId}{credentials.xCluster ? ` · ${credentials.xCluster}` : ''}</summary>
@@ -1142,7 +1168,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             onOpenConfirmation={() => openConfirmation()} />}
           <MessageInput compact placeholder={ECHOMIND_MESSAGE_PLACEHOLDER}
             runningMode="send" status={state.status} sending={busy} disabled={busy || pendingCount > 0}
-            onSend={text => { void sendToMain(text); }} canInterrupt={false} onInterrupt={() => {}} />
+            onSend={sendToMain} canInterrupt={false} onInterrupt={() => {}} />
         </>}
         </section>}
       </section>
