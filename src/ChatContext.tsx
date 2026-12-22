@@ -217,7 +217,7 @@ export function ChatProvider({ children, initialSnapshot }: {
     }
 
     // Handle server errors
-    if (event.kind === 'ServerErrorEvent') {
+    if (event.kind === 'ServerErrorEvent' && (event.severity ?? 'error') === 'error') {
       dispatch({ type: 'SET_ERROR', error: `${event.code}: ${event.detail}` });
     }
 

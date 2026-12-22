@@ -49,7 +49,6 @@ type RuntimeWorkbenchLocation = {projectId: string; preferredDebugRunId?: string
 type ConversationSelection = { conversationId?: string; projectId?: string; cluster?: string; runtime?: RuntimeWorkbenchLocation };
 type SavedChat = {
   managerId: string;
-  projectId?: string;
   snapshot: ConversationSnapshot | null;
   options: RequestOptions;
 };
@@ -122,7 +121,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [snapshotRefreshFailed, setSnapshotRefreshFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [respondingPermission, setRespondingPermission] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [opening, setOpening] = useState<ConversationSelection | null>(null);
+  const loading = opening !== null;
   const [workspaceKey, setWorkspaceKey] = useState(0);
   const [roundSelection, setRoundSelection] = useState<{scope: string; id: string}>();
   const [savedChat, setSavedChat] = useState<SavedChat | null>(null);
@@ -156,7 +156,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const createRequest = useRef<{conversation: string; revision: number; command: string} | null>(null);
   const reviewRequest = useRef<{conversation: string; revision: number; command: string} | null>(null);
 
-  const apply = useCallback((snapshot: ConversationSnapshot, chatMessageAt?: string | null) => {
+  const apply = useCallback((snapshot: ConversationSnapshot) => {
     if (activeId.current !== snapshot.conversation_id || excludedConversations.current.has(snapshot.conversation_id)) return;
     dispatch({ type: 'SET_PRODUCT_SNAPSHOT', snapshot });
     setSubagentUpdates(events => events.filter(e => e.conversation_id === snapshot.conversation_id && e.seq > snapshot.through_seq));
@@ -166,7 +166,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       through_seq: snapshot.through_seq,
       created_at: snapshot.created_at,
       updated_at: snapshot.updated_at ?? null,
-      last_message_at: latestActivityAt(snapshot.last_message_at, chatMessageAt),
+      last_message_at: snapshot.last_message_at,
       title: snapshot.project_identity?.name ?? snapshot.project?.plan.goal ?? snapshot.preparation?.plan?.goal ?? null,
       project_id: snapshot.project?.project_id ?? null,
       cluster: snapshot.project_identity?.cluster ?? snapshot.project?.cluster ?? null,
@@ -214,7 +214,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     target.current = null;
     setSelectedProjectId(null); setRuntimeWorkbench(null); setSnapshotRefreshFailed(false);
     activeId.current = null;
-    setLoading(false);
+    setOpening(null);
     setOpenError(null);
     localStorage.removeItem(selectedKey);
     localStorage.setItem(newKey, '1');
@@ -297,7 +297,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     setSnapshotRefreshFailed(false);
     const { signal } = controller;
     activeId.current = null;
-    setOpenError(null); setLoading(true);
+    setOpenError(null); setOpening(selection);
     let id = selection.conversationId;
     try {
       let cluster = selection.cluster;
@@ -312,15 +312,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         xCluster: cluster ?? (selection.projectId ? undefined : navigationOptions.xCluster),
       }, signal);
       if (signal.aborted) return;
-      const chatOptions = { ...navigationOptions, xCluster: snapshot.project_identity?.cluster ?? snapshot.project?.cluster ?? navigationOptions.xCluster };
-      const chat = await chatClient.snapshot(id, chatOptions, signal).catch(() => undefined);
-      if (signal.aborted) return;
       activeId.current = id;
       dispatch({ type: 'RESET_CONVERSATION' });
-      apply(snapshot, chat?.last_message_at);
-      setSavedChat(chat === undefined ? null : {
-        managerId: id, projectId: snapshot.project?.project_id, snapshot: chat, options: chatOptions,
-      });
+      apply(snapshot);
+      setSavedChat(null);
       setWorkspaceKey(key => key + 1);
       setError(null); setNotice(null);
       setHasConnected(false);
@@ -340,9 +335,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       }
       setOpenError(messageOf(failure));
     } finally {
-      if (!signal.aborted) setLoading(false);
+      if (!signal.aborted) setOpening(null);
     }
-  }, [apply, chatClient, client, dispatch, navigationOptions, newConversation, newKey, resetRequests, selectedKey]);
+  }, [apply, client, dispatch, navigationOptions, newConversation, newKey, resetRequests, selectedKey]);
 
   const selectConversation = (selection: ConversationSelection & { conversationId: string }) => {
     const alreadySelected = loading
@@ -841,13 +836,15 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     if (!historyId || preloadedChat) return;
     const controller = new AbortController();
     void chatClient.snapshot(historyId, options, controller.signal).then(snapshot => {
-      if (!controller.signal.aborted) setSavedChat({ managerId: historyId, snapshot, options });
+      if (controller.signal.aborted) return;
+      setSavedChat({ managerId: historyId, snapshot, options });
+      if (snapshot?.last_message_at) recordChatActivity(historyId, snapshot.last_message_at);
     }).catch(failure => {
       if (!controller.signal.aborted) setError(String(failure));
     });
     return () => controller.abort();
-  }, [chatClient, historyId, options, preloadedChat]);
-  const savedHistory = historyId ? selectedChat?.snapshot ?? null : null;
+  }, [chatClient, historyId, options, preloadedChat, recordChatActivity]);
+  const savedHistory = historyId ? preloadedChat?.snapshot ?? null : null;
   const savedChatEvents = useMemo(() => savedHistory ? projectChatEvents(snapshotToChatEvents(savedHistory)) : [], [savedHistory]);
   const history = useMemo(() => {
     const chat = publicChatEvents(savedChatEvents);
@@ -1025,7 +1022,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             const name = item.title?.trim() || '未命名项目';
             const label = `${name} · ${item.conversation_id}`;
             return <li key={item.conversation_id} className="echomind-conversation-row">
-              <button type="button" disabled={busy} aria-label={label} title={label} aria-current={item.conversation_id === state.conversationId}
+              <button type="button" disabled={busy} aria-label={label} title={label} aria-current={item.conversation_id === (opening?.conversationId ?? state.conversationId)}
                 onClick={() => item.cleanup_pending ? setDeleteTarget(item) : selectConversation({ conversationId: item.conversation_id, projectId: item.project_id ?? undefined, cluster: item.cluster ?? undefined })}>
                 <span className="echomind-nav-title">{name}</span>
                 <ActivityDate value={conversationActivityAt(item)} />
@@ -1143,8 +1140,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             managerClient={client}
             allowImmediate={isManagerProject} immediateDisabled={!!state.snapshot.pending_permissions.length
               || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
-            managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity}
-            initialSnapshot={preloadedChat?.projectId === currentProjectId ? preloadedChat.snapshot : undefined} />}
+            managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity} />}
         </> : <section ref={chatAreaRef} aria-label="会话工作区" className="flex min-h-0 flex-1 flex-col bg-white">
         {managerStatus}
         {state.snapshot?.capabilities.read_only ? archivedHistory() : <>

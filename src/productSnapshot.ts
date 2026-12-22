@@ -76,6 +76,7 @@ export function snapshotToChatEvents(
       if (hidden.has(item.item_id)) continue;
       const history = runs.get(item.item_id);
       const { action, observation } = operationCard(item, history, related);
+      if (item.output_deferred) action.deferredOutputConversationId = snapshot.conversation_id;
       events.push({ ...action, ...ownership }, { ...observation, ...ownership });
       const exchange = inputExchangeMessage(item);
       if (exchange) events.push({ ...exchange, ...ownership });
@@ -203,7 +204,7 @@ function toAction(item: TimelineOperation): ActionEvent {
   };
 }
 
-function toObservation(item: TimelineOperation): ObservationEvent {
+export function toObservation(item: TimelineOperation): ObservationEvent {
   const details = isObject(item.details) ? item.details : { result: item.details };
   const observation: BaseObservation = {
     ...details,

@@ -1,5 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { RequestOptions } from '../api';
+import { readEchoMindOperation } from '../productClient';
+import { toObservation } from '../productSnapshot';
 import type { ActionEvent, ObservationEvent } from '../types';
 import { ContentList } from './ContentList';
 import { ProgressBlock } from './ProgressBlock';
@@ -22,8 +24,25 @@ interface ToolCallBlockProps {
   compact?: boolean;
 }
 
-export function ToolCallBlock({ action, observation, requestOptions, compact = false }: ToolCallBlockProps) {
+export function ToolCallBlock({ action, observation: summaryObservation, requestOptions, compact = false }: ToolCallBlockProps) {
   const [isExpanded, setIsExpanded] = useState(false);
+  const [detail, setDetail] = useState<ObservationEvent>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const conversationId = action.deferredOutputConversationId;
+  useEffect(() => {
+    if (!isExpanded || !conversationId || detail) return;
+    const controller = new AbortController();
+    void readEchoMindOperation(conversationId, action.id, requestOptions, controller.signal)
+      .then(item => {
+        if (!controller.signal.aborted) setDetail(toObservation(item));
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLoadFailed(true);
+      });
+    return () => controller.abort();
+  }, [action.id, conversationId, detail, isExpanded, requestOptions]);
+  const observation = conversationId && detail ? detail : summaryObservation;
+  const awaitingDetail = conversationId && !detail;
 
   const progress = observation?.observation as Record<string, unknown> | undefined;
   const running = (compact && !observation) || progress?.operation_status === 'running';
@@ -58,7 +77,7 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
     : null;
 
   const showDetails = isExpanded || (!compact && running);
-  const obsText = (!compact || showDetails)
+  const obsText = !awaitingDetail && (!compact || showDetails)
     ? interruption?.message ?? (observation ? getObservationDisplayText(observation.observation) : null)
     : null;
   const obsImages = observation && showDetails
@@ -91,7 +110,7 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
       <button
         type="button"
         aria-expanded={showDetails}
-        onClick={() => setIsExpanded(!isExpanded)}
+        onClick={() => { setLoadFailed(false); setIsExpanded(!isExpanded); }}
         className={`flex cursor-pointer items-center gap-2 text-xs text-gray-600 hover:text-gray-900 ${compact ? 'w-full min-w-0 py-1 text-left' : ''}`}
       >
         <span className={`rounded px-1.5 py-0.5 font-mono ${compact ? 'max-w-[50%] truncate' : ''} ${interruption ? 'bg-gray-100 text-gray-600' : isError ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-800'}`}>
@@ -120,6 +139,9 @@ export function ToolCallBlock({ action, observation, requestOptions, compact = f
           <pre className="text-xs bg-gray-50 rounded p-2 overflow-x-auto text-gray-700">
             {JSON.stringify(args, null, 2)}
           </pre>
+          {awaitingDetail && <p role="status" className="text-xs text-gray-600">
+            {loadFailed ? '工具详情读取失败，请收起后重新展开。' : '正在读取工具详情…'}
+          </p>}
           {command && <pre className="text-xs whitespace-pre-wrap break-all">{command}</pre>}
           {obsText && (
             <pre className={`text-xs rounded p-2 overflow-x-auto border whitespace-pre-wrap ${interruption ? 'bg-gray-50 text-gray-600 border-gray-200' : isError ? 'bg-red-50 text-red-800 border-red-200' : 'bg-green-50 text-green-800 border-green-200'}`}>
