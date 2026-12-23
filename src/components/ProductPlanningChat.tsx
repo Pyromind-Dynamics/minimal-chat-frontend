@@ -662,7 +662,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     setBusy(true);
     setError(null);
     try {
-      const commandId = crypto.randomUUID();
+      const commandId = action === 'continue' && !isProject
+        ? 'preparation-continue:' + crypto.randomUUID() : crypto.randomUUID();
       const recheckId = state.snapshot?.train_recheck_run_id;
       if (action === 'recheckTrain' && (!recheckId || !isManagerProject || id !== state.snapshot?.conversation_id)) return;
       const resumeMessages = {
