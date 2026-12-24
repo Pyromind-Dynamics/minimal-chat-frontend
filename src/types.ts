@@ -50,6 +50,7 @@ export interface MessageEvent {
 
 // Tool call (action) from the agent
 export interface ActionEvent {
+  deferredOutputConversationId?: string;
   run_id?: string | null;
   kind: 'ActionEvent';
   category?: TimelineOperation['category'];
@@ -296,6 +297,7 @@ export interface TimelineOperation {
   thought: ProductContent[];
   arguments: unknown;
   output: ProductContent[];
+  output_deferred?: boolean;
   details: unknown;
   error_code?: string | null;
   run_id?: string | null;

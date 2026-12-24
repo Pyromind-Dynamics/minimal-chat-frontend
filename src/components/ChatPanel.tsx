@@ -213,6 +213,12 @@ export function ChatPanel({
   );
 }
 
+const noticeStyles = {
+  info: { label: '提示', colors: 'border-blue-200 bg-blue-50 text-blue-800' },
+  warning: { label: '警告', colors: 'border-amber-200 bg-amber-50 text-amber-900' },
+  error: { label: '错误', colors: 'border-red-200 bg-red-50 text-red-700' },
+};
+
 export function ChatEventList({
   events: visibleEvents,
   requestOptions,
@@ -301,10 +307,14 @@ export function ChatEventList({
       // Other ConversationStateUpdateEvent entries (e.g. execution_status)
       // are handled by ChatContext and don't need to be rendered here.
     } else if (event.kind === 'ServerErrorEvent') {
+      const severity = event.severity ?? 'error';
+      const { label, colors } = noticeStyles[severity];
       rendered.push(
-        <div key={`error-${i}`} className="mb-3 mx-2 p-3 bg-red-50 border border-red-200 rounded-lg">
-          <p className="text-xs text-red-700 font-medium">Error: {event.code}</p>
-          <p className="text-xs text-red-600 mt-1">{event.detail}</p>
+        <div key={event.id ?? `notice-${i}`} role={severity === 'error' ? 'alert' : 'status'}
+          className={`mb-3 mx-2 p-3 border rounded-lg break-words text-xs ${colors}`}>
+          <span className="font-medium mr-2" title={event.code}>{label}</span>
+          {severity !== 'info' && event.code && <code className="mr-2">{event.code}</code>}
+          {event.detail}
         </div>,
       );
     }

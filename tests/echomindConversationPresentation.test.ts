@@ -381,6 +381,25 @@ test('answered ask_user renders one confirmation card in preparation and Main Ag
   assert.equal(publicChatEvents(pending).length, 0);
 });
 
+test('chat notices show their severity and keep legacy errors visible', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const { ChatEventList } = await server.ssrLoadModule('/src/components/ChatPanel.tsx');
+    const events = snapshotToChatEvents(snapshot([
+      {kind: 'notice', item_id: 'n1', started_seq: 1, severity: 'info', code: 'session_configuration_updated', message: '实验会话已更新'},
+      {kind: 'notice', item_id: 'n2', started_seq: 2, severity: 'warning', code: 'retry', message: '正在重试'},
+      {kind: 'notice', item_id: 'n3', started_seq: 3, severity: 'error', code: 'model_error', message: '模型调用失败'},
+    ]));
+    events.push({kind: 'ServerErrorEvent', source: 'environment', code: 'legacy_error', detail: '旧版错误'});
+    const html = renderToStaticMarkup(createElement(ChatEventList, {events, requestOptions: {}}));
+    assert.match(html, /bg-blue-50.*提示.*实验会话已更新.*bg-amber-50.*警告.*正在重试/);
+    assert.match(html, /bg-red-50.*错误.*model_error.*模型调用失败.*bg-red-50.*legacy_error.*旧版错误/);
+    assert.equal(html.match(/role="alert"/g)?.length, 2);
+    assert.doesNotMatch(html, /Error: session_configuration_updated|Error: retry/);
+  } finally { await server.close(); }
+});
+
 test('tool groups show the union of intervals and show inline previews alongside individual durations', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false},
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});

@@ -6,6 +6,7 @@ import { preview, type PreviewServer } from 'vite';
 let browser: Browser;
 let server: PreviewServer;
 const base = '/api/v2/echomind/conversations';
+const snapshotUrl = (id: string) => `${base}/${id}/snapshot?compact_tools=true`;
 const key = 'minimal-chat.echomind.v2.1001.selected';
 const snapshot = (conversation_id: string) => ({
   conversation_id, status: 'idle', through_seq: 1, capabilities: {}, timeline: [],
@@ -76,7 +77,7 @@ test('a refresh after switching databases keeps the draft and other conversation
   await open('available');
   await page.locator('[aria-current="true"]').waitFor();
   await input.fill('未发送的草稿');
-  await page.route('**/available/snapshot', route => route.fulfill({ status: 404 }));
+  await page.route(snapshotUrl('available'), route => route.fulfill({ status: 404 }));
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await notice.waitFor();
   assert.equal(await input.inputValue(), '未发送的草稿');
@@ -85,7 +86,7 @@ test('a refresh after switching databases keeps the draft and other conversation
   await page.reload();
   await page.getByText('历史对话').waitFor();
   assert.equal(new URL(page.url()).searchParams.has('conversation'), false);
-  await page.unroute('**/available/snapshot');
+  await page.unroute(snapshotUrl('available'));
   await page.getByText('历史对话').click();
   await page.locator('[aria-current="true"]').waitFor();
   await input.fill('历史对话可用');
@@ -106,15 +107,16 @@ test('switching conversations while a missing snapshot is loading keeps the new 
   const { page, input, notice, open } = await setup(t);
   const pending = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
-  await page.route('**/missing/snapshot', async route => {
+  await page.route(snapshotUrl('missing'), async route => {
     started.resolve();
     await pending.promise;
     await route.fulfill({ status: 404 });
   });
   await open('missing');
   await started.promise;
+  assert.equal(await page.locator('[aria-current="true"]').getAttribute('aria-label'), '失效对话 · missing');
   await page.getByText('历史对话').click();
-  await page.locator('[aria-current="true"]').waitFor();
+  await page.locator('header').getByText('available').waitFor();
   pending.resolve();
   await input.fill('继续当前对话');
   assert.equal(await notice.count(), 0);
@@ -123,10 +125,41 @@ test('switching conversations while a missing snapshot is loading keeps the new 
 
 test('a server error keeps the retry action and the requested conversation', async t => {
   const { page, input, open } = await setup(t);
-  await page.route('**/available/snapshot', route => route.fulfill({ status: 503 }), { times: 1 });
+  await page.route(snapshotUrl('available'), route => route.fulfill({ status: 503 }), { times: 1 });
   await open('available');
   await page.getByRole('button', { name: '重试' }).click();
-  await page.locator('[aria-current="true"]').waitFor();
+  await page.locator('header').getByText('available').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
   await input.fill('重试成功');
+});
+
+test('history opens before chat and fetches a tool result only on expansion', async t => {
+  const { page, open } = await setup(t);
+  const operation = {
+    kind: 'operation', item_id: 'old/call+1', started_seq: 1, status: 'completed',
+    category: 'tool', name: 'terminal', arguments: {command: 'pwd'}, thought: [], output: [], details: {},
+  };
+  const chat = Promise.withResolvers<void>();
+  await page.route(snapshotUrl('available'), route => route.fulfill({json: {
+    ...snapshot('available'), timeline: [{...operation, output_deferred: true}],
+  }}));
+  await page.route('**/available/chat/snapshot', async route => {
+    await chat.promise;
+    await route.fulfill({json: null});
+  });
+  let reads = 0;
+  await page.route('**/available/operation?*', route => {
+    reads++;
+    assert.equal(new URL(route.request().url()).searchParams.get('operation_id'), operation.item_id);
+    return route.fulfill({json: {...operation, output: [{type: 'text', text: '/workspace/example'}]}});
+  });
+  await open('available');
+  await page.locator('summary').filter({hasText: '运行命令'}).click();
+  const tool = page.getByRole('button', {name: /terminal/});
+  await tool.waitFor();
+  assert.equal(reads, 0);
+  chat.resolve();
+  await tool.click();
+  await page.getByText('/workspace/example').waitFor();
+  assert.equal(reads, 1);
 });

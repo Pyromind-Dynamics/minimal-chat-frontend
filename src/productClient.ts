@@ -3,7 +3,7 @@ import type { LineageRunDetail, LineageRunPage } from './projectLineage';
 import type { ObservationOverview, ObservationReportDetails, ObservationReportQuery, SeriesPage, SeriesQuery } from './observationsContract';
 import { productRequest, type RequestOptions } from './api';
 import { BACKEND_URL, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL } from './config';
-import { PROJECTS_PATH, type ProjectSummary } from './echomindContract';
+import { ECHOMIND_CONVERSATIONS_PATH, PROJECTS_PATH, type ProjectSummary } from './echomindContract';
 import type {
   ConsolidationGeneration,
   ConsolidationJob,
@@ -24,7 +24,7 @@ import type {
   RuntimeContractUpgradeDraft,
   RuntimeImplementationAdoption,
 } from './echomindRuntime';
-import type { CommandReceipt, ConversationSnapshot, ConversationSummary } from './types';
+import type { CommandReceipt, ConversationSnapshot, ConversationSummary, TimelineOperation } from './types';
 
 export interface ExecutionResource { kind: string; resource_id: string; cluster: string }
 
@@ -88,6 +88,11 @@ export interface ConversationStorageCleanupStatus {
   items: StorageCleanupItem[];
 }
 
+export function readEchoMindOperation(id: string, operationId: string, options: RequestOptions, signal: AbortSignal) {
+  const url = `${BACKEND_URL}${ECHOMIND_CONVERSATIONS_PATH}/${encodeURIComponent(id)}/operation`;
+  return readProduct<TimelineOperation>(`${url}?operation_id=${encodeURIComponent(operationId)}`, options, '工具详情', signal);
+}
+
 export function createProductClient(path: string) {
   const base = `${BACKEND_URL}${path}`;
   const projectBase = (projectId: string) => `${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(projectId)}`;
@@ -104,7 +109,7 @@ export function createProductClient(path: string) {
       method: 'POST', body: JSON.stringify({ llm: { model: LLM_MODEL || undefined, api_key: LLM_API_KEY || undefined, base_url: LLM_BASE_URL || undefined }, extra: {} }),
     }, options),
     list: (options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSummary[]>(`${base}/summaries`, options, '对话列表', signal),
-    snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot`, options, '对话', signal),
+    snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot?compact_tools=true`, options, '对话', signal),
     deleteConversation: (id: string, options: RequestOptions) =>
       productRequest<{ deleted: boolean }>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' }, options),
     previewConversationDeletion: (id: string, options: RequestOptions, signal?: AbortSignal) =>

@@ -11,7 +11,7 @@ export interface LifecycleControl {
 
 export function CleanupDetails({ preview }: { preview: Partial<CleanupPreview> }) {
   return <>
-    {([['将删除', preview.delete_paths], ['仍有引用，保留', preview.retained_paths],
+    {([['将删除其中的目录', preview.delete_paths], ['受保护，保留', preview.retained_paths],
       ['归属未确认，保留', preview.unknown_paths]] as const).map(([label, paths]) =>
       !!paths?.length && <details key={label} className="my-1">
         <summary className="cursor-pointer">{label} · {paths.length} 项</summary>
@@ -88,7 +88,7 @@ export function LifecycleAction({ control, kind, target, label, onHistory }: {
       onCancel={e => { if (busy) e.preventDefault(); }}>
       <h2>{offline ? '确认下线项目' : '删除' + label + '数据'}</h2>
       {offline ? <p>停止接收新批次，释放项目独占的推理和采集资源，保留项目、历史轮次和已采纳模型。未归档的采集数据可能丢失。</p>
-        : <p>清除本轮独占的训练数据、权重、评测、报告和执行记录。保留会话、其他轮次、原始输入和已采纳模型。此操作无法撤销。</p>}
+        : <p>删除本轮执行记录和专属目录。目录内所有文件会一起删除，其他轮次对它们的引用将失效。保留会话、其他轮次和已采纳模型。此操作无法撤销。</p>}
       {busy && <p role="status">{preview ? '正在处理…' : '正在核对清理范围…'}</p>}
       {preview && <div className="mt-3 rounded bg-slate-50 p-3 text-xs text-slate-700">
         {offline ? <p>{preview.online ? '已上线' : '未上线'} · 关联常驻资源 {preview.resources.length} 个。{preview.blocked}</p>
