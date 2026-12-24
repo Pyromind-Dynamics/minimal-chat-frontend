@@ -50,6 +50,19 @@ export function formatDuration(ms: number | null): string {
 export function turnClock(snapshot: ConversationSnapshot | null) {
   const runs = snapshot?.run_timings ?? {};
   const active = !snapshot?.capabilities.read_only && !snapshot?.automatic_turns_suspended;
+  // Guidance starts a new turn without changing the run. Stop the earlier
+  // clock only after that user message has actually been accepted.
+  const previous = new Map<string, string>();
+  const nextStart = new Map<string, number>();
+  for (const item of snapshot?.timeline ?? []) {
+    if (item.kind !== 'message' || item.role !== 'user' || item.status !== 'completed'
+        || !item.run_id || !item.started_at) continue;
+    const at = Date.parse(item.started_at);
+    if (!Number.isFinite(at)) continue;
+    const prior = previous.get(item.run_id);
+    if (prior) nextStart.set(prior, at);
+    previous.set(item.run_id, item.item_id);
+  }
   // A platform job can stay in the foreground after the submitting model
   // goes idle. Preserve that wait when its receipt arrives. A callback can
   // have its own run and is timed separately unless grouped with this turn.
@@ -83,6 +96,8 @@ export function turnClock(snapshot: ConversationSnapshot | null) {
     const starts = times.map(t => Date.parse(t.started_at)).filter(Number.isFinite);
     const start = Number.isFinite(userStart) ? userStart : Math.min(...starts);
     if (!Number.isFinite(start)) return null;
+    const next = user?.kind === 'MessageEvent' ? nextStart.get(user.id) : undefined;
+    if (next !== undefined && next >= start) return { start, end: next };
     if (active && ((foreground && ids.has(foreground)) || (live && !foreground))
         && ['running', 'waiting_for_confirmation', 'waiting_for_input', 'waiting_for_external_task'].includes(snapshot?.status ?? '')) {
       return { start, end: null };

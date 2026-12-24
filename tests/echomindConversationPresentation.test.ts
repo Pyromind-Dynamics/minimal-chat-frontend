@@ -98,13 +98,18 @@ test('running indicator follows the latest turn in a shared run and leaves earli
     const items = ['original', 'follow-up', 'last-follow-up', 'other'].flatMap((turn, index) => {
       const run = turn === 'other' ? 'other-run' : 'original';
       return [
-        { ...message(turn, index * 2 + 1, 'user', run), turn_id: turn },
+        { ...message(turn, index * 2 + 1, 'user', run), turn_id: turn,
+          started_at: new Date((index + 1) * 3000).toISOString() },
         operation('tool-' + turn, index * 2 + 2, run, { turn_id: turn, status: 'completed' }),
       ];
     });
     for (const projectChat of [false, true]) {
       for (const [count, active, expected] of [[2, 'original', 0], [4, 'original', 1], [8, 'original', 2], [8, null, -1]] as const) {
-        const state = snapshot(items.slice(0, count), { status: active ? 'running' : 'idle', active_run_id: active });
+        const state = snapshot(items.slice(0, count), {
+          status: active ? 'running' : 'idle', active_run_id: active,
+          run_timings: { original: { started_at: new Date(3000).toISOString(),
+            completed_at: active ? null : new Date(16000).toISOString() } },
+        });
         const events = snapshotToChatEvents(state);
         const props = projectChat ? {projectChat, events} : {events: publicChatEvents(events),
           executionEvents: events.filter(event => event.kind !== 'MessageEvent')};
@@ -113,6 +118,9 @@ test('running indicator follows the latest turn in a shared run and leaves earli
         }));
         const sections = [...html.matchAll(/<section aria-label="本轮执行"[^>]*>([\s\S]*?)<\/section>/g)];
         assert.equal(sections.length, count / 2);
+        if (count >= 4) assert.match(sections[0][0], /本轮耗时 3 s/);
+        if (count >= 8) assert.match(sections[1][0], /本轮耗时 3 s/);
+        if (!active) assert.match(sections[2][0], /本轮耗时 7 s/);
         assert.deepEqual(sections.flatMap(([section], index) => section.includes('data-tool-running-indicator') ? [index] : []),
           expected === -1 ? [] : [expected]);
       }
