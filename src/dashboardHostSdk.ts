@@ -1,6 +1,7 @@
-import { productBlobRequest, productRequest, type RequestOptions } from './api';
+import { ProductApiError, productBlobRequest, productRequest, type RequestOptions } from './api';
+import { boundDashboardReads, recentContext } from './dashboardReads';
 import { BACKEND_URL } from './config';
-import type { DashboardContext, DashboardQuery } from './dashboardContract';
+import type { DashboardContext, DashboardQuery, DashboardView } from './dashboardContract';
 import { sameDashboardScope } from './dashboardContract';
 import type { ProductClient } from './productClient';
 
@@ -30,23 +31,31 @@ function stringOption(args: Record<string, unknown>, key: string): string | unde
   return value;
 }
 
-export function createDashboardReader({ client, projectId, query, context, options, signal }: {
+export function createDashboardReader({ client, projectId, query, context, options, signal, view, revision }: {
   client: ProductClient; projectId: string; query: DashboardQuery; context: DashboardContext;
-  options: RequestOptions; signal: AbortSignal;
+  options: RequestOptions; signal: AbortSignal; view?: DashboardView; revision?: string;
 }) {
   let currentContext = context;
+  let expiredCursor: string | undefined;
   const params = {...query, run_id: context.run_id ?? undefined, stage_run_id: context.stage_run_id ?? undefined,
     report_version_id: context.report_version_id ?? query.report_version_id, graph_run_id: context.graph_run_id ?? undefined,
     candidate_id: context.candidate_id ?? query.candidate_id};
+  const reads = boundDashboardReads({client, projectId, options, query: params, revision}, context, view?.template?.id);
+  let initial = view?.context === context;
   function requireCapability(method: string) {
     if (!currentContext.capabilities.includes(method)) throw fail('当前执行暂不提供此数据能力。', 409, 'capability_unavailable');
   }
   return async function read(method: string, input: unknown): Promise<unknown> {
+    signal.throwIfAborted();
     const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
     switch (method) {
       case 'getTask': {
         dashboardArguments(input, []);
-        const fresh = await client.dashboardState(projectId, params, options, requestSignal);
+        if (initial) {
+          initial = false;
+          if (view && recentContext(view)) return currentContext;
+        }
+        const fresh = await reads.state(requestSignal);
         if (!sameDashboardScope(currentContext, fresh.context)) throw fail('当前执行绑定已变化，请重新加载节点看板。', 409, 'dashboard_scope_changed');
         currentContext = fresh.context;
         return fresh.context;
@@ -60,7 +69,15 @@ export function createDashboardReader({ client, projectId, query, context, optio
         const cursor = stringOption(args, 'cursor');
         const limit = args.limit ?? 1000;
         if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 1000) throw fail('limit 必须为 1–1000 的整数。');
-        const page = await client.dashboardSeries(projectId, params, {keys: keys as string[], cursor, limit: Number(limit)}, options, requestSignal);
+        const fetchPage = (position?: string) =>
+          reads.series(keys, position, Number(limit), requestSignal);
+        const position = cursor !== expiredCursor ? cursor : undefined;
+        const page = await fetchPage(position).catch((error: unknown) => {
+          if (!position || !(error instanceof ProductApiError) || error.status !== 422) throw error;
+          requestSignal.throwIfAborted();
+          expiredCursor = position;
+          return fetchPage();
+        });
         if (page.project_id !== projectId || page.project_node_id !== context.project_node_id || page.run_id !== context.run_id ||
             (page.graph_run_id ?? null) !== (context.graph_run_id ?? null) || page.config_version !== context.config_version) {
           throw fail('训练指标与当前看板执行不一致。', 409, 'dashboard_scope_changed');
@@ -69,7 +86,7 @@ export function createDashboardReader({ client, projectId, query, context, optio
       }
       case 'getReport':
         requireCapability(method); dashboardArguments(input, []);
-        return client.dashboardReport(projectId, params, options, requestSignal);
+        return reportForTemplate(await reads.report(requestSignal), view);
       case 'getSamples': {
         requireCapability(method);
         const args = dashboardArguments(input, ['query', 'cursor', 'limit']);
@@ -92,4 +109,19 @@ export function createDashboardReader({ client, projectId, query, context, optio
       default: throw fail('未知平台方法。');
     }
   };
+}
+
+// Older published templates may request a research role absent from production documents.
+export function reportForTemplate(report: unknown, view?: DashboardView) {
+  const html = view?.template?.html;
+  if (!html || view.context.phase !== 'flywheel' || view.context.stage_type !== 'eval' || html.includes('projections')) return report;
+  type Document = {role: string; source_role: string; preservation?: string; derived_from?: string};
+  const envelope = report as {data?: {documents?: Document[]; projections?: Document[]}};
+  const data = envelope?.data;
+  if (!Array.isArray(data?.projections) || !Array.isArray(data.documents)) return report;
+  const originals = data.documents;
+  const additions = data.projections.filter(doc => doc.preservation === 'derived' && doc.role === 'primary_report' &&
+    doc.source_role && doc.derived_from && html.includes(doc.source_role) &&
+    !originals.some(item => item.role === doc.role && item.source_role === doc.source_role));
+  return additions.length ? {...envelope, data: {...data, documents: [...originals, ...additions]}} : report;
 }

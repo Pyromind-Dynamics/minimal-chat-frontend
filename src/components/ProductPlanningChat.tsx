@@ -1,4 +1,4 @@
-import type { PreparationBaseline } from "../preparation";
+import { BaselineSummary } from './observations/BaselineSummary';
 import './ProductPlanningChat.css';
 import { ProjectResourceLineage } from './ProjectResourceLineage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -44,7 +44,7 @@ import { ProjectChatDrawer } from './ProjectChatDrawer';
 import { ProjectExecutionQueue } from './ProjectExecutionQueue';
 import { DeleteConversationDialog } from './DeleteConversationDialog';
 import { RestartPreparation } from './RestartPreparation';
-import { canRestartPreparation, managerChatEvents, pendingProjectPlan, preparationPlanStatus, rewardApprovals } from '../preparation';
+import { canRestartPreparation, managerChatEvents, pendingProjectPlan, preparationPlanStatus, projectExecutionQueue } from '../preparation';
 
 type RuntimeWorkbenchLocation = {projectId: string; preferredDebugRunId?: string};
 type ConversationSelection = { conversationId?: string; projectId?: string; cluster?: string; runtime?: RuntimeWorkbenchLocation };
@@ -86,6 +86,13 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function projectHeading(...sources: (string | null | undefined)[]) {
+  const names = sources.map(name => name?.trim().split('\n', 1)[0]).filter((name): name is string => !!name);
+  const workspacePath = /\/workspace\/[^\s，。；、！？]+/;
+  const title = names.find(name => !workspacePath.test(name)) ?? names.at(-1) ?? '未命名项目';
+  return title.replace(workspacePath, path => path.split('/').filter(Boolean).at(-1) ?? path);
+}
+
 function revealProjectConfirmation(panel: HTMLDetailsElement | null, id: string | undefined, focus = false) {
   if (!panel || !id) return;
   const card = panel.querySelector<HTMLElement>(`[data-confirmation-id="${CSS.escape(id)}"]`);
@@ -119,6 +126,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const orderedConversations = useMemo(() => conversations.toSorted(newestActivityFirst), [conversations]);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [runtimeWorkbench, setRuntimeWorkbench] = useState<RuntimeWorkbenchLocation | null>(null);
+  const [headerActions, setHeaderActions] = useState<HTMLDivElement | null>(null);
+  const [showProjectInfo, setShowProjectInfo] = useState(false);
+  const [version, setVersion] = useState<{projectId: string; value: number | null}>();
+  const exitWorkbench = useRef<(() => void) | null>(null);
+  const registerExit = useCallback((exit: (() => void) | null) => {exitWorkbench.current = exit;}, []);
   const [snapshotRefreshFailed, setSnapshotRefreshFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [respondingPermission, setRespondingPermission] = useState(false);
@@ -295,6 +307,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     target.current = selection;
     setRuntimeWorkbench(null);
     setSelectedProjectId(null);
+    setShowProjectInfo(false);
+    setVersion(undefined);
     setSnapshotRefreshFailed(false);
     const { signal } = controller;
     activeId.current = null;
@@ -765,7 +779,35 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const roundId = roundSelection?.scope === roundScope ? roundSelection.id : '';
   const runtimeOptions = useMemo(() => selectedProject?.cluster && selectedProject.cluster !== options.xCluster
     ? { ...options, xCluster: selectedProject.cluster } : options, [options, selectedProject?.cluster]);
-  const lineage = useProjectLineage(client, currentProjectId, runtimeOptions, !!currentProjectId && runtimeWorkbench?.projectId === currentProjectId, selectedProject?.lifecycle === 'frozen');
+  const production = !!currentProjectId && runtimeWorkbench?.projectId === currentProjectId;
+  const lineage = useProjectLineage(client, currentProjectId, runtimeOptions, production);
+  const {clearInspection} = lineage;
+  const projectName = projectHeading(selectedProject?.name, snapshot?.project_identity?.name, managerProject?.plan.goal);
+  const activeVersion = version?.projectId === currentProjectId ? version.value : undefined;
+  const rememberVersion = useCallback((value: number | null) => {
+    if (currentProjectId) setVersion(old => old?.projectId === currentProjectId && old.value === value ? old : {projectId: currentProjectId, value});
+  }, [currentProjectId]);
+  useEffect(() => {
+    if (production || !currentProjectId || selectedProject?.lifecycle !== 'frozen' || activeVersion !== undefined) return;
+    const controller = new AbortController();
+    void client.publicationHistory(currentProjectId, runtimeOptions, controller.signal, {includeRuns: false}).then(history => {
+      if (!controller.signal.aborted) rememberVersion(history.active_version);
+    }).catch(() => { /* Production loads the authoritative version when opened. */ });
+    return () => controller.abort();
+  }, [client, currentProjectId, runtimeOptions, selectedProject?.lifecycle, activeVersion, production, rememberVersion]);
+  const openProduction = () => {
+    if (!currentProjectId || !snapshot || production) return;
+    const runtime = target.current?.runtime?.projectId === currentProjectId ? target.current.runtime : {projectId: currentProjectId};
+    setShowProjectInfo(false);
+    setRuntimeWorkbench(runtime);
+    updateWorkbenchUrl(currentProjectId, snapshot.conversation_id, runtime);
+  };
+  const closeProduction = useCallback(() => {
+    clearInspection();
+    setShowProjectInfo(false);
+    setRuntimeWorkbench(null);
+    updateWorkbenchUrl(currentProjectId, state.conversationId);
+  }, [currentProjectId, state.conversationId, clearInspection]);
   const pendingCount = state.snapshot && !state.snapshot.capabilities.read_only
     ? (state.snapshot.pending_inputs?.length ?? 0) + state.snapshot.pending_permissions.length : 0;
   const workspaceUnavailable = loading || !!openError;
@@ -885,6 +927,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const recoveryAction = pausedAction === 'recheckTrain' && (!isManagerProject || snapshotRefreshFailed || workspaceUnavailable)
     ? undefined : pausedAction;
   const controlAction = canInterruptExecution ? 'cancel' : recoveryAction ?? 'continue';
+  const showQueue = isManagerProject && snapshot && !snapshot.capabilities.read_only
+    && projectExecutionQueue(snapshot).length > 0;
   const canRestart = snapshot && isManagerProject && !workspaceUnavailable && !snapshotRefreshFailed
     && state.status === 'idle' && !activeSubagents.size && canRestartPreparation(snapshot, selectedProject);
   const restartPreparation = async (reuseBaseline: boolean, commandId: string) => {
@@ -948,24 +992,53 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     <p className="border-t bg-amber-50 px-4 py-2 text-xs text-amber-800">此会话已归档，仅可查看历史记录和产物。请新建会话继续。</p>
   </>;
 
-  return <div className="product-planning-chat flex h-screen flex-col bg-white text-left text-slate-900">
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-x-3">
-          <h1 className="font-semibold">{title}</h1>
-          <span role="status" className="grid size-3 place-items-center">
-            {loading && <><span aria-hidden="true" className="size-1.5 rounded-full bg-violet-500" />
-              <span className="sr-only">{state.conversationId ? '切换会话…' : '加载会话…'}</span></>}
-          </span>
-        </div>
-        {snapshot && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
-          <span className="min-w-0">执行会话 ID <code className="select-all break-all">{snapshot.conversation_id}</code></span>
-          {identityId && <span className="min-w-0">{snapshot.project_identity?.name ?? (managerProject ? "项目" : "未命名项目")} · 项目 ID <code className="select-all break-all">{identityId}</code></span>}
-          {identityId && projectCluster && <ProjectResourceLineage key={identityId} projectId={identityId} client={client} options={options} />}
-        </div>}
+  const conversationActions = <div className="flex items-center gap-3 text-sm">
+    {!currentProjectId && <span>用户 {userId}</span>}
+    <a href="./" className="text-blue-700">Workbench</a>
+    <button ref={newConversationButton} type="button" onClick={() => newConversation()} disabled={busy || loading}
+      className="rounded border px-3 py-1 disabled:opacity-40">新会话</button>
+  </div>;
+  const loadStatus = loading && <span role="status" className="grid size-3 place-items-center">
+    <span aria-hidden="true" className="size-1.5 rounded-full bg-violet-500" />
+    <span className="sr-only">{state.conversationId ? '切换会话…' : '加载会话…'}</span>
+  </span>;
+  const identity = snapshot && <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+    <span className="min-w-0">执行会话 ID <code className="select-all break-all">{snapshot.conversation_id}</code></span>
+    {identityId && <span className="min-w-0">{snapshot.project_identity?.name ?? (managerProject ? '项目' : '未命名项目')} · 项目 ID <code className="select-all break-all">{identityId}</code></span>}
+    {identityId && projectCluster && <ProjectResourceLineage key={identityId} projectId={identityId} client={client} options={options} />}
+  </div>;
+  return <div className={`product-planning-chat flex h-screen flex-col bg-white text-left text-slate-900${production ? ' is-production' : ''}`}>
+    {currentProjectId ? <header className="echomind-project-header">
+      <div className="echomind-project-title">
+        <h1>EchoMind</h1>{loadStatus}
+        <span aria-hidden="true">/</span>
+        <button type="button" aria-label="项目信息与连接设置" title={projectName + ' · 项目信息与连接设置'} aria-expanded={showProjectInfo}
+          aria-controls="echomind-project-info" onClick={() => setShowProjectInfo(value => !value)}>
+          <span>{projectName}</span>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg>
+        </button>
       </div>
-      <div className="flex items-center gap-3 text-sm"><span>用户 {userId}</span><a href="./" className="text-blue-700">Workbench</a><button ref={newConversationButton} type="button" onClick={() => newConversation()} disabled={busy || loading} className="rounded border px-3 py-1 disabled:opacity-40">新会话</button></div>
-    </header>
+      <nav aria-label="项目工作区">
+        <button type="button" aria-pressed={!production} disabled={workspaceUnavailable}
+          onClick={() => {if (production) (exitWorkbench.current ?? closeProduction)();}}>
+          研发
+        </button>
+        <button type="button" aria-pressed={production} disabled={workspaceUnavailable} onClick={openProduction}>
+          <span className={activeVersion ? 'is-published' : ''} aria-hidden="true" />生产{activeVersion != null && <small>V{activeVersion}</small>}
+        </button>
+      </nav>
+      <div className="echomind-project-actions">
+        {production ? <div ref={setHeaderActions} className="echomind-production-actions" /> : conversationActions}
+      </div>
+    </header> : <header className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center gap-x-3"><h1 className="font-semibold">{title}</h1>{loadStatus}</div>
+        {identity}
+      </div>
+      {conversationActions}
+    </header>}
+    <div id="echomind-project-info" hidden={!!currentProjectId && !showProjectInfo} className="max-h-[46dvh] shrink-0 overflow-auto">
+    {currentProjectId && showProjectInfo && <div className="border-b px-4 py-2">{identity}</div>}
     <details className="shrink-0 border-b bg-slate-50 px-4 py-2 text-xs text-slate-500">
       <summary className="cursor-pointer">连接设置 · 用户 {userId}{credentials.xCluster ? ` · ${credentials.xCluster}` : ''}</summary>
     <form
@@ -1010,6 +1083,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       </button>
     </form>
     </details>
+    </div>
     {openError && <div role="alert" className="border-b bg-red-50 p-3 text-sm text-red-700">{openError}
       <button type="button" className="ml-3 underline" onClick={() => { if (target.current) void open(target.current); }}>重试</button>
     </div>}
@@ -1018,7 +1092,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     {notice && <div role="status" className="border-b bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
     <div className="rsi-content-with-sidebar">
     <main className="echomind-workbench grid min-h-0 flex-1">
-      <nav aria-label="EchoMind 导航" className="echomind-navigation">
+      {!production && <nav aria-label="EchoMind 导航" className="echomind-navigation">
         <h2>对话 <span>{orderedConversations.length}</span></h2>
         {orderedConversations.length === 0 && <p>暂无对话</p>}
         <ul>
@@ -1042,31 +1116,31 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             </li>;
           })}
         </ul>
-      </nav>
+      </nav>}
       <section key={workspaceKey} inert={workspaceUnavailable} aria-busy={loading || undefined}
         className={`flex min-w-0 flex-col ${isProject ? 'echomind-project-workspace min-h-0' : 'min-h-[480px] lg:min-h-0'}`}>
         {state.snapshot?.project ? <>
           <section aria-label="Main Agent" tabIndex={0} className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-white">
-            {managerStatus}
+            {!production && managerStatus}
             {(pendingProjectPlan(state.snapshot) || state.snapshot.project.plan_extensions?.some(item => item.approved === false))
               && !state.snapshot.capabilities.read_only &&
               <div className="mx-4 shrink-0 sm:mx-5"><PreparationPlanMessage snapshot={state.snapshot} busy={busy}
                 onCreate={createProject} onReview={() => { void reviewPreparation(); }} /></div>}
-            {managerProject && currentProjectId && snapshot && <div className="contents">{runtimeWorkbench?.projectId === currentProjectId
+            {managerProject && currentProjectId && snapshot && <div className="contents">{production
               ? <ProjectRuntimeWorkbench
                 key={currentProjectId}
                 client={client}
                 projectId={currentProjectId}
-                projectName={selectedProject?.name ?? managerProject.plan.goal}
+                projectName={projectName}
+                headerActions={headerActions}
+                onProductionVersion={rememberVersion}
+                onRegisterExit={registerExit}
                 externalTasks={isManagerProject ? snapshot.external_tasks : undefined}
                 selection={isManagerProject ? completedSelection(snapshot) : undefined}
                 planSequence={isManagerProject ? managerProject.plan_sequence : undefined}
                 requestOptions={runtimeOptions}
                 lineage={lineage}
-                onClose={() => {
-                  setRuntimeWorkbench(null);
-                  updateWorkbenchUrl(currentProjectId, snapshot.conversation_id);
-                }}
+                onClose={closeProduction}
                 onProjectChanged={() => refreshProjects().then(() => undefined)}
                 onRequestResourceProposal={isManagerProject ? send : undefined}
                 managerWorkbenchHref={isManagerProject ? undefined : preferredDebugRunId => workbenchUrl(
@@ -1074,18 +1148,20 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                   {projectId: managerProject.project_id, preferredDebugRunId},
                 ).href}
                 preferredDebugRunId={runtimeWorkbench.preferredDebugRunId}
+                canSwitchModel={!snapshot.capabilities.read_only}
                 resourceProposalDisabled={loading || busy || !!snapshot.capabilities.read_only}
               />
               : <StageWorkspace snapshot={snapshot} roundId={roundId}
                 onRoundChange={id => setRoundSelection({scope: roundScope, id})}
                 cleanup={{client, conversationId: snapshot.conversation_id, options, onDone: () => { void refresh(); void refreshProjects(); }}}
-                onOpenRuntime={() => {
-                  const runtime = {projectId: currentProjectId};
-                  setRuntimeWorkbench(runtime);
-                  updateWorkbenchUrl(currentProjectId, snapshot.conversation_id, runtime);
-                }} />}</div>}
-            <section aria-label="Main Agent 消息" className="main-agent-messages mx-4 mb-4 flex max-h-80 shrink-0 flex-col overflow-hidden rounded-lg border bg-white sm:mx-5">
-              <h2 className="shrink-0 border-b bg-slate-50 px-4 py-2">Main Agent</h2>
+                onOpenRuntime={openProduction} />}</div>}
+            <section aria-label="Main Agent 消息" className={`main-agent-messages mx-4 mb-2 flex flex-col overflow-hidden rounded-lg border bg-white sm:mx-5 ${
+              production || archivedExecution.length > 0 ? 'max-h-80 shrink-0' : 'min-h-40 flex-1'
+            }`}>
+              {production ? <header className="flywheel-chat-header">
+                <h2>Main Agent · 飞轮对话</h2>
+                {managerStatus}
+              </header> : <h2 className="shrink-0 border-b bg-slate-50 px-4 py-2">Main Agent</h2>}
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
                 timeline={projectTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
                   {projectTimeline.map(entry => {
@@ -1129,12 +1205,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                   await refresh();
                 }} readHtml={readHtml} readMedia={readInputMedia} />
             </details>}
-            {state.snapshot.project.baseline && <BaselineSummary baseline={state.snapshot.project.baseline}
-              evidence={state.snapshot.project.route_evidence} rewards={rewardApprovals(state.snapshot)} />}
           </section>
           {pendingCount > 0 && <ExecutionActions snapshot={state.snapshot} onOpenPlan={openPlan}
             onOpenConfirmation={() => openConfirmation()} />}
-          {isManagerProject && !state.snapshot.capabilities.read_only && <ProjectExecutionQueue snapshot={state.snapshot} />}
+          {showQueue && <ProjectExecutionQueue snapshot={state.snapshot} />}
           {state.snapshot.capabilities.read_only ? <ProjectChatDrawer
             history={archivedHistory}
             composer={panel => <button type="button" aria-controls={panel.id} aria-expanded={panel.expanded}
@@ -1142,6 +1216,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
               onClick={event => event.currentTarget.focus()}>查看归档对话</button>}
           /> : <EchoMindAgentChat key={state.snapshot.conversation_id} client={chatClient}
             managerClient={client}
+            placeholder={production ? '询问飞轮进度、评测结果或运行异常…' : undefined}
             allowImmediate={isManagerProject} immediateDisabled={!!state.snapshot.pending_permissions.length
               || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
             managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity} />}
@@ -1160,7 +1235,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}
             contentKey={state.snapshot.preparation?.revision}>
-            {state.snapshot.preparation?.baseline && <BaselineSummary baseline={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence} />}
+            {state.snapshot.preparation?.baseline && <BaselineSummary run={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence} />}
             {state.snapshot.preparation?.plan && <PreparationPlanMessage snapshot={state.snapshot} busy={busy}
               onCreate={createProject} onReview={() => { void reviewPreparation(); }} />}
           </ChatPanel>}
@@ -1183,7 +1258,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       pending={busy} error={deleteError} onClose={() => setDeleteTarget(null)}
       onConfirm={() => { void deleteConversation(); }} />}
     {currentProjectId && <ProjectOverview snapshot={state.snapshot} client={client} projectId={currentProjectId} options={runtimeOptions} lineage={lineage}
-      workspaceRoundId={isManagerProject && runtimeWorkbench?.projectId !== currentProjectId ? roundId : undefined}
+      production={production} workspaceRoundId={isManagerProject && !production ? roundId : undefined}
       onRequestDashboard={isManagerProject && !state.snapshot?.capabilities.read_only
         ? async (query, direction) => {
           if (workspaceUnavailable || !state.snapshot) return false;
@@ -1231,22 +1306,3 @@ const subagentTools: Record<string, string> = {
   list_evidence: '查看产物目录', read_evidence: '读取证据', submit_report: '校验并提交报告',
   submit_checkpoint: '提交 checkpoint 评测', validate_report: '浏览器校验报告',
 };
-function BaselineSummary({ baseline, evidence, rewards }: {
-  baseline: PreparationBaseline; evidence?: string | null; rewards?: ReturnType<typeof rewardApprovals>;
-}) {
-  const statuses = {preparing: '正在准备', submitted: '已提交', completed: '已完成', failed: '失败'};
-  return <details className="mx-4 my-2 shrink-0 rounded-lg border bg-white px-3 py-2 text-sm">
-    <summary>{baseline.scoring?.status === 'failed' && '原预测重评分失败 · '}基模推理 · {statuses[baseline.status]}{baseline.task_id && ` · 任务 ${baseline.task_id}`}
-      {baseline.scoring?.task_id && ` · 原预测重评分 ${baseline.scoring.task_id}`}
-      {rewards?.pending && <span className="ml-2 text-amber-800">新版 Reward 已批准待切换</span>}</summary>
-    {rewards?.active && <p className="break-all">当前生效的 Reward <code>{rewards.active}</code></p>}
-    {rewards?.pending && <p className="break-all">已批准待切换的 Reward <code>{rewards.pending}</code></p>}
-    {baseline.status === 'completed' && <p>共 {baseline.sample_ids.length} 条样本，{baseline.failed_samples} 条生成失败。</p>}
-    {baseline.error && <p>{baseline.error}</p>}
-    <p className="break-all">产物目录 <code>/workspace{baseline.output_dir}</code></p>
-    {baseline.scoring && <p className="break-all">原预测重评分 · {statuses[baseline.scoring.status]}{baseline.scoring.task_id && ` · 任务 ${baseline.scoring.task_id}`} · <code>{baseline.scoring.reward_manifest_sha256}</code></p>}
-    {baseline.scoring?.differences?.map(row => <p key={row.case_id}>{row.case_id} · 校准 {row.reviewed} → 复评 {row.observed}</p>)}
-    {baseline.scoring?.error && <p role="status">{baseline.scoring.error}</p>}
-    {evidence && <p>路线依据：{evidence}</p>}
-  </details>;
-}

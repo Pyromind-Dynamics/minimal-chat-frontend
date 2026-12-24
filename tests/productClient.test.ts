@@ -23,6 +23,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'consolidationJobs',
       'controlConsolidationJob',
       'create',
+      'createPublicationDraft',
       'dashboard',
       'dashboardAuthoringJob',
       'dashboardReport',
@@ -30,6 +31,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'dashboardState',
       'deleteConversation',
       'deleteConversationWithStorage',
+      'discardPublicationDraft',
       'eventsUrl',
       'generateConsolidation',
       'getConversationDeletionStatus',
@@ -55,7 +57,9 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'previewConversationDeletion',
       'previewDebugExecutionAdoption',
       'project',
+      'publicationHistory',
       'publicationPreflight',
+      'publicationVersion',
       'publishProject',
       'reopenProject',
       'requestDashboardAuthoring',
@@ -65,6 +69,8 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'retryGraphRun',
       'reviewConsolidation',
       'runtimeContractDraft',
+      'savePublicationDraft',
+      'schedulePublication',
       'snapshot',
       'startDebugGraphRun',
       'startGraphRepairDebug',
@@ -86,6 +92,38 @@ test('workbench client exposes conversation, project, publication, and graph-run
       else Reflect.deleteProperty(globalThis, 'localStorage');
     });
     const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+    const edit = {draftId: 'draft/1'};
+    await client.publicationHistory('project', {});
+    await client.publicationHistory('project', {}, undefined, {includeRuns: false});
+    await client.publicationVersion('project', 2, {});
+    await client.createPublicationDraft('project', 2, 1, {});
+    await client.savePublicationDraft('project', {draft_id: 'draft/1', step: 2, summary: '恢复'}, {});
+    await client.startDebugGraphRun('project', 'quick-run', {}, {
+      expected_contract_sha256: 'reviewed', training_strategy: 'quick', sample_limit: 20,
+    }, edit);
+    await client.publishProject('project', edit, {expected_base_version: 2, expected_contract_sha256: 'reviewed', summary: '恢复'});
+    await client.schedulePublication('project', {expected_base_version: 2, expected_contract_sha256: 'reviewed'}, edit);
+    await client.discardPublicationDraft('project', 'draft/1', {});
+    const calls = fetch.mock.calls.map(({arguments: [url, init]}) => {
+      const target = new URL(url, 'http://localhost');
+      return [init.method ?? 'GET', target.pathname.slice(PROJECTS_PATH.length) + target.search,
+        init.headers['X-EchoMind-Draft'], init.body && JSON.parse(init.body)];
+    });
+    assert.deepEqual(calls, [
+      ['GET', '/project/publication/versions', undefined, undefined],
+      ['GET', '/project/publication/versions?include_runs=false', undefined, undefined],
+      ['GET', '/project/publication/versions/2', undefined, undefined],
+      ['POST', '/project/publication/draft', undefined, {base_version: 2, source_version: 1}],
+      ['PATCH', '/project/publication/draft', undefined, {draft_id: 'draft/1', step: 2, summary: '恢复'}],
+      ['POST', '/project/graph-runs/debug', 'draft/1', {request_id: 'quick-run', inputs: {},
+        expected_contract_sha256: 'reviewed', training_strategy: 'quick', sample_limit: 20}],
+      ['POST', '/project/publish', 'draft/1', {publication_mode: 'production', expected_base_version: 2,
+        expected_contract_sha256: 'reviewed', summary: '恢复'}],
+      ['POST', '/project/publication/schedule', 'draft/1', {publication_mode: 'production', expected_base_version: 2,
+        expected_contract_sha256: 'reviewed'}],
+      ['DELETE', '/project/publication/draft?draft_id=draft%2F1', undefined, undefined],
+    ]);
+    fetch.mock.resetCalls();
     const scope = 'development';
     await client.lifecycle('conversation', scope, '4', {});
     await client.lifecycle('conversation', scope, '4', {}, 'approved');

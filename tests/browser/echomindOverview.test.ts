@@ -1,0 +1,480 @@
+import assert from 'node:assert/strict';
+import { test, type TestContext } from 'node:test';
+import { chromium } from 'playwright-core';
+import { preview } from 'vite';
+
+async function setupOverview(t: TestContext, {withBaseline = false, needsConfirmation = false} = {}) {
+  const browser = await chromium.launch({ channel: 'chrome' });
+  const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
+  const page = await browser.newPage({ baseURL: server.resolvedUrls!.local[0] });
+  await page.setViewportSize({width: 720, height: 900});
+  const pending = Promise.withResolvers<void>();
+  t.after(async () => { pending.resolve(); await browser.close(); await server.close(); });
+  page.setDefaultTimeout(5000);
+  const errors: string[] = [];
+  page.on('pageerror', error => { errors.push(error.message); t.diagnostic(error.message); });
+  const projectId = 'project';
+  const projectPath = '/api/echomind/projects/' + projectId;
+  const graph = {nodes: [
+    {id: 'training', type: 'train', title: '训练', executor:'train_runtime', inputs: {}, outputs: {}, config: {}},
+    {id: 'validator', type: 'evaluator', title: '评测', executor:'evaluator_runtime', inputs: {}, outputs: {}, config: {}},
+  ], edges: [{source: 'training', target: 'validator'}]};
+  const release = {project_id: projectId, ...graph, release_id:'rel', publication_mode:'production',
+    promotion_policy: {metric:'score', direction:'maximize'}, content_sha256:'digest', published_at:'2026-12-01T10:00:00Z'};
+  const base = '/api/v2/echomind/conversations';
+  const stages = (withBaseline ? ['init', 'train', 'eval'] : ['train', 'eval'])
+    .map(kind => ({id: kind, name: kind, kind, enabled: true, description: ''}));
+  const baseline = withBaseline ? {
+    status: 'completed', run_id: 'base-run', task_id: '3334', sample_ids: ['s1', 's2'], failed_samples: 1,
+    output_dir: '/results/base', scoring: {status: 'completed', task_id: '3586', reward_manifest_sha256: 'f'.repeat(64),
+      differences: [{case_id: 's1', reviewed: 1, observed: 0.8}]},
+  } : null;
+  const snapshot = {
+    conversation_id: 'c', status: withBaseline ? 'paused' : 'idle', through_seq: 5, capabilities: {}, timeline: [],
+    automatic_turns_suspended: withBaseline, project_identity: {project_id:projectId, name:'请用 /workspace/datasets/benchs_dataset/hq'},
+    pending_inputs: [], pending_permissions: needsConfirmation ? [{
+      permission_id: 'check-1', description: '核对测试任务', choices: ['allow_once', 'deny'],
+    }] : [], usage: {},
+    preparation: withBaseline ? {phase: 'active', revision: 1, next_reward_approval_id: 'pending-2',
+      policy: {allowed_roles: [], workflow_nodes: []}, plan: null, review_pending: false, project_id: projectId} : null,
+    project: { project_id: projectId, plan_sequence: 1, baseline, route_evidence: '已核对样本',
+      reward_bundle: {approval_id: 'active-1'}, plan: {
+      goal: 'Demo', stages, edges: [], resources: [],
+      tasks: stages.map(({id}) => ({id, name: id, stage_id: id,
+        kind: id === 'train' ? 'train_run' : 'model_eval', description: '', inputs: [], outputs: []})),
+    } },
+  };
+  let reads = 0;
+  let reports = 0;
+  let catalog = 0;
+  await page.route('**/api/**', async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/echomind/projects') return route.fulfill({ json: [] });
+    if (path === projectPath) return route.fulfill({json: {
+      project: {project_id: projectId, name:'Demo', lifecycle:'frozen', conversation_id:'c'}, graph,
+    }});
+    if (path === projectPath + '/publication/versions') return route.fulfill({json: {
+      versions: [{version: 2, release_id:'rel', release_ids:['rel'], run_ids:[], summary:'示例', published_at:release.published_at}],
+      active_release_id:'rel', active_version: 2, draft: null,
+    }});
+    if (path === projectPath + '/publication') return route.fulfill({json: release});
+    if (path === projectPath + '/model-reports') return route.fulfill({json: {project_id: projectId, candidates:[]}});
+    if (path === projectPath + '/flywheel-dashboard') return route.fulfill({json: {
+      project_id: projectId, rounds: [], serving:null, serving_model_key:null, deployments:[], partial:false,
+      collection: {total_samples:null, unique_samples:null, failed_samples:null, batch_count:0},
+    }});
+    if (path === projectPath + '/runtime-slot') return route.fulfill({json: {status:'ready', active_release_id:'rel'}});
+    if (['/graph-runs', '/collection-simulations', '/deployments'].some(suffix => path === projectPath + suffix)) {
+      return route.fulfill({json: []});
+    }
+    if (path === base + '/summaries') return route.fulfill({ json: [{...snapshot, title:'Demo'}] });
+    if (path === base + '/c/snapshot') return route.fulfill({ json: snapshot });
+    if (path.endsWith('/events')) return route.fulfill({contentType:'text/event-stream', body:': ok\n\n'});
+    if (path.endsWith('/lineage/runs')) {
+      catalog++;
+      return route.fulfill({ json: {items: [], next_cursor: null, production_release_id: 'rel'} });
+    }
+    if (path.endsWith('/observations/overview')) {
+      if (++reads > 1) await pending.promise;
+      return route.fulfill({json: {
+        project_id: projectId, plan_sequence: 1, config_version: 'cfg', record_version: '5',
+        nodes: stages.map(({id}) => ({
+          id, type: id, title: id, business_status: id === 'train' && reads === 1 ? 'running' : 'succeeded',
+          current_run_ids: [], report_version_ids: id === 'eval' ? ['r'] : id === 'init' ? ['base-report'] : [],
+        })),
+        config: {panels: []}, bindings: [], available_runs: [], stage_analyses: [],
+      }});
+    }
+    if (path.endsWith('/observations/report-details')) {
+      reports++;
+      return route.fulfill({ status:409, json:{detail:'Observation report could not be read'} });
+    }
+    return route.fulfill({status:404, json:{detail:'Not found'}});
+  });
+  await page.goto('/?chat=echomind&userId=1001&conversation=c');
+  const overview = page.getByRole('complementary', {name:'RSI Overview', exact:true});
+  const expand = page.getByRole('button', {name:'Expand RSI Overview'});
+  await expand.waitFor();
+  await page.setViewportSize({width: 1440, height: 900});
+  assert.equal(reads, 0);
+  assert.equal(catalog, 0);
+  assert.equal(reports, 0);
+  return {page, overview, expand, errors, pending, counts: () => ({reads, reports, catalog})};
+}
+
+test('Overview reopens before revalidation, with no repeat reads for a report conflict', async t => {
+  const {page, overview, expand, errors, pending, counts} = await setupOverview(t);
+  const cold = await expand.evaluate(button => new Promise<number>(resolve => {
+    const started = performance.now();
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('[aria-label="Module overview"]')?.textContent?.includes('running')) return;
+      observer.disconnect();
+      requestAnimationFrame(() => resolve(performance.now() - started));
+    });
+    observer.observe(document.body, {childList:true, subtree:true, characterData:true});
+    button.click();
+    setTimeout(() => {observer.disconnect(); resolve(-1);}, 4000);
+  }));
+  assert.ok(cold >= 0);
+  const running = overview.getByRole('button', {name:/Train.*running/});
+  await running.waitFor();
+  await page.waitForTimeout(1250);
+  assert.equal(counts().reports, 1);
+  assert.equal(counts().catalog, 0, 'research does not poll production rounds');
+  assert.equal(await overview.getByText(/基模推理/).count(), 0);
+  await page.getByRole('button', {name:'Collapse RSI Overview'}).click();
+  await expand.waitFor();
+  const warm = await expand.evaluate(button => new Promise<number>(resolve => {
+    const started = performance.now();
+    button.click();
+    requestAnimationFrame(() => {
+      const train = document.querySelector('[aria-label="Module overview"]');
+      resolve(train?.textContent?.includes('running') ? performance.now() - started : -1);
+    });
+  }));
+  assert.ok(warm >= 0, 'cached training status should be present on the first animation frame');
+  await running.waitFor();
+  t.diagnostic(`local open to status ${Math.round(cold)}ms, re-open to first frame with status ${Math.round(warm)}ms`);
+  pending.resolve();
+  await overview.getByRole('button', {name:/Train.*completed/}).waitFor();
+  assert.equal(counts().reads, 2);
+  assert.deepEqual(errors, []);
+});
+
+test('research chat grows to the composer as the workspace resizes', async t => {
+  const {page, expand, pending, errors} = await setupOverview(t);
+  pending.resolve();
+  await expand.click();
+  const chat = page.getByRole('region', {name: 'Main Agent 消息', exact: true});
+  const composer = page.locator('.project-chat-composer');
+  await chat.waitFor();
+  assert.equal(await page.getByRole('region', {name: '任务执行队列'}).count(), 0);
+  const heights: number[] = [];
+  for (const height of [1213, 913]) {
+    await page.setViewportSize({width: 2045, height});
+    const box = await chat.boundingBox();
+    const input = await composer.boundingBox();
+    assert.ok(box && input);
+    const gap = input.y - box.y - box.height;
+    t.diagnostic(`research viewport ${height}px, chat ${box.height}px, gap ${gap}px`);
+    assert.ok(gap >= 0 && gap <= 12);
+    assert.ok(input.y + input.height <= height + 1);
+    heights.push(box.height);
+  }
+  assert.ok(heights[0] - heights[1] >= 290);
+  await page.getByRole('button', {name:'Collapse RSI Overview'}).click();
+  await page.setViewportSize({width: 390, height: 680});
+  assert.ok((await chat.boundingBox())!.height >= 150);
+  await page.locator('.project-chat-composer textarea').fill('保留输入');
+  const mobileInput = await composer.boundingBox();
+  assert.ok(mobileInput && mobileInput.y + mobileInput.height <= 681);
+  assert.deepEqual(errors, []);
+});
+
+test('project baseline shares the existing row in both views and retains the research report', async t => {
+  const {page, overview, expand, errors, pending} = await setupOverview(t, {withBaseline: true});
+  pending.resolve();
+  assert.equal(await page.getByText(/基模推理/).count(), 0);
+  await expand.click();
+  await overview.getByRole('button', {name: /Train.*running/}).waitFor();
+  const row = overview.getByRole('button', {name: /^Baseline/});
+  const workspaces = page.getByRole('navigation', {name: '项目工作区'});
+  const input = page.locator('.project-chat-composer textarea');
+  await input.fill('保留未发送内容');
+  for (const view of ['研发', '生产']) {
+    const tab = workspaces.getByRole('button', {name: new RegExp('^' + view)});
+    await tab.click();
+    assert.equal(await tab.getAttribute('aria-pressed'), 'true');
+    assert.equal(await overview.getByRole('group', {name:'看板视图'}).count(), 0);
+    if (view === '生产') {
+      await overview.getByRole('tabpanel', {name:'RSI Overview'}).waitFor();
+      assert.deepEqual(await overview.getByRole('tab').allTextContents(), ['RSI Overview', '飞轮大盘']);
+      await overview.getByRole('tab', {name:'RSI Overview'}).press('End');
+      await overview.getByRole('tabpanel', {name:'飞轮大盘'}).waitFor();
+      await overview.getByRole('tab', {name:'飞轮大盘'}).press('Home');
+      await overview.getByText('等待第一批数据。').waitFor();
+      assert.equal(new URL(page.url()).searchParams.get('view'), 'runtime');
+      assert.equal(await page.getByRole('navigation', {name:'EchoMind 导航'}).count(), 0);
+      assert.equal(await input.isVisible(), true);
+      assert.equal(await page.getByRole('region', {name:'任务执行队列'}).count(), 0);
+      assert.equal(await page.getByRole('button', {name:'项目信息与连接设置'}).innerText(), 'Demo');
+      await page.getByRole('heading', {name:'Main Agent · 飞轮对话'}).waitFor();
+      await page.getByRole('button', {name:'继续执行'}).waitFor();
+      await page.getByRole('button', {name:'立即发给 Main Agent'}).waitFor();
+      assert.match(await input.getAttribute('placeholder') ?? '', /飞轮进度/);
+      assert.equal(await input.inputValue(), '保留未发送内容');
+    } else assert.equal(await overview.getByRole('tablist').count(), 0);
+    assert.equal(await row.count(), 1);
+    assert.match(await row.innerText(), /基模推理 · 已完成 · 任务 3334 · 原预测重评分 3586/);
+    assert.equal(await page.getByText(/基模推理 · 已完成/).count(), 1);
+    await row.click();
+    const data = overview.getByLabel('基模推理详情');
+    const details = await data.innerText();
+    assert.match(details, /共 2 条样本，1 条生成失败/);
+    assert.match(details, /\/workspace\/results\/base/);
+    assert.match(details, /原预测重评分 · 已完成 · 任务 3586/);
+    assert.match(details, /s1 · 校准 1 → 复评 0.8/);
+    assert.match(details, /active-1/);
+    assert.match(details, /pending-2/);
+    assert.match(details, /已核对样本/);
+    if (view === '研发') {
+      const report = overview.getByRole('link', {name:'基线评估报告'});
+      assert.equal(await report.getAttribute('href'), '#echomind-report=base-report&view=readable');
+    }
+    await row.click();
+    assert.equal(await data.count(), 0);
+  }
+  await workspaces.getByRole('button', {name:'研发'}).click();
+  await page.getByRole('navigation', {name:'EchoMind 导航'}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('view'), false);
+  assert.equal(await input.inputValue(), '保留未发送内容');
+  assert.deepEqual(errors, []);
+});
+
+test('first publication returns to research and restores the debug step on re-entry', async t => {
+  const {page, pending, errors} = await setupOverview(t);
+  pending.resolve();
+  await page.setViewportSize({width: 666, height: 641});
+  const graph = {nodes: [], edges: []};
+  await page.route('**/projects/project', route => route.fulfill({json: {
+    project: {project_id: 'project', lifecycle: 'development', conversation_id: 'c'}, graph,
+  }}));
+  await page.route('**/projects/project/publication/versions?**', route => route.fulfill({json: {
+    versions: [], active_version: null, active_release_id: null, draft: null,
+  }}));
+  await page.route('**/projects/project/runtime-contract/draft', route => route.fulfill({json: {
+    ...graph, content_sha256: 'draft', issues: [], assumptions: [],
+  }}));
+  await page.route('**/projects/project/lineage/runs?**', route => route.fulfill({json: {
+    items: [], next_cursor: null, production_release_id: null,
+  }}));
+  const enter = page.getByRole('button', {name: '调试与发布', exact: true});
+  const exit = page.getByRole('button', {name: '返回研发', exact: true});
+  await enter.click();
+  await page.getByRole('button', {name: '下一步 · 调试验证'}).click();
+  await exit.click();
+  await enter.waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('view'), false);
+  assert.equal(await page.getByRole('button', {name: '研发', exact: true}).getAttribute('aria-pressed'), 'true');
+  await enter.click();
+  await page.getByRole('heading', {name: '调试验证', exact: true}).waitFor();
+  assert.equal(await exit.isVisible(), true);
+  assert.deepEqual(errors, []);
+});
+
+test('mobile runtime links preserve the selected debug run and open the sidebar on demand', async t => {
+  const {page, expand, overview, pending, errors} = await setupOverview(t);
+  pending.resolve();
+  await page.setViewportSize({width: 390, height: 820});
+  await page.goto('/?chat=echomind&userId=1001&project=project&conversation=c&view=runtime&debugRun=r1');
+  const workspaces = page.getByRole('navigation', {name:'项目工作区'});
+  const production = workspaces.getByRole('button', {name:/^生产/});
+  await production.waitFor();
+  assert.equal(await production.getAttribute('aria-pressed'), 'true');
+  await expand.click();
+  await overview.getByText('等待第一批数据。').waitFor();
+  assert.equal(await page.getByRole('main').isVisible(), false);
+  await overview.getByRole('button', {name:'Collapse RSI Overview'}).click();
+  await page.getByRole('main').waitFor();
+  await workspaces.getByRole('button', {name:'研发'}).click();
+  await page.getByRole('navigation', {name:'EchoMind 导航'}).waitFor();
+  await production.click();
+  assert.equal(new URL(page.url()).searchParams.get('debugRun'), 'r1');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+  assert.deepEqual(errors, []);
+});
+
+test('production links workflow nodes to one RSI panel and keeps intervention notices reachable', async t => {
+  const {page, overview, expand, pending, errors} = await setupOverview(t, {needsConfirmation: true});
+  pending.resolve();
+  const run = {project_id:'project', run_id:'round-3', round_no:3, execution_mode:'published',
+    release_id:'rel', created_at:'2026-12-02T10:00:00Z', status:'succeeded', archive_status:'verified',
+    current_stage_ids:[], promotion_result:{}, source_batch_id:'batch', inputs:{}, trigger:'tracer_batch'};
+  const nodes = ['training', 'validator'].map((node_id, i) => ({
+    node_id, node_type: i === 0 ? 'train' : 'evaluator', title: i === 0 ? '训练' : '评测',
+    attempts: [{stage_run_id: 'stage-' + i, attempt:1, status:'succeeded', task_ids: ['task-' + i], inputs:[], outputs:[]}],
+  }));
+  await page.route('**/projects/project/graph-runs', route => route.fulfill({json:[run]}));
+  await page.route('**/projects/project/graph-runs/round-3', route => route.fulfill({json:{
+    run, stage_runs: nodes.map(node => ({...node.attempts[0], node_id:node.node_id, node_type:node.node_type, task_runs:[]})), task_runs:[],
+  }}));
+  await page.route('**/projects/project/lineage/runs?**', route => route.fulfill({json:{
+    production_release_id:'rel', next_cursor:null, items:[run],
+  }}));
+  await page.route('**/projects/project/lineage/runs/round-3', route => route.fulfill({json:{
+    run, nodes, report_candidate_id:null, archive_uri:null, issues:[],
+  }}));
+  const tabs = page.getByRole('navigation', {name:'项目工作区'});
+  await tabs.getByRole('button', {name:/^生产/}).click();
+  await tabs.getByText('V2', {exact:true}).waitFor();
+  await page.getByRole('button', {name:'查看待确认事项'}).click();
+  await page.getByText('核对测试任务', {exact:true}).waitFor();
+  assert.equal(await page.locator('.project-chat-composer').isVisible(), true);
+  for (const [label, moduleId] of [['轨迹采集', 'tracer'], ['Train', 'train'], ['Eval', 'eval']]) {
+    await expand.waitFor();
+    const stage = page.locator('.fw-track button').filter({hasText: label});
+    await stage.click();
+    await overview.locator(`[data-module="${moduleId}"] > button[aria-expanded=true]`).waitFor();
+    await overview.getByRole('tab', {name:'RSI Overview', selected:true}).waitFor();
+    await overview.getByRole('tabpanel', {name:'RSI Overview'}).getByText(/第 3 轮/).first().waitFor();
+    assert.equal(await overview.getByRole('combobox', {name:'历史轮次'}).count(), 1);
+    await overview.getByRole('tab', {name:'飞轮大盘'}).click();
+    await overview.getByRole('tabpanel', {name:'飞轮大盘'}).waitFor();
+    await overview.getByRole('button', {name:'Collapse RSI Overview'}).click();
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('both narrow-screen shortcuts open the requested panel and share the selected production round', async t => {
+  const {page, overview, expand, pending, errors} = await setupOverview(t);
+  pending.resolve();
+  await page.setViewportSize({width:666, height:641});
+  const runs = [3, 2].map(n => ({
+    project_id:'project', run_id:'round-' + n, round_no:n, execution_mode:'published', release_id:'rel',
+    created_at:`2026-12-0${n}T10:00:00Z`, status:'succeeded', archive_status:'verified', source_batch_id:'batch-' + n,
+    current_stage_ids:[], promotion_result:{}, inputs:{}, trigger:'tracer_batch',
+  }));
+  await page.route('**/projects/project/graph-runs', route => route.fulfill({json:runs}));
+  for (const run of runs) {
+    await page.route('**/projects/project/graph-runs/' + run.run_id, route => route.fulfill({json:{
+      run, stage_runs:[], task_runs:[],
+    }}));
+  }
+  await page.route('**/projects/project/lineage/runs?**', route => route.fulfill({json:{
+    production_release_id:'rel', next_cursor:null, items:runs,
+  }}));
+  for (const run of runs) {
+    await page.route('**/projects/project/lineage/runs/' + run.run_id, route => route.fulfill({json:{
+      run, nodes:[], report_candidate_id:null, archive_uri:null, issues:[],
+    }}));
+  }
+  await page.route('**/projects/project/flywheel-dashboard', route => route.fulfill({json: {
+    project_id: 'project', serving:null, serving_model_key:null, deployments:[], partial:false,
+    collection: {total_samples:55, unique_samples:55, failed_samples:0, batch_count:2},
+    rounds: runs.toReversed().map(run => ({...run, training_strategy:'published', release_version:2,
+      collection_count:run.round_no === 2 ? 22 : 33, evaluations:[], dashboard_metrics:[], metrics_frozen:true})),
+  }}));
+  await page.getByRole('navigation', {name:'项目工作区'}).getByRole('button', {name:/^生产/}).click();
+  const openDashboard = overview.getByRole('button', {name:'飞轮大盘'});
+  await openDashboard.waitFor();
+  const composer = page.locator('.project-chat-composer textarea');
+  await composer.fill('先看本轮结果');
+  await page.getByRole('button', {name:'立即发给 Main Agent'}).waitFor();
+  await composer.press('Escape');
+  assert.deepEqual(await overview.getByRole('button').allTextContents(), ['RSI Overview', '飞轮大盘']);
+  await openDashboard.click();
+  const dashboard = overview.getByRole('tabpanel', {name:'飞轮大盘'});
+  await dashboard.waitFor();
+  const picker = overview.getByRole('combobox', {name:'历史轮次'});
+  await picker.selectOption('round-2');
+  await dashboard.getByRole('heading', {name:'第 2 轮评测'}).waitFor();
+  assert.equal(await page.getByRole('main').isVisible(), false);
+  await overview.getByRole('tab', {name:'飞轮大盘'}).press('ArrowRight');
+  await overview.getByRole('tabpanel', {name:'RSI Overview'}).getByText(/第 2 轮/).first().waitFor();
+  assert.equal(await picker.inputValue(), 'round-2');
+  await overview.getByRole('button', {name:'Collapse RSI Overview'}).click();
+  assert.equal(await composer.inputValue(), '先看本轮结果');
+  await expand.click();
+  await overview.getByRole('tab', {name:'RSI Overview', selected:true}).waitFor();
+  assert.equal(await picker.inputValue(), 'round-2');
+  await overview.getByRole('tab', {name:'飞轮大盘'}).click();
+  await picker.selectOption({label:'当前进度'});
+  await dashboard.getByRole('heading', {name:'第 3 轮评测'}).waitFor();
+  assert.equal(await picker.inputValue(), '');
+  await page.setViewportSize({width: 2354, height: 1118});
+  const main = page.getByRole('main');
+  const switcher = main.getByRole('combobox', {name:'切换飞轮轮次'});
+  await switcher.waitFor();
+  assert.equal(await main.getByText('轮次记录').count(), 0);
+  const records = dashboard.getByRole('region', {name:'轮次记录'});
+  await records.getByRole('button', {name:/第 2 轮/}).click();
+  assert.equal(await switcher.inputValue(), 'round-2');
+  const workflow = main.getByRole('region', {name:'生产飞轮'});
+  const menu = workflow.getByLabel('飞轮第2轮更多操作');
+  await menu.click();
+  const remove = workflow.getByRole('button', {name:'删除本轮数据'});
+  await remove.click({trial:true});
+  const item = await remove.boundingBox();
+  const card = await workflow.boundingBox();
+  assert.ok(item && card && item.x > card.x + card.width / 2 && item.x + item.width <= card.x + card.width
+    && item.y >= card.y && item.y + item.height <= card.y + card.height, 'round menu opens inside the right side of the workflow');
+  await switcher.selectOption({label:'跟随当前进度'});
+  await dashboard.getByRole('heading', {name:'第 3 轮评测'}).waitFor();
+  await workflow.getByLabel('飞轮第3轮更多操作').waitFor();
+  assert.equal(await remove.isVisible(), false);
+  const chat = await main.getByRole('region', {name:'Main Agent 消息'}).boundingBox();
+  const flow = await workflow.boundingBox();
+  assert.ok(chat && flow);
+  t.diagnostic('workflow to chat gap ' + (chat.y - flow.y - flow.height) + 'px, chat height ' + chat.height + 'px');
+  assert.ok(chat.y - flow.y - flow.height < 90, 'no unused space under the workflow');
+  assert.ok(chat.height > 500, 'agent messages use the available height');
+  assert.deepEqual(errors, []);
+});
+
+test('published Eval reuses results on reopen and serves the bound report to the original iframe', async t => {
+  const {page, overview, expand, errors, pending} = await setupOverview(t);
+  pending.resolve();
+  const run = {run_id:'quality-1', round_no:1, execution_mode:'published', release_id:'rel',
+    status:'succeeded', archive_status:'verified', created_at:'2026-12-02T10:00:00Z'};
+  const nodes = [{node_id:'quality', node_type:'evaluator', attempts:[
+    {stage_run_id:'try1', attempt:1, status:'succeeded', task_ids:[], inputs:[], outputs:[]},
+  ]}];
+  const reads = {views:0, task:0, report:0};
+  await page.route('**/projects/project/flywheel-dashboard', route => route.fulfill({json:{
+    project_id:'project', rounds:[{...run, training_strategy:'grpo', collection_count:20, metrics_frozen:true,
+      evaluations:[{eval_run_id:88, step:10, selected:false, sample_count:20, metrics:{custom_loss:0.21, quality:0.82}}],
+      dashboard_metrics:[
+        {key:'quality', label:'质量', unit:'ratio', primary:false, direction:'maximize'},
+        {key:'custom_loss', label:'预测误差', unit:'number', primary:true, direction:'minimize'},
+      ]}],
+    serving:null, serving_model_key:null, deployments:[], partial:false,
+    collection:{total_samples:20, unique_samples:null, failed_samples:null, batch_count:1},
+  }}));
+  await page.route('**/projects/project/lineage/runs?**', route => route.fulfill({json:{
+    production_release_id:'rel', next_cursor:null, items:[run],
+  }}));
+  await page.route('**/projects/project/lineage/runs/quality-1', route => route.fulfill({json:{
+    run, nodes, report_candidate_id:'model1', archive_uri:null, issues:[],
+  }}));
+  const context = {phase:'flywheel', project_id:'project', conversation_id:'c', release_id:'rel', graph_run_id:'quality-1',
+    config_version:'cfg', project_node_id:'quality', stage_type:'eval', stage_run_id:'try1', candidate_id:'model1',
+    execution_status:'succeeded', report_ready:true, metrics:[], capabilities:['getTask', 'getReport']};
+  await page.route('**/observations/dashboard?**', route => {
+    reads.views++;
+    return route.fulfill({json:{context, catalog:{}, template:{id:'quality-v1', project_node_id:'quality',
+      sdk_version:'rsi-html-v1', html:`<html><head></head><body><script>
+        (async () => {
+          const task = await pyromind.getTask();
+          const report = await pyromind.getReport();
+          const candidate = report.data.documents.find(d => d.source_role === 'selection_report');
+          document.body.textContent = task.graph_run_id + ' score=' + candidate.data.reports[0].metrics.quality;
+        })();
+      </script></body></html>`}}});
+  });
+  await page.route('**/observations/dashboard-state?**', route => {reads.task++; return route.fulfill({json:{context}});});
+  await page.route('**/observations/dashboard-report?**', route => {
+    reads.report++;
+    return route.fulfill({json:{data:{
+      documents:[], documents_unavailable:[{code:'report_source_missing'}],
+      projections:[{role:'primary_report', source_role:'selection_report', preservation:'derived', derived_from:'eval_report',
+        data:{reports:[{metrics:{quality:0.82}}]}}],
+    }}});
+  });
+  await page.getByRole('navigation', {name:'项目工作区'}).getByRole('button', {name:/^生产/}).click();
+  await expand.click();
+  const row = overview.locator('[data-module="eval"] > button');
+  await row.getByText('预测误差 · #88').waitFor({timeout:5000});
+  assert.match(await row.innerText(), /0\.21/);
+  const body = page.frameLocator('aside iframe').getByText('quality-1 score=0.82');
+  for (let i = 0; i < 2; i++) {
+    const start = performance.now();
+    await row.click();
+    await body.waitFor({timeout:5000});
+    await overview.getByText(/原始评测文件缺失/).waitFor({timeout:3000});
+    t.diagnostic('Local mock Eval open ' + (i+1) + ' ' + Math.round(performance.now() - start) + 'ms');
+    await row.click();
+    await overview.locator('iframe').waitFor({state:'detached'});
+  }
+  assert.deepEqual(reads, {views:1, task:0, report:1});
+  assert.deepEqual(errors, []);
+});

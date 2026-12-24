@@ -16,7 +16,8 @@ type RowProps = {
 
 const batchStatuses: Record<string, string> = {
   pending: '待处理', claiming: '领取中', claim_uncertain: '领取待确认',
-  running: '处理中', failed: '处理失败', releasing: '释放中', released: '已释放',
+  running: '处理中', failed: '处理失败', archived: '已归档 · 原批次保留',
+  releasing: '释放中', released: '已释放',
 };
 
 function savedStatus(
@@ -136,7 +137,7 @@ function latestDeployment(records: DeploymentRecord[] | undefined, match: (recor
 
 function CandidateDeployment({detail, resources}: {detail: LineageRunDetail; resources: FlywheelResourceObservations}) {
   const candidateId = detail.report_candidate_id;
-  if (!candidateId) return null;
+  if (!candidateId || detail.run.training_strategy === 'quick') return null;
   const history = resources.deployments?.value;
   const deployment = latestDeployment(history, item => item.candidate_id === candidateId);
   const rollback = deployment && history?.find(item => item.status === 'succeeded' && item.request?.rollback_deployment_id === deployment.deployment_id);

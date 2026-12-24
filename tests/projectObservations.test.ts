@@ -2,6 +2,49 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createServer } from 'vite';
 import { startObservationPolling } from '../src/observationsPolling.ts';
+import { createObservationReads } from '../src/observationReads.ts';
+
+test('Overview reopens from a bounded cache separate for each scope and round', async t => {
+  const reads = createObservationReads<string>(1000);
+  const scope = {};
+  t.mock.timers.enable({apis: ['Date']});
+  await reads.read(scope, 'project/1', async () => 'v1');
+  assert.equal(reads.peek(scope, 'project/1'), 'v1');
+  assert.equal(reads.peek(scope, 'project/2'), undefined);
+  assert.equal(reads.peek({}, 'project/1'), undefined);
+  t.mock.timers.tick(1001);
+  assert.equal(reads.peek(scope, 'project/1'), undefined);
+  await reads.read(scope, 'project/1', async () => 'v2');
+  await assert.rejects(reads.read(scope, 'project/1', async () => { throw new Error('denied'); }));
+  assert.equal(reads.peek(scope, 'project/1'), undefined);
+});
+
+test('shared panel reads abort only when the last consumer leaves', async () => {
+  const reads = createObservationReads<number>();
+  const scope = {};
+  const first = new AbortController();
+  const second = new AbortController();
+  const pending = Promise.withResolvers<number>();
+  let request: AbortSignal | undefined;
+  const one = reads.read(scope, 'slot', async signal => {
+    request = signal;
+    return pending.promise;
+  }, first.signal);
+  const two = reads.read(scope, 'slot', async () => assert.fail('duplicate read'), second.signal);
+  first.abort();
+  await assert.rejects(one, {name: 'AbortError'});
+  assert.equal(request?.aborted, false);
+  pending.resolve(9);
+  assert.equal(await two, 9);
+  const last = reads.read(scope, 'slot', async signal => {
+    request = signal;
+    return new Promise<number>(() => {});
+  }, second.signal);
+  second.abort();
+  await assert.rejects(last, {name: 'AbortError'});
+  assert.equal(request?.aborted, true);
+  assert.equal(await reads.read(scope, 'slot', async () => 10), 10);
+});
 
 const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
 test('polling has one request, respects five seconds, and discards late responses', async t => {

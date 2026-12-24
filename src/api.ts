@@ -10,6 +10,7 @@ import type {
 } from './types';
 
 interface RequestOptions extends RequestOverrides {
+  draftId?: string;
   userId?: string;
 }
 
@@ -263,6 +264,7 @@ function getHeaders(options?: RequestOptions): Record<string, string> {
   if (xCluster) {
     headers['x-cluster'] = xCluster;
   }
+  if (options?.draftId) headers['X-EchoMind-Draft'] = options.draftId;
   return headers;
 }
 

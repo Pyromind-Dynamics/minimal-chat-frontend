@@ -1,7 +1,9 @@
 import { productBlobRequest, productRequest, type RequestOptions } from './api';
+import type { DashboardRound, FlywheelDashboardData } from './flywheelDashboard';
 import { BACKEND_URL } from './config';
+import { createObservationReads } from './observationReads';
 import type { ProjectRuntimeSlot } from './echomindResources';
-import type { PublishedGraph } from './echomindRuntime';
+import { roundLabel, type PublishedGraph, type TrainingStrategy } from './echomindRuntime';
 
 export interface EvaluationRubric {
   name: string;
@@ -17,6 +19,7 @@ export interface ModelEvaluationRecord {
   release_id: string;
   round_no: number;
   execution_mode: 'debug' | 'published';
+  training_strategy?: TrainingStrategy;
   source_batch_id: string | null;
   model_uri: string;
   deployment_model_uri: string | null;
@@ -126,7 +129,10 @@ function request<T>(projectId: string, suffix: string, options: RequestOptions, 
   }, options);
 }
 
-export const modelReports = (id: string, options: RequestOptions) => request<ModelReportCatalog>(id, 'model-reports', options);
+export const flywheelDashboard = (id: string, options: RequestOptions, signal: AbortSignal) =>
+  request<FlywheelDashboardData>(id, 'flywheel-dashboard', options, undefined, 'GET', signal);
+export const modelReports = (id: string, options: RequestOptions, signal?: AbortSignal) =>
+  request<ModelReportCatalog>(id, 'model-reports', options, undefined, 'GET', signal);
 export const refreshModelReport = (id: string, candidate: string, options: RequestOptions) =>
   request<ModelEvaluationRecord>(id, `model-reports/${encodeURIComponent(candidate)}/refresh`, options, {});
 export const modelReportDocument = (id: string, candidate: string, options: RequestOptions) =>
@@ -143,8 +149,9 @@ export const refreshStorageBinding = (id: string, options: RequestOptions) =>
 export const batchSchedule = (id: string, options: RequestOptions) => request<BatchScheduleState>(id, 'batch-schedule', options);
 export const saveBatchSchedule = (id: string, config: BatchScheduleConfig, options: RequestOptions) =>
   request<BatchScheduleState>(id, 'batch-schedule', options, config, 'PUT');
+const deployments = createObservationReads<DeploymentRecord[]>();
 export const deploymentHistory = (id: string, options: RequestOptions, signal?: AbortSignal) =>
-  request<DeploymentRecord[]>(id, 'deployments', options, undefined, undefined, signal);
+  deployments.read(options, id, shared => request<DeploymentRecord[]>(id, 'deployments', options, undefined, undefined, shared), signal);
 export const startDeployment = (id: string, target: {candidate_id: string} | {rollback_deployment_id: string}, requestId: string, options: RequestOptions) =>
   request<DeploymentRecord>(id, 'deployments', options, {request_id: requestId, ...target});
 export const advanceDeployment = (id: string, deploymentId: string, options: RequestOptions) =>
@@ -192,6 +199,22 @@ export function comparable(left: ModelEvaluationRecord, right: ModelEvaluationRe
     && left.project_id === right.project_id && left.comparison_group === right.comparison_group;
 }
 
+export function candidateRanking(candidates: ModelEvaluationRecord[], group: string,
+  rounds: DashboardRound[], publication: PublishedGraph | null, preferred?: string) {
+  const records = candidates.filter(item => item.comparison_group === group && hasComparisonEvidence(item));
+  const keys = new Set(records.flatMap(item => Object.keys(item.metrics).filter(key => Number.isFinite(item.metrics[key]))));
+  const runs = new Set(records.map(item => item.run_id));
+  const definitions = rounds.filter(round => runs.has(round.run_id)).sort((a, b) => b.round_no - a.round_no)
+    .flatMap(round => round.dashboard_metrics).filter(definition => keys.has(definition.key));
+  const policy = records.some(item => item.release_id === publication?.release_id) ? publication?.promotion_policy : null;
+  const metrics = [...new Set([...definitions.map(item => item.key), ...keys])];
+  const metric = preferred && keys.has(preferred) ? preferred
+    : definitions.find(item => item.primary)?.key ?? (policy && keys.has(policy.metric) ? policy.metric : metrics[0] ?? '');
+  const definition = definitions.find(item => item.key === metric);
+  const direction = definition?.direction ?? (policy?.metric === metric ? policy.direction : null);
+  return {metrics, metric, direction};
+}
+
 export function rankCandidates(candidates: ModelEvaluationRecord[], group: string, metric: string, ascending = false): ModelEvaluationRecord[] {
   if (!group) return [];
   return candidates.filter(item => hasComparisonEvidence(item) && item.comparison_group === group && Number.isFinite(item.metrics[metric]))
@@ -205,6 +228,7 @@ function hasComparisonEvidence(candidate: ModelEvaluationRecord): boolean {
 
 export function deployable(candidate: ModelEvaluationRecord): boolean {
   return evaluationCompleted(candidate)
+    && candidate.training_strategy !== 'quick'
     && candidate.execution_mode === 'published' && !!candidate.deployment_model_uri?.trim();
 }
 
@@ -215,7 +239,7 @@ function evaluationCompleted(candidate: ModelEvaluationRecord): boolean {
 }
 
 export function candidateLabel(candidate: ModelEvaluationRecord): string {
-  return `第 ${candidate.round_no} 轮 · ${candidate.checkpoint_step == null
+  return `${roundLabel(candidate)} · ${candidate.checkpoint_step == null
     ? candidate.candidate_id.slice(0, 8) : `checkpoint-${candidate.checkpoint_step}`}`;
 }
 

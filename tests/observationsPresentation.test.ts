@@ -52,6 +52,10 @@ test('the Baseline headline shows accuracy independently of report order', () =>
   assert.equal(observationHeadlineMetric('init', [samples, accuracy]), accuracy);
   assert.equal(observationHeadlineMetric('init', [samples]), undefined);
   assert.equal(observationHeadlineMetric('eval', [samples]), samples);
+  const distance = { label: 'hausdorff_distance', value: 0, unit: 'mm' };
+  assert.equal(observationHeadlineMetric('init', [samples, distance]), distance);
+  assert.equal(observationHeadlineMetric('eval', [{...samples, unit: 'number'}, distance]), distance);
+  assert.equal(observationHeadlineMetric('init', [{...accuracy, value: NaN}, samples]), undefined);
 });
 
 test('sparse axes remain independent, and source identities deduplicate', () => {

@@ -1,13 +1,14 @@
 import './ProjectOverview.css';
 import type { ProjectLineage } from '../../hooks/useProjectLineage';
-import { FlywheelLineagePanel } from '../FlywheelLineagePanel';
-import { useState } from 'react';
+import { FlywheelLineagePanel, FlywheelRoundSelect } from '../FlywheelLineagePanel';
+import { FlywheelDashboard } from '../FlywheelDashboard';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../../api';
 import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery } from '../../dashboardContract';
 import type { ObservationNode, ObservationOverview } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import type { ConversationSnapshot } from '../../types';
-import { projectAtRound, projectPlanRounds } from '../../preparation';
+import { projectAtRound, projectPlanRounds, rewardApprovals } from '../../preparation';
 import { executionProgressLabel } from '../../experimentExecutions';
 import { useObservationReport, useProjectObservations } from '../../hooks/useProjectObservations';
 import {
@@ -25,8 +26,12 @@ import {
 } from '../../observationsPresentation';
 import { observationSections } from '../../observationForms';
 import { ModuleGrid, ModuleRow } from './ModuleGrid';
+import type { BaselineInfo } from './BaselineSummary';
+import { isDirectTrainingGraph } from '../../echomindRuntime';
 import { ObservationFormSection } from './ObservationFormSection';
 import { StageReportLinks } from './StageReportLinks';
+import { loadDashboard } from '../../dashboardReads';
+import { researchSelection } from '../../dashboardSelection';
 import { ResearchStageDashboard } from './ResearchStageDashboard';
 
 type Props = {
@@ -45,6 +50,16 @@ const stageSubjects: Record<Module['id'], string> = {
   baseline: '基线评估', tracer: 'Tracer', dataset: '数据准备',
   train: '训练', inference: '推理', eval: '评估',
 };
+
+function projectBaseline(snapshot: Props['snapshot'], projectId: string, historical = false): BaselineInfo | undefined {
+  if (!snapshot) return;
+  const project = snapshot.project;
+  if (!project?.baseline || project.project_id.replaceAll('-', '') !== projectId.replaceAll('-', '')) return;
+  return {
+    run: project.baseline, evidence: project.route_evidence,
+    rewards: historical ? undefined : rewardApprovals(snapshot),
+  };
+}
 
 function projectPhase(stages: ObservationOverview['nodes']): string {
   stages = stages.filter(stage => stage.business_status !== 'superseded');
@@ -92,8 +107,8 @@ function RegisteredReportMetric({ client, projectId, options, node, historical =
   return <><strong>{formatMetric(metric?.value, metric?.unit)}</strong>{metric && <small>{metric.label}</small>}</>;
 }
 
-export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { inert?: boolean; lineage: ProjectLineage }) {
-  const [open, setOpen] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 761px)').matches);
+export function ProjectOverview({ hidden, inert, lineage, production = false, ...props }: Props & { inert?: boolean; lineage: ProjectLineage; production?: boolean }) {
+  const [expanded, setOpen] = useState(() => typeof window === 'undefined' || window.matchMedia('(min-width: 761px)').matches);
   const [authoringJobs, setAuthoringJobs] = useState<Record<string, DashboardAuthoringJob>>({});
   const requestDashboard = props.onRequestDashboard;
   const onRequestDashboard = requestDashboard && (async (query: DashboardQuery, direction: string) => {
@@ -101,23 +116,96 @@ export function ProjectOverview({ hidden, inert, lineage, ...props }: Props & { 
     if (job) setAuthoringJobs(current => ({...current, [JSON.stringify([props.projectId, dashboardQueryString(query)])]: job}));
     return job;
   });
-  return <aside className={`rsi-sidebar${open ? '' : ' is-collapsed'}`} aria-label="RSI Overview" hidden={hidden} inert={inert}>
-    <header>
-      <button type="button" className="rsi-sidebar-toggle" aria-label={open ? 'Collapse RSI Overview' : 'Expand RSI Overview'} aria-expanded={open} onClick={() => setOpen(value => !value)}>
-        <span className="rsi-desktop-label">{open ? '⇥' : '⇤'}</span>
-        <span className="rsi-mobile-label">{open ? 'Back to workspace' : 'RSI Overview'}</span>
-      </button>
-      {open && <><h2>RSI Overview</h2><div role="group" aria-label="看板视图" className="flex rounded border p-0.5 text-xs">
-        {(['research', 'flywheel'] as const).map(view => <button key={view} type="button" aria-pressed={lineage.view === view} onClick={() => lineage.selectView(view)}
-          className={`rounded px-2.5 py-1.5 ${lineage.view === view ? 'bg-violet-100 text-violet-800' : 'text-slate-600'}`}>
-          {view === 'research' ? '研发' : '飞轮'}
-        </button>)}
-      </div></>}
-    </header>
-    {open && (lineage.view === 'flywheel' ?
-      <FlywheelLineagePanel key={props.projectId} projectId={props.projectId} client={props.client} options={props.options} lineage={lineage} visible={!hidden && !inert} /> :
-      <ProjectObservationContent key={props.projectId} {...props} {...{authoringJobs, onRequestDashboard}} visible={!hidden && !inert} />)}
+  const visible = !hidden && !inert;
+  const toggle = <button type="button" className="rsi-sidebar-toggle" aria-label={expanded ? 'Collapse RSI Overview' : 'Expand RSI Overview'}
+    aria-expanded={expanded} title={expanded ? '收起看板' : '展开 RSI Overview'}
+    onClick={() => {setOpen(!expanded); lineage.clearInspection();}}>
+    <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true">
+      <rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16" />
+      <path d={expanded ? 'm8 9 3 3-3 3' : 'm11 9-3 3 3 3'} />
+    </svg>
+    <span className="rsi-mobile-label">{expanded ? '返回工作区' : 'RSI Overview'}</span>
+  </button>;
+  return <aside className={`rsi-sidebar${expanded ? '' : ' is-collapsed'}`} aria-label="RSI Overview" hidden={hidden} inert={inert}>
+    {production ? <ProductionPanels key={props.projectId} {...{lineage, visible, expanded, setOpen, toggle}}>
+      <FlywheelLineagePanel projectId={props.projectId} client={props.client} options={props.options} lineage={lineage}
+        baseline={projectBaseline(props.snapshot, props.projectId)} visible={visible} showRoundSelector={false} />
+    </ProductionPanels> : <>
+      <header>{expanded && <h2>RSI Overview</h2>}{toggle}</header>
+      {expanded && visible && <ProjectObservationContent key={props.projectId} {...props}
+        {...{authoringJobs, onRequestDashboard}} visible={visible} />}
+    </>}
   </aside>;
+}
+
+const panels = [{id:'rsi', label:'RSI Overview'}, {id:'dashboard', label:'飞轮大盘'}] as const;
+type Panel = typeof panels[number]['id'];
+
+function ProductionPanels({lineage, visible, expanded, setOpen, toggle, children}: {
+  lineage: ProjectLineage; visible: boolean; expanded: boolean; setOpen: (value: boolean) => void;
+  toggle: ReactNode; children: ReactNode;
+}) {
+  const id = useId();
+  const [choice, setChoice] = useState<Panel>(panels[0].id);
+  const tabs = useRef<HTMLDivElement>(null);
+  const loading = lineage.loading && !lineage.error;
+  const selected = lineage.inspection ? 'rsi' : choice;
+  const setDashboardVisible = lineage.dashboard.setVisible;
+  useEffect(() => {
+    if (!expanded || !visible || selected !== 'dashboard') return;
+    setDashboardVisible(true);
+    return () => setDashboardVisible(false);
+  }, [expanded, visible, selected, setDashboardVisible]);
+  useEffect(() => {
+    if (lineage.inspection) {
+      setChoice('rsi');
+      setOpen(true);
+    }
+  }, [lineage.inspection, setOpen]);
+
+  function choose(panel: Panel) {
+    if (panel === 'dashboard') lineage.clearInspection();
+    setChoice(panel);
+    setOpen(true);
+    tabs.current?.closest('aside')?.scrollTo({top: 0});
+    requestAnimationFrame(() => tabs.current?.querySelector<HTMLButtonElement>('[aria-selected=true]')?.focus({preventScroll: true}));
+  }
+
+  if (!expanded) return <header className="rsi-shortcuts">
+    {panels.map(({id: panel, label}) => <button key={panel} type="button" onClick={() => choose(panel)}
+      aria-label={panel === 'rsi' ? 'Expand RSI Overview' : undefined} aria-expanded="false">{label}</button>)}
+  </header>;
+
+  return <>
+    <header>
+      <div className="rsi-panel-tabs" role="tablist" aria-label="生产看板" ref={tabs}>
+        {panels.map(({id: panel, label}) => <button key={panel} type="button" role="tab" id={id + panel}
+          aria-controls={id} aria-selected={selected === panel} tabIndex={selected === panel ? 0 : -1}
+          onClick={() => choose(panel)} onKeyDown={event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            if (event.key === 'Home') choose(panels[0].id);
+            else if (event.key === 'End') choose(panels[panels.length - 1].id);
+            else choose(panel === 'dashboard' ? 'rsi' : 'dashboard');
+          }}>{label}</button>)}
+      </div>
+      {toggle}
+    </header>
+    {visible && <>
+      <div className="rsi-round-picker"><FlywheelRoundSelect lineage={lineage} /></div>
+      <div role="tabpanel" id={id} aria-labelledby={id + selected} className={selected === 'dashboard' ? 'rsi-production-dashboard' : undefined}>
+        {selected === 'rsi' ? children : lineage.productionReleaseId || loading
+          ? <FlywheelDashboard dashboard={lineage.dashboard} runId={lineage.selectedId} collecting={!!lineage.collectionPending}
+              onSelect={id => {
+                lineage.selectRun(id);
+                tabs.current?.closest('aside')?.scrollTo({top: 0});
+              }} />
+          : <p role="status" className="rsi-detail-help mx-4">{lineage.error
+            ? <>{lineage.error} <button type="button" className="text-blue-700" onClick={lineage.retry}>重试</button></>
+            : '项目发布后可查看飞轮大盘。'}</p>}
+      </div>
+    </>}
+  </>;
 }
 
 function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot, workspaceRoundId, roundId, onRoundChange, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs }: Props & {visible: boolean; authoringJobs: Record<string, DashboardAuthoringJob>}) {
@@ -130,6 +218,8 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
   const prior = useProjectObservations(client, projectId, options, '', prep?.planSequence, !!prep?.stageIds.length);
   const snapshot = sourceSnapshot?.project ? {...sourceSnapshot, project: projectAtRound(sourceSnapshot.project, planSequence)} : sourceSnapshot;
   const { overview, error, refresh } = useProjectObservations(client, projectId, options, observationEvidenceVersion(snapshot, projectId), planSequence);
+  const currentNodes = overview?.nodes.filter(node => !stageIds || stageIds.has(node.id));
+  const directTraining = !prep && isDirectTrainingGraph(currentNodes);
   return <div className="rsi-toolbar project-observations">
     {workspaceRoundId !== undefined && round && <div className="rsi-phase-row"><span>训练轮次</span><strong>{round.name}</strong></div>}
     {workspaceRoundId === undefined && rounds.length > 1 && <label className="observation-field">查看轮次
@@ -137,9 +227,11 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
         {rounds.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select>
     </label>}
-    <div className="rsi-phase-row"><span>Project phase</span><strong>{overview ? projectPhase(overview.nodes.filter(node => !stageIds || stageIds.has(node.id))) : '—'}</strong></div>
+    <div className="rsi-phase-row"><span>Project phase</span><strong>{currentNodes ? projectPhase(currentNodes) : '—'}</strong></div>
     <ModuleGrid notice={(error || (prep && prior.error)) && <p role="alert" className="observation-error">Unable to load project observations</p>}>
       {(module, expanded, toggle) => {
+        if (directTraining && module.id === 'dataset') return null;
+        const baseline = module.id === 'baseline' ? projectBaseline(snapshot, projectId, snapshot?.project?.plan_sequence !== sourceSnapshot?.project?.plan_sequence) : undefined;
         const sources = [
           {overview: prior.overview, ids: new Set(prep?.stageIds), refresh: prior.refresh},
           {overview, ids: stageIds, refresh},
@@ -153,14 +245,15 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
           const reports = overview?.stage_analyses.filter(report => report.stage_id === stage.id) ?? [];
           const currentReport = reports.findLast(report => report.plan_sequence === overview?.plan_sequence &&
             stage.current_run_ids.length === report.run_ids.length && report.run_ids.every(runId => stage.current_run_ids.includes(runId)));
-          return { stage, status, bindings, reports, currentReport, overview, refresh };
+          const revision = JSON.stringify([overview.plan_sequence, overview.config_version, stage.business_status, stage.report_version_ids, currentReport?.status]);
+          return { stage, status, bindings, reports, currentReport, overview, refresh, revision };
         });
         const detail = details.length === 1 ? details[0] : undefined;
         const current = detail?.currentReport;
         const metric = module.id !== 'baseline' && current?.status === 'ready' ? observationHeadlineMetric(module.stageType, current.result?.metrics) : undefined;
-        const status = overview ? moduleStatus(details.map(item => item.status)) : undefined;
+        const status = overview && (!baseline || details.length) ? moduleStatus(details.map(item => item.status)) : undefined;
         const runCount = new Set(details.flatMap(detail => detail.bindings.map(binding => binding.task_id))).size;
-        let keyMetric = <><strong>{formatMetric(metric?.value, metric?.unit)}</strong>{metric && <small>{metric.label}</small>}</>;
+        let keyMetric = baseline ? null : <><strong>{formatMetric(metric?.value, metric?.unit)}</strong>{metric && <small>{metric.label}</small>}</>;
         if (module.id === 'dataset' && stages.length) {
           const completed = details.filter(item => observationBusinessStatus(item.status) === 'completed').length;
           keyMetric = prep && stages.length > 1 ? <strong>{completed}/{stages.length} 已完成</strong>
@@ -175,20 +268,24 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
           : !overview ? '正在读取模块状态'
           : module.id === 'tracer' || module.id === 'inference' ? `${module.label} 资源接口尚未接入，暂无资源状态`
           : `当前计划没有${stageSubjects[module.id]}阶段`;
-        return <ModuleRow key={module.id} module={module} status={status}
-          expanded={expanded} metric={keyMetric} toggle={toggle}>
-          {details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport, overview, refresh }, index) => {
+        return <ModuleRow key={module.id} module={module} status={status} baseline={baseline}
+          expanded={expanded} metric={keyMetric} toggle={toggle}
+          onIntent={visible && detail && ['dataset', 'train', 'eval'].includes(module.id) ? () => {
+            const {query} = researchSelection(detail.stage, detail.bindings, detail.reports, detail.currentReport);
+            void loadDashboard({client, projectId, query, options, revision: detail.revision}).catch(() => {});
+          } : undefined}>
+          {expanded && (details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport, overview, refresh, revision }, index) => {
             const panel = overview.config.panels.find(item => item.project_node_id === stage.id);
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
-            const Wrapper = details.length > 1 ? 'details' : 'div';
-            return <Wrapper key={`${overview.plan_sequence}:${stage.id}`} {...(details.length > 1 ? {open: index === details.length - 1 || observationBusinessStatus(status) !== 'completed'} : {})}>
-              {details.length > 1 && <summary>{stage.title} · {observationBusinessStatus(status)}</summary>}
+            return <StageDetails key={`${overview.plan_sequence}:${stage.id}`}
+              label={details.length > 1 ? `${stage.title} · ${observationBusinessStatus(status)}` : undefined}
+              initialOpen={index === details.length - 1 || observationBusinessStatus(status) !== 'completed'}>
               {stage.type === 'eval' && <EvaluationTaskProgress snapshot={snapshot} stageId={stage.id} />}
               {evaluationSubmissionBlockers(stage).map(({ reason, steps }) =>
                 <p key={reason} className="observation-error" role="alert">
                   <strong>评测提交受阻</strong>{steps.length > 0 && ` · Checkpoint ${steps.join('、')}`}<br />{reason}
                 </p>)}
-              <ResearchStageDashboard node={stage} {...{bindings, reports, currentReport, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
+              <ResearchStageDashboard node={stage} revision={revision} {...{bindings, reports, currentReport, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
                 onDeliveryRetry={refresh}>
               {sections.map(section => <ObservationFormSection key={`${section.id}:${section.selection}`}
                 section={section} node={stage} status={status} reports={reports} currentReport={currentReport}
@@ -197,10 +294,19 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
               </ResearchStageDashboard>
               <StageReportLinks nodeId={stage.id}
                 links={stageReportLinks(projectId, stage, stageSubjects[module.id], snapshot?.experiment_executions?.filter(run => run.plan_sequence === overview.plan_sequence || (run.plan_sequence == null && !sourceSnapshot?.project?.plan_history?.length)) ?? [], reports, currentReport)} />
-            </Wrapper>;
-          }) : <p role="status" className="rsi-detail-help">{emptyMessage}</p>}
+            </StageDetails>;
+          }) : !baseline && <p role="status" className="rsi-detail-help">{emptyMessage}</p>)}
         </ModuleRow>;
       }}
     </ModuleGrid>
   </div>;
+}
+
+function StageDetails({label, initialOpen, children}: {label?: string; initialOpen: boolean; children: ReactNode}) {
+  const [open, setOpen] = useState(initialOpen);
+  if (!label) return <div>{children}</div>;
+  return <details open={open} onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{label}</summary>
+    {open && children}
+  </details>;
 }

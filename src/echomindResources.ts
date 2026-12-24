@@ -1,7 +1,8 @@
 import { productRequest, type RequestOptions } from './api';
 import { BACKEND_URL } from './config';
 import { PROJECTS_PATH } from './echomindContract';
-import { isRecord, type GraphRun, type PublishedGraph } from './echomindRuntime';
+import { createObservationReads } from './observationReads';
+import { isRecord, type GraphRun, type PublishedGraph, type TrainingPlan, type TrainingStrategy } from './echomindRuntime';
 
 export interface RuntimeResourceHealth {
   status: 'unknown' | 'healthy' | 'unhealthy';
@@ -157,10 +158,12 @@ export interface CollectionSampleSource {
 
 export interface CollectionSimulation {
   simulation_id: string;
+  training_strategy?: TrainingStrategy;
   request_id?: string;
   manual_start?: boolean;
   source?: CollectionSampleSource;
   created_at?: string;
+  updated_at?: string;
   status: 'pending' | 'feeding' | 'waiting_batch' | 'graph_started' | 'succeeded' | 'paused' | 'failed' | 'canceled';
   requested_samples: number;
   completed_samples: number;
@@ -191,9 +194,12 @@ async function readResource<T>(url: string, options: RequestOptions, signal?: Ab
   }
 }
 
+const runtimeSlots = createObservationReads<ProjectRuntimeSlot>();
+
 export async function getRuntimeSlot(projectId: string, options: RequestOptions, signal?: AbortSignal): Promise<ProjectRuntimeSlot | null> {
   try {
-    return await readResource<ProjectRuntimeSlot>(resourcesUrl(projectId, 'runtime-slot'), options, signal);
+    return await runtimeSlots.read(options, projectId,
+      shared => readResource<ProjectRuntimeSlot>(resourcesUrl(projectId, 'runtime-slot'), options, shared), signal);
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Request failed: 404 RuntimeSlot not found:')) return null;
     throw error;
@@ -278,9 +284,17 @@ export interface BatchSampleSelection {
   source_path: string;
   limit: number;
   offset: number;
+  training_strategy?: TrainingStrategy;
 }
 
 export type BatchSampleMode = 'tracer' | 'graph';
+
+export function previewBatchSampleRun(
+  projectId: string, sampleCount: number, strategy: TrainingStrategy, options: RequestOptions, signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({sample_count: String(sampleCount), training_strategy: strategy});
+  return readResource<TrainingPlan>(resourcesUrl(projectId, `batch-sample-runs/preview?${query}`), options, signal);
+}
 
 export function batchSampleRequest(
   selection: BatchSampleSelection, mode: BatchSampleMode, previous: {params: string; id: string} | null,
@@ -299,7 +313,7 @@ export async function startBatchSampleRun(
       method: 'POST', body: JSON.stringify({request_id: requestId, ...selection}),
     }, options);
   }
-  if (mode === undefined && tracer && selection.limit === tracer.batchSize
+  if (mode === undefined && !selection.training_strategy && tracer && selection.limit === tracer.batchSize
     && selection.source_path.replace(/\/+$/, '') === tracer.directory.replace(/\/+$/, '')) {
     return startDemoCollection(projectId, {
       request_id: requestId, image_directory: tracer.directory, offset: selection.offset, limit: selection.limit,
@@ -316,6 +330,12 @@ export function startCollectionSimulation(projectId: string, requestId: string, 
     method: 'POST',
     body: JSON.stringify({request_id: requestId, source, limit, rounds: 1, splits: runBatch ? ['train', 'val'] : ['train'], auto_start_graph_run: runBatch}),
   }, options);
+}
+
+export function sameCollectionPause(previous: CollectionSimulation, current: CollectionSimulation): boolean {
+  return previous.status === 'paused' && current.status === 'paused'
+    && previous.simulation_id === current.simulation_id
+    && previous.updated_at === current.updated_at && previous.error === current.error;
 }
 
 export function collectionSimulationActive(simulation: CollectionSimulation): boolean {

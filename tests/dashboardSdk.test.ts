@@ -70,20 +70,49 @@ test('context-bound reader rejects identity overrides and preserves real metric 
       points:[{key:'custom/score', value:0, source_point_id:'p-1'}], next_cursor:'opaque+=/', truncated:true, gap:false, observation_status:'available'};
     const controller = new AbortController();
     const read = createDashboardReader({client:{
-      dashboardSeries: async (...args:unknown[]) => {calls.push(args); return page;},
+      dashboardSeries: async (...args:unknown[]) => {
+        calls.push(args);
+        if (calls.length === 2) return new Promise(() => {});
+        return page;
+      },
       dashboardState: async () => ({context:{...context, execution_status:'succeeded', report_ready:true}}),
     }, projectId:'project-a', query:{project_node_id:'train-a'}, context, options:{}, signal:controller.signal});
     assert.equal(await read('getMetrics', {keys:['custom/score'], cursor:'opaque+=/'}), page);
     assert.equal((calls[0][2] as {cursor:string}).cursor, 'opaque+=/');
     assert.equal((calls[0][2] as {keys:string[]}).keys[0], 'custom/score');
     assert.equal((calls[0][1] as {run_id:string}).run_id, 'run-a');
-    const signal = calls[0][4] as AbortSignal;
-    controller.abort(); assert.equal(signal.aborted, true);
     for (const method of ['getTask', 'getMetrics', 'getReport']) {
       await assert.rejects(read(method, {run_id:'other-run'}), /当前执行绑定/);
     }
     await assert.rejects(read('getMetrics', {keys:['not-configured']}), /已配置/);
     await assert.rejects(read('getSamples', {}), /暂不提供/);
+    const pending = read('getMetrics', {keys:['custom/score']});
+    const signal = calls[1][4] as AbortSignal;
+    controller.abort();
+    assert.equal(signal.aborted, true);
+    await assert.rejects(pending, {name:'AbortError'});
+  } finally {await server.close();}
+});
+
+test('dynamic training recovers once from an expired cursor without retrying other errors', async () => {
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {createDashboardReader} = await server.ssrLoadModule('/src/dashboardHostSdk.ts');
+    const {ProductApiError} = await server.ssrLoadModule('/src/api.ts');
+    const seen: (string | undefined)[] = [];
+    const read = createDashboardReader({client:{
+      dashboardSeries: async (_id: string, _query: unknown, {cursor}: {cursor?: string}) => {
+        seen.push(cursor);
+        if (cursor === 'expired') throw new ProductApiError(422, 'Invalid or expired observations cursor');
+        if (cursor === 'forbidden') throw new ProductApiError(403, 'forbidden');
+        return {...context, next_cursor:'new', points:[]};
+      },
+    }, projectId:context.project_id, query:{project_node_id:context.project_node_id}, context, options:{}, signal:new AbortController().signal});
+    assert.equal((await read('getMetrics', {cursor:'expired'})).next_cursor, 'new');
+    await read('getMetrics', {cursor:'expired'});
+    await read('getMetrics', {cursor:'new'});
+    await assert.rejects(read('getMetrics', {cursor:'forbidden'}), /forbidden/);
+    assert.deepEqual(seen, ['expired', undefined, undefined, 'new', 'forbidden']);
   } finally {await server.close();}
 });
 
@@ -328,4 +357,63 @@ test('a Train dashboard that omits metric reads cannot replace standard training
   assert.equal(requiresStandardTrainingDetails({...view, template:null}), false);
   assert.equal(requiresStandardTrainingDetails({...view, catalog:{presentation:{current_template:{presentation_issues:[]}}}}), false);
   assert.equal(requiresStandardTrainingDetails({...view, catalog:{presentation:{current_template:{presentation_issues:['report_section_not_detected: Add report details']}}}}), false);
+});
+
+test('dashboard intent shares a read, keeps fresh task context and isolates terminal snapshots', async () => {
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {loadDashboard} = await server.ssrLoadModule('/src/dashboardReads.ts');
+    const {createDashboardReader} = await server.ssrLoadModule('/src/dashboardHostSdk.ts');
+    const binding = {...context, phase:'flywheel', release_id:'v1', graph_run_id:'a', stage_run_id:'s',
+      execution_status:'succeeded', report_ready:true};
+    const calls = {views:0, states:0, series:0, reports:0};
+    const client = {
+      dashboard: async () => {
+        calls.views++;
+        return {context:binding, template:{id:'tpl', project_node_id:'train-a'}};
+      },
+      dashboardState: async () => {calls.states++; return {context:binding};},
+      dashboardSeries: async () => {calls.series++; return {...binding, observation_status:'available', points:[{value:1}]};},
+      dashboardReport: async () => {calls.reports++; return {data:{documents:[{data:{}}]}};},
+    };
+    const target = {client, options:{}, projectId:'project-a', releaseId:'v1',
+      query:{graph_run_id:'a', project_node_id:'train-a', stage_run_id:'s'}};
+    const [view] = await Promise.all([loadDashboard(target), loadDashboard(target)]);
+    const reader = (options = target.options) => createDashboardReader({...target, options, view, context:binding, signal:new AbortController().signal});
+    for (let i = 0; i < 2; i++) {
+      const read = reader();
+      assert.equal(await read('getTask', {}), binding);
+      await read('getMetrics', {});
+      await read('getReport', {});
+    }
+    assert.deepEqual(calls, {views:1, states:0, series:1, reports:1});
+    const refresh = reader();
+    await refresh('getTask', {}); await refresh('getTask', {});
+    await refresh('getMetrics', {}); await refresh('getMetrics', {cursor:'tail'});
+    await refresh('getReport', {}); await refresh('getReport', {});
+    assert.deepEqual(calls, {views:1, states:1, series:2, reports:2});
+    await reader({})('getMetrics', {});
+    await loadDashboard({...target, options:{}});
+    await loadDashboard({...target, revision:'changed'});
+    assert.deepEqual(calls, {views:3, states:1, series:3, reports:2});
+    await assert.rejects(loadDashboard({...target, releaseId:'v2'}), /归属/);
+    await assert.rejects(loadDashboard({...target, query:{...target.query, graph_run_id:'b'}}), /归属/);
+  } finally {await server.close();}
+});
+
+test('published report views keep originals and only supply missing roles to legacy consumers', async () => {
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {reportForTemplate} = await server.ssrLoadModule('/src/dashboardHostSdk.ts');
+    const view = {context:{phase:'flywheel', stage_type:'eval'}, template:{html:'doc.source_role === "quality_report"'}};
+    const original = {role:'primary_report', source_role:'eval_report'};
+    const projection = {role:'primary_report', source_role:'quality_report', derived_from:'eval_report', preservation:'derived'};
+    const report = {data:{documents:[original], projections:[projection]}};
+    assert.deepEqual(reportForTemplate(report, view).data.documents, [original, projection]);
+    assert.deepEqual(report.data.documents, [original]);
+    assert.equal(reportForTemplate(report, {...view, template:{html:'data.projections'}}), report);
+    assert.equal(reportForTemplate(report, {...view, context:{phase:'research', stage_type:'eval'}}), report);
+    report.data.documents.push({...original, source_role:'quality_report'});
+    assert.equal(reportForTemplate(report, view), report);
+  } finally {await server.close();}
 });

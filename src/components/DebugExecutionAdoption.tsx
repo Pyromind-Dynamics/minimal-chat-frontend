@@ -27,7 +27,7 @@ function candidateLabel(candidate: DebugExecutionCandidate): string {
 }
 
 export function DebugExecutionAdoption({
-  client, projectId, requestOptions, disabled, revision, adopted, preferredRunId, onAdopt,
+  client, projectId, requestOptions, disabled, revision, adopted, preferredRunId, onAdopt, onPreview,
 }: {
   client: ProductClient;
   projectId: string;
@@ -37,6 +37,7 @@ export function DebugExecutionAdoption({
   adopted?: DebugExecutionCandidate | null;
   preferredRunId?: string;
   onAdopt: (preview: DebugExecutionAdoptionPreview) => void;
+  onPreview?: (preview: DebugExecutionAdoptionPreview | null) => void;
 }) {
   const section = useRef<HTMLElement>(null);
   const [candidates, setCandidates] = useState<DebugExecutionCandidate[]>([]);
@@ -48,6 +49,12 @@ export function DebugExecutionAdoption({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [reload, setReload] = useState(0);
   const selected = candidates.find(candidate => candidate.run_id === selectedRun);
+
+  useEffect(() => {
+    if (!onPreview || loading || previewLoading || preview?.source.run_id !== selectedRun) return;
+    onPreview(preview);
+    return () => onPreview(null);
+  }, [onPreview, preview, selectedRun, loading, previewLoading]);
 
   useEffect(() => {
     if (!preferredRunId) return;

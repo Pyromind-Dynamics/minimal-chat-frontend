@@ -1,25 +1,37 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { compactModel } from '../flywheelDashboard';
 import type { RequestOptions } from '../api';
 import type { ConversationSnapshot } from '../types';
-import type { ModelEvaluationRecord } from '../echomindOperations';
-import type { CollectionSimulation, ProjectRuntimeSlot } from '../echomindResources';
+import { modelReports, type ModelEvaluationRecord } from '../echomindOperations';
+import { collectionSimulationActive, getRuntimeSlot, type CollectionSimulation, type ProjectRuntimeSlot } from '../echomindResources';
+import { indexPublishedRounds, supportsQuickDebug, type PublicationHistory, type PublicationStep, type ReleaseDraft } from '../echomindPublication';
+import {
+  button, primary, DebugStrategy, DraftResources, PlanSummary, PublicationSteps, PublicationVersions, VersionReview,
+} from './ProjectPublication';
 import type { ProductClient } from '../productClient';
 import { DebugExecutionAdoption } from './DebugExecutionAdoption';
 import { ExecutionPlanConsolidation } from './ExecutionPlanConsolidation';
 import type { CompletedSelection } from '../consolidationProgress';
 import { ProductionFlywheel } from './ProductionFlywheel';
+import { PendingStopNotice } from './PendingStopNotice';
+import { TrainingPlanRows } from './TrainingPlanRows';
 import { LifecycleAction } from './LifecycleAction';
-import { FlywheelRoundSelect } from './FlywheelLineagePanel';
 import type { ProjectLineage } from '../hooks/useProjectLineage';
 import { ProjectReportViewer } from './ProjectReportViewer';
 import { ProjectRuntimeResources } from './ProjectRuntimeResources';
 import { ProjectModelOperations } from './ProjectModelOperations';
 import {
   ACTIVE_GRAPH_RUN_STATUSES,
+  cancellationPending,
+  stopPendingStage,
   collectRunInputs,
+  graphRunKind,
   graphRunStatusLabel,
+  isDirectTrainingGraph,
   pendingArtifactVerificationTask,
   reconcileRunInputs,
+  roundLabel,
   selectProductionRun,
   stageRunStatusLabel,
   type DebugExecutionAdoptionPreview,
@@ -31,6 +43,7 @@ import {
   type PublishedGraph,
   type RuntimeContractUpgradeDraft,
   type TaskRun,
+  type TrainingStrategy,
 } from '../echomindRuntime';
 
 const INPUT_LABELS: Record<string, string> = {
@@ -57,22 +70,10 @@ function needsRuntimeBinding(draft: RuntimeContractUpgradeDraft): boolean {
     || (node.type === 'dataset' && !node.config.dataset_runtime));
 }
 
-export function ProjectRuntimeWorkbench({
-  client,
-  projectId,
-  projectName,
-  requestOptions,
-  onClose,
-  onProjectChanged,
-  onRequestResourceProposal,
-  managerWorkbenchHref,
-  preferredDebugRunId,
-  externalTasks,
-  selection,
-  planSequence,
-  lineage,
-  resourceProposalDisabled = false,
-}: {
+type WorkbenchProps = {
+  headerActions?: HTMLDivElement | null;
+  onProductionVersion?: (version: number | null) => void;
+  onRegisterExit?: (exit: (() => void) | null) => void;
   client: ProductClient;
   projectId: string;
   projectName: string;
@@ -86,8 +87,233 @@ export function ProjectRuntimeWorkbench({
   selection?: CompletedSelection;
   planSequence?: number;
   lineage: ProjectLineage;
+  canSwitchModel?: boolean;
   resourceProposalDisabled?: boolean;
+};
+
+interface InitialWorkspace {
+  project: FullProjectInfo;
+  runs: Promise<GraphRun[] | Error>;
+}
+
+export function ProjectRuntimeWorkbench(props: WorkbenchProps) {
+  const {client, projectId, projectName, requestOptions, onClose} = props;
+  const [initial, setInitial] = useState<InitialWorkspace>();
+  const [history, setHistory] = useState<PublicationHistory>();
+  const {onProductionVersion} = props;
+  useEffect(() => {
+    if (history) onProductionVersion?.(history.active_version);
+  }, [history, onProductionVersion]);
+  const [editing, setEditing] = useState(false);
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    setError('');
+    setHistory(undefined);
+    setEditing(false);
+    const {signal} = controller;
+    const runs = client.listGraphRuns(projectId, requestOptions, signal).catch(cause => new Error(messageOf(cause)));
+    void Promise.all([
+      client.publicationHistory(projectId, requestOptions, signal, {includeRuns: false}),
+      client.getProject(projectId, requestOptions, signal),
+    ]).then(([result, project]) => {
+      if (signal.aborted) return;
+      setInitial({project, runs});
+      setHistory(result);
+    }).catch(cause => {
+      if (!controller.signal.aborted) setError(messageOf(cause));
+    });
+    return () => controller.abort();
+  }, [client, projectId, requestOptions, revision]);
+
+  const scheduled = history?.draft?.scheduled_at;
+  useEffect(() => {
+    if (!scheduled || editing) return;
+    const controller = new AbortController();
+    let timer: number;
+    const refresh = async () => {
+      try {
+        if (!document.hidden) {
+          const next = await client.publicationHistory(projectId, requestOptions, controller.signal, {includeRuns: false});
+          if (controller.signal.aborted) return;
+          if (next.active_version !== history?.active_version || next.draft?.scheduled_at !== scheduled) {
+            setMessage(next.active_version !== history?.active_version ? `版本 V${next.active_version} 已生效。` : '');
+            setRevision(value => value + 1);
+            return;
+          }
+          setError('');
+        }
+      } catch (cause) {
+        if (!controller.signal.aborted) setError(messageOf(cause));
+      }
+      if (!controller.signal.aborted) timer = window.setTimeout(refresh, 12000);
+    };
+    timer = window.setTimeout(refresh, 12000);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [scheduled, editing, client, history?.active_version, projectId, requestOptions]);
+
+  const draft = editing ? history?.draft : null;
+  const options = useMemo(() => draft?.draft_id ? {...requestOptions, draftId: draft.draft_id} : requestOptions,
+    [requestOptions, draft?.draft_id]);
+
+  async function changeDraft(action: 'start' | 'discard', source?: number) {
+    if (!history?.active_version || busy || (scheduled && action === 'start')) return;
+    setBusy(true);
+    setMessage('');
+    setError('');
+    try {
+      if (action === 'start') {
+        if (history.draft && source !== undefined) throw new Error('请先处理已有草稿。');
+        const result = history.draft ?? await client.createPublicationDraft(projectId, history.active_version, source, requestOptions);
+        setHistory({...history, draft: result});
+        setEditing(true);
+      } else if (history.draft) {
+        await client.discardPublicationDraft(projectId, history.draft.draft_id, requestOptions);
+        setMessage(scheduled ? '已取消待发布版本，当前版本保持运行。' : '已放弃草稿，当前生产版本保持不变。');
+        setRevision(value => value + 1);
+      }
+    } catch (cause) {
+      setError(messageOf(cause));
+    } finally { setBusy(false); }
+  }
+
+  if (!history || !initial) return <section aria-label="调试与发布" className="shrink-0 border-b bg-slate-50 p-4 text-xs">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="text-sm font-semibold">调试与发布 · {projectName}</h2>
+      <button type="button" className={button} onClick={onClose}>返回研发</button>
+    </div>
+    <p className="mt-2 text-slate-500">Project {projectId}</p>
+    {error ? <p role="alert" className="mt-2 text-red-800">项目或版本记录读取失败。{error}
+      <button type="button" className={button} onClick={() => setRevision(value => value + 1)}>重试</button></p>
+      : <p role="status" className="mt-2">正在读取版本记录…</p>}
+  </section>;
+
+  return <RuntimeWorkspace {...props} key={draft?.draft_id ?? 'active'} requestOptions={options}
+    initial={initial} history={history} onHistory={setHistory} edit={draft ?? null} productionOptions={requestOptions} changing={busy} draftError={error}
+    publicationNotice={message}
+    onStart={source => void changeDraft('start', source)} onDiscard={() => void changeDraft('discard')}
+    onReturn={notice => {
+      setMessage(notice ?? '');
+      setRevision(value => value + 1);
+      props.lineage?.retry();
+    }} />;
+}
+
+const tabs = {overview: '运行概览', rounds: '飞轮轮次', versions: '版本管理', models: '模型管理', resources: '常驻资源与验收'};
+type Page = keyof typeof tabs;
+
+function initialProgress(key: string, edit: ReleaseDraft | null, preferredRun?: string) {
+  if (edit) return {step: edit.step, summary: edit.summary};
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(key) ?? 'null'); } catch { /* Storage disabled. */ }
+  const step: PublicationStep = preferredRun ? 2 : [1, 2, 3, 4].includes(saved?.step) ? saved.step : 1;
+  return {step, summary: typeof saved?.summary === 'string' ? String(saved.summary).slice(0, 500) : ''};
+}
+
+function RuntimeWorkspace({
+  client,
+  projectId,
+  projectName,
+  requestOptions,
+  onClose,
+  onProjectChanged,
+  onRequestResourceProposal,
+  managerWorkbenchHref,
+  preferredDebugRunId,
+  externalTasks,
+  selection,
+  planSequence,
+  lineage,
+  headerActions, onRegisterExit,
+  canSwitchModel = true,
+  resourceProposalDisabled = false,
+  initial, history, onHistory, edit, productionOptions, changing, draftError, publicationNotice, onStart, onDiscard, onReturn,
+}: WorkbenchProps & {
+  initial: InitialWorkspace; history: PublicationHistory; onHistory: (value: PublicationHistory) => void; edit: ReleaseDraft | null; productionOptions: RequestOptions; changing: boolean;
+  draftError: string; publicationNotice: string; onStart: (source?: number) => void; onDiscard: () => void;
+  onReturn: (notice?: string) => void;
 }) {
+  const [selectedPage, setPage] = useState<Page>('overview');
+  const page = !canSwitchModel && selectedPage === 'models' ? 'overview' : selectedPage;
+  const body = useRef<HTMLDivElement>(null);
+  const formId = useId();
+  const [preview, setPreview] = useState<DebugExecutionAdoptionPreview | null>(null);
+  const [regenerate, setRegenerate] = useState(false);
+  const [planSource, setPlanSource] = useState<PublishedGraph | null>(null);
+  const [sourceError, setSourceError] = useState('');
+  const [resourceSlot, setResourceSlot] = useState<ProjectRuntimeSlot | null>(null);
+  const [debugMode, setDebugMode] = useState<TrainingStrategy>('quick');
+  const [sampleLimit, setSampleLimit] = useState('20');
+  const progressKey = 'echomind-publication:' + JSON.stringify([
+    requestOptions.userId, requestOptions.xCluster, projectId, planSequence,
+  ]);
+  const [progress, setProgress] = useState(() => initialProgress(progressKey, edit, preferredDebugRunId));
+  const [saveStatus, setSaveStatus] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const latestSave = useRef(Promise.resolve(true));
+  const saveTimer = useRef<number | undefined>(undefined);
+  const [publishing, setPublishing] = useState(false);
+
+  function saveProgress(next: typeof progress) {
+    setProgress(next);
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = undefined;
+    setSaveError('');
+    if (!edit) {
+      try {
+        localStorage.setItem(progressKey, JSON.stringify(next));
+        setSaveStatus('已在此浏览器保存进度');
+      } catch { setSaveError('浏览器无法保存草稿进度。'); }
+      return;
+    }
+    setSaveStatus('正在保存…');
+    const save = latestSave.current.then(async () => {
+      try {
+        await client.savePublicationDraft(projectId, {draft_id: edit.draft_id, ...next}, productionOptions);
+        if (latestSave.current === save) setSaveStatus('草稿已保存');
+        return true;
+      } catch (failure) {
+        if (latestSave.current === save) { setSaveError(messageOf(failure)); setSaveStatus(''); }
+        return false;
+      }
+    });
+    latestSave.current = save;
+  }
+
+  function updateSummary(summary: string) {
+    const next = {...progress, summary};
+    if (!edit) return saveProgress(next);
+    setProgress(next);
+    setSaveStatus('正在保存…');
+    window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => saveProgress(next), 450);
+  }
+
+  async function flushProgress() {
+    if (saveTimer.current !== undefined || saveError) saveProgress(progress);
+    return latestSave.current;
+  }
+
+  async function leaveDraft(close: boolean) {
+    if (edit && !await flushProgress()) return;
+    if (close) onClose();
+    else onReturn();
+  }
+
+  useEffect(() => {
+    if (!edit) return;
+    let disposed = false;
+    void client.getPublication(projectId, productionOptions).then(graph => {
+      if (!disposed) {
+        if (graph.release_id !== history.active_release_id) setSourceError('当前线上版本已变化，请返回正式飞轮并刷新。');
+        else setPlanSource(graph);
+      }
+    }).catch(failure => { if (!disposed) setSourceError(messageOf(failure)); });
+    return () => { disposed = true; };
+  }, [client, edit, projectId, productionOptions, history.active_release_id]);
   const generation = useRef(0);
   const runDetailsSection = useRef<HTMLElement>(null);
   const manualActionRevision = useRef(0);
@@ -101,6 +327,7 @@ export function ProjectRuntimeWorkbench({
   const [project, setProject] = useState<FullProjectInfo | null>(null);
   const [publication, setPublication] = useState<PublishedGraph | null>(null);
   const [runs, setRuns] = useState<GraphRun[]>([]);
+  const rounds = useMemo(() => indexPublishedRounds(history.versions, runs), [history.versions, runs]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const historyRunId = lineage?.pin ?? '';
   const [openReportId, setOpenReportId] = useState<string | null>(null);
@@ -130,10 +357,11 @@ export function ProjectRuntimeWorkbench({
     [publication, draft],
   );
   const isFrozen = project?.project.lifecycle === 'frozen';
+  const directTraining = isDirectTrainingGraph(publication?.nodes ?? draft?.nodes);
   const activeRun = runs.find(run => ACTIVE_GRAPH_RUN_STATUSES.has(run.status)) ?? null;
   const consolidationScope = 'echomind-generation:' + JSON.stringify([
     project?.project.owner_user_id, requestOptions.userId, project?.project.cluster, requestOptions.xCluster, projectId,
-    ...(planSequence == null ? [] : [planSequence]),
+    ...(planSequence == null ? [] : [planSequence]), ...(edit ? [edit.draft_id] : []),
   ]);
   const needsBinding = draft !== null && needsRuntimeBinding(draft);
   const adoptedPlanStale = draft?.issues.some(issue => issue.code === 'adopted_debug_execution_stale');
@@ -142,16 +370,47 @@ export function ProjectRuntimeWorkbench({
     validation_project_id: draft.validation_project_id ?? undefined,
   } : null;
   const resourceReleaseId = reviewedContract ? draft?.resource_release_id ?? null : null;
-  const resourcesReady = !!resourceReleaseId && readyResourceReleaseId === resourceReleaseId;
-  const goToResources = () => {
-    const section = document.getElementById('project-runtime-resources');
-    section?.focus({preventScroll: true});
-    section?.scrollIntoView({block: 'start'});
+  const resourcesReady = edit
+    ? resourceSlot?.active_release_id === history.active_release_id && resourceSlot?.status === 'ready'
+    : !!resourceReleaseId && readyResourceReleaseId === resourceReleaseId;
+  const step: PublicationStep = !reviewedContract && !loading && !preferredDebugRunId ? 1
+    : progress.step === 4 && !resourcesReady ? 3 : progress.step;
+  const quickSupported = supportsQuickDebug(draft?.nodes ?? []);
+  const strategy = quickSupported ? debugMode : 'published';
+  const validLimit = strategy !== 'quick' ||
+    (Number.isInteger(Number(sampleLimit)) && Number(sampleLimit) > 0 && Number(sampleLimit) <= 1000);
+  const nextVersion = (history.versions.at(-1)?.version ?? 0) + 1;
+  const disabled = changing || !!busyAction || publishing;
+  useEffect(() => {
+    onRegisterExit?.(() => { if (!disabled) void leaveDraft(true); });
+    return () => onRegisterExit?.(null);
+  });
+
+  const goStep = (target: PublicationStep) => {
+    saveProgress({...progress, step: target});
+    body.current?.scrollTo({top: 0});
+    setNotice(null);
+  };
+  const navigate = (target: Page) => {
+    setPage(target);
+    body.current?.scrollTo({top: 0});
+    setNotice(null);
   };
   const activeRunId = activeRun?.run_id;
   const productionReleaseId = publication?.publication_mode === 'production' ? publication.release_id : undefined;
   const sampling = !!productionReleaseId && samplingReleaseId === productionReleaseId;
   const productionRun = productionReleaseId ? selectProductionRun(runs, productionReleaseId) : undefined;
+  useEffect(() => {
+    if (!productionReleaseId || productionReleaseId === history.active_release_id) return;
+    const controller = new AbortController();
+    void client.publicationHistory(projectId, productionOptions, controller.signal, {includeRuns: false}).then(next => {
+      if (controller.signal.aborted) return;
+      if (next.active_release_id === productionReleaseId) onHistory(next);
+      else setError('生产版本已更新，请重新进入正式飞轮。');
+    }).catch(cause => { if (!controller.signal.aborted) setError(messageOf(cause)); });
+    return () => controller.abort();
+  }, [client, productionReleaseId, history.active_release_id, projectId, productionOptions, onHistory]);
+
   const collectionBeforeRun = collection?.auto_start_graph_run
     && !collection.graph_run_ids.some(id => runs.some(run => run.run_id === id))
     && (!productionRun || (!ACTIVE_GRAPH_RUN_STATUSES.has(productionRun.status)
@@ -167,16 +426,37 @@ export function ProjectRuntimeWorkbench({
   const currentProductionRun = productionRun && ACTIVE_GRAPH_RUN_STATUSES.has(productionRun.status) ? productionRun
     : productionHistory.find(run => run.run_id === lineage?.selectedId) ?? productionRun;
   const flywheelRun = historyRunId ? historicalRun : sampling || collectionBeforeRun ? undefined : currentProductionRun;
+  const scoredRound = lineage.dashboard?.data?.rounds.find(row => row.run_id === flywheelRun?.run_id);
   const flywheelDetail = flywheelRun ? runDetails[flywheelRun.run_id] : undefined;
   useEffect(() => setOpenReportId(null), [flywheelRun?.run_id]);
   const sharedEvidence = lineage?.detail?.run.run_id === flywheelRun?.run_id ? lineage?.detail : null;
   const reportCandidateId = sharedEvidence?.report_candidate_id ?? (flywheelRun && reportCatalog?.reports.find(report =>
     report.run_id === flywheelRun.run_id,
   )?.candidate_id);
+  useEffect(() => {
+    if (!productionReleaseId || (page !== 'overview' && page !== 'versions')) return;
+    const controller = new AbortController();
+    void modelReports(projectId, productionOptions, controller.signal).then(result => {
+      if (!controller.signal.aborted) setReportCatalog({reports: result.candidates, error: '', loading: false});
+    }).catch(failure => {
+      if (!controller.signal.aborted) setReportCatalog({reports: [], error: messageOf(failure), loading: false});
+    });
+    return () => controller.abort();
+  }, [page, productionReleaseId, projectId, productionOptions, productionRun?.status, productionRun?.run_id]);
+
+  useEffect(() => {
+    if (!productionReleaseId || page !== 'overview') return;
+    const controller = new AbortController();
+    void getRuntimeSlot(projectId, productionOptions, controller.signal).then(slot => {
+      if (!controller.signal.aborted) setResourceSlot(slot);
+    }).catch(() => { if (!controller.signal.aborted) setResourceSlot(null); });
+    return () => controller.abort();
+  }, [page, productionReleaseId, projectId, productionOptions]);
+
   const selectedDetail = selectedRunId ? runDetails[selectedRunId] : undefined;
   const runDetail = selectedDetail?.detail;
   const missingSelectedDetail = selectedRunId && selectedRunId !== activeRunId && !selectedDetail ? selectedRunId : null;
-  const missingFlywheelDetail = !historyRunId && flywheelRun && flywheelRun.run_id !== activeRunId && !flywheelDetail
+  const missingFlywheelDetail = page === 'overview' && flywheelRun && flywheelRun.run_id !== activeRunId && !flywheelDetail
     ? flywheelRun.run_id : null;
   const selectedRun = runDetail?.run;
   const debugRunToAdopt = draft?.adopted_debug_run?.run_id
@@ -213,7 +493,9 @@ export function ProjectRuntimeWorkbench({
     });
   }, [client, projectId, requestOptions, runs, lineage]);
 
-  const loadProject = useCallback(async (nextProject: FullProjectInfo, epoch = generation.current, preserveRunContext = false) => {
+  const loadProject = useCallback(async (
+    nextProject: FullProjectInfo, epoch = generation.current, preserveRunContext = false, initialRuns?: InitialWorkspace['runs'],
+  ) => {
     const id = nextProject.project.project_id;
     const frozen = nextProject.project.lifecycle === 'frozen';
     if (generation.current !== epoch) return;
@@ -228,13 +510,21 @@ export function ProjectRuntimeWorkbench({
       if (generation.current !== epoch) return;
       setDraft(nextDraft);
       setPublication(nextPublication);
-      setRunInputs(current => reconcileRunInputs(nextPublication?.nodes ?? nextDraft?.nodes ?? [], preserveRunContext ? current : {}));
+      setRunInputs(current => {
+        const values = preserveRunContext ? current : {};
+        if (nextPublication && isDirectTrainingGraph(nextPublication.nodes)) {
+          return reconcileRunInputs(nextPublication.nodes, {source_batch: '', ...values});
+        }
+        return reconcileRunInputs(nextPublication?.nodes ?? nextDraft?.nodes ?? [], values);
+      });
     };
     const loadHistory = async () => {
-      const nextRuns = await client.listGraphRuns(id, requestOptions);
+      const nextRuns = await (initialRuns ?? client.listGraphRuns(id, requestOptions));
+      if (nextRuns instanceof Error) throw nextRuns;
       if (generation.current !== epoch) return;
       setRuns(nextRuns);
-      const firstRun = nextRuns.find(run => ACTIVE_GRAPH_RUN_STATUSES.has(run.status)) ?? nextRuns[0];
+      const selectable = frozen ? nextRuns : nextRuns.filter(run => run.execution_mode === 'debug');
+      const firstRun = selectable.find(run => ACTIVE_GRAPH_RUN_STATUSES.has(run.status)) ?? selectable[0];
       setSelectedRunId(current => preserveRunContext && nextRuns.some(run => run.run_id === current)
         ? current : firstRun?.run_id ?? null);
     };
@@ -265,8 +555,9 @@ export function ProjectRuntimeWorkbench({
     setCollection(null);
     setSamplingReleaseId(null);
     void (async () => {
-      const project = await client.getProject(projectId, requestOptions);
-      if (generation.current === epoch) await loadProject(project, epoch);
+      const opening = !edit && cleanupRevision === 0 ? initial : undefined;
+      const project = edit?.project ?? opening?.project ?? await client.getProject(projectId, requestOptions);
+      if (generation.current === epoch) await loadProject(project, epoch, false, opening?.runs);
     })().catch(failure => {
       if (generation.current === epoch) setError(messageOf(failure));
     }).finally(() => {
@@ -275,7 +566,7 @@ export function ProjectRuntimeWorkbench({
     return () => {
       generation.current += 1;
     };
-  }, [client, loadProject, projectId, requestOptions, cleanupRevision]);
+  }, [client, loadProject, projectId, requestOptions, cleanupRevision, edit, initial]);
   const cleanup = project && {client, options: requestOptions, conversationId: project.project.conversation_id,
     onDone: () => {
       lineage.selectRun('');
@@ -332,6 +623,7 @@ export function ProjectRuntimeWorkbench({
         setRuns(current => current.map(
           run => run.run_id === detail.run.run_id ? detail.run : run,
         ));
+        if (edit && detail.run.execution_mode === 'published') return;
         const task = pendingArtifactVerificationTask(detail);
         const previous = artifactVerification.current;
         if (!task || (previous?.runId === activeRunId && (
@@ -363,6 +655,7 @@ export function ProjectRuntimeWorkbench({
     };
   }, [
     activeRunId,
+    edit,
     busyAction,
     client,
     projectId,
@@ -421,28 +714,43 @@ export function ProjectRuntimeWorkbench({
     const adopted = await client.adoptDebugExecution(projectId, preview, requestOptions);
     setDraft(adopted);
     setRunInputs(current => reconcileRunInputs(adopted.nodes, current, true));
-    setNotice(`已采用调试 ${preview.source.run_id.slice(0, 8)} 的执行方案。接下来搭建 Inference 和 Tracer。`);
-    if (adopted.resource_release_id) window.requestAnimationFrame(goToResources);
+    if (adopted.resource_release_id || edit) goStep(3);
+    setNotice(`已采用调试 ${preview.source.run_id.slice(0, 8)} 的执行方案。`);
   });
 
-  const publishProject = () => runAction('publish', async () => {
-    if (!reviewedContract || !resourcesReady) return;
-    await client.publishProject(projectId, requestOptions, reviewedContract);
-    await loadProject(await client.getProject(projectId, requestOptions));
+  const canSchedule = !!edit && activeRun?.execution_mode === 'published';
+  const publishProject = (summary: string) => runAction('publish', async () => {
+    if (!reviewedContract || !resourcesReady || (activeRun && !canSchedule) || publishing || !await flushProgress()) return;
+    setPublishing(true);
+    try {
+      const review = {...reviewedContract, summary, expected_base_version: edit?.base_version};
+      if (canSchedule) {
+        await client.schedulePublication(projectId, review, requestOptions);
+        onReturn(`V${nextVersion} 已进入待发布状态，当前轮次仍使用原版本。`);
+        return;
+      }
+      await client.publishProject(projectId, requestOptions, review);
+    } catch (failure) {
+      setPublishing(false);
+      throw failure;
+    }
+    try { localStorage.removeItem(progressKey); } catch { /* Storage disabled. */ }
+    onReturn(`版本 V${nextVersion} 已发布。可前往常驻资源与验收，验证真实采集链路。`);
     await onProjectChanged();
-    setNotice('当前 Project 已发布。');
   });
 
   const startRun = () => runAction('start-run', async () => {
-    if (!isFrozen && !reviewedContract) return;
+    if (!isFrozen && (!reviewedContract || !validLimit)) return;
     const missing = runInputDefinitions.filter(input => !(runInputs[input.name] ?? '').trim());
     if (missing.length) {
-      throw new Error(`请填写运行输入：${missing.map(input => inputLabel(input.name)).join('、')}`);
+      throw new Error(`请填写运行输入：${missing.map(input => inputLabel(input.name, directTraining)).join('、')}`);
     }
     const requestId = crypto.randomUUID();
     const inputs = Object.fromEntries(runInputDefinitions.map(input => [input.name, runInputs[input.name].trim()]));
     const run = reviewedContract
-      ? await client.startDebugGraphRun(projectId, requestId, inputs, reviewedContract, requestOptions)
+      ? await client.startDebugGraphRun(projectId, requestId, inputs, strategy === 'quick'
+        ? {...reviewedContract, training_strategy: 'quick', sample_limit: Number(sampleLimit)}
+        : {...reviewedContract, training_strategy: 'published'}, requestOptions)
       : await client.startGraphRun(projectId, requestId, inputs, requestOptions);
     await loadRunDetail(run.run_id);
     setRuns(await client.listGraphRuns(projectId, requestOptions));
@@ -478,11 +786,29 @@ export function ProjectRuntimeWorkbench({
     setNotice('已使用本轮原输入重试失败节点。');
   });
 
-  const cancelRun = () => runAction('cancel', async () => {
-    if (!runDetail) return;
-    await client.cancelGraphRun(projectId, runDetail.run.run_id, requestOptions);
-    await loadRunDetail(runDetail.run.run_id);
-    setRuns(await client.listGraphRuns(projectId, requestOptions));
+  const cancelRun = (target: GraphRun) => runAction('cancel', async () => {
+    const id = target.run_id;
+    if (id !== activeRunId || target.project_id !== projectId) {
+      throw new Error('当前轮次已变更，请刷新后确认。');
+    }
+    body.current?.scrollTo({top: 0});
+    const result = await client.cancelGraphRun(projectId, id, requestOptions);
+    if (result.run_id !== id || result.project_id !== projectId) {
+      throw new Error('返回的停止结果与本轮不符，请刷新查看。');
+    }
+    setRuns(current => current.map(run => run.run_id === id ? result : run));
+    setRunDetails(current => {
+      const next = {...current};
+      delete next[id];
+      return next;
+    });
+    lineage.retry();
+    const label = target.execution_mode === 'debug' ? '本次调试' : `第 ${target.round_no} 轮`;
+    if (result.status === 'canceled') setNotice(`${label}已停止，执行记录已保留。`);
+    else if (cancellationPending(result)) return;
+    else if (result.status === 'paused') setError(`${label}已暂停，平台尚未确认所有任务都已停止。请核对任务状态后重试停止。`);
+    else if (ACTIVE_GRAPH_RUN_STATUSES.has(result.status)) setError(`${label}尚未停止，请核对平台任务状态。`);
+    else setNotice(`${label}已结束，最终状态为「${graphRunStatusLabel(result.status)}」。`);
   });
 
   const requestRepair = (reviseInvalidProposal = false) => runAction('request-repair', async () => {
@@ -510,6 +836,8 @@ export function ProjectRuntimeWorkbench({
   });
 
   const openRunRecord = (runId: string) => {
+    if (productionHistory.some(run => run.run_id === runId) && runId !== lineage?.selectedId) lineage?.selectRun?.(runId);
+    navigate('rounds');
     setSelectedRunId(runId);
     if (runDetails[runId]?.error) {
       setRunDetails(current => {
@@ -518,55 +846,152 @@ export function ProjectRuntimeWorkbench({
         return next;
       });
     }
-    runDetailsSection.current?.focus({preventScroll: true});
-    runDetailsSection.current?.scrollIntoView({block: 'start'});
+    window.requestAnimationFrame(() => runDetailsSection.current?.focus({preventScroll: true}));
   };
 
-  return <section aria-label="调试与发布" className="flex max-h-[62vh] min-h-[420px] shrink-0 flex-col border-b-4 border-slate-300 bg-slate-100">
-    <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="rounded bg-emerald-700 px-2 py-1 text-xs font-semibold text-white">Runtime</span>
-        <div className="min-w-0">
-          <h2 className="truncate font-semibold">调试与发布 · {projectName}</h2>
-          <p className="mt-0.5 truncate font-mono text-[10px] text-slate-500">Project {projectId}</p>
+  const currentVersion = flywheelRun && rounds.byRun.get(flywheelRun.run_id);
+  const versionOf = (run: GraphRun) => {
+    const version = rounds.byRun.get(run.run_id);
+    return version ? `V${version} · ` : '';
+  };
+  const blockReason = activeRun && !canSchedule ? '当前仍有运行，请等待本轮结束后再发布。'
+    : edit && !planSource ? sourceError || '正在读取当前生产配置…'
+      : !reviewedContract ? '请先完成执行方案校验。' : saveError;
+  const productionTab = isFrozen && !!publication;
+  const inResources = productionTab ? page === 'resources' : !!draft && step === 3;
+  const keepCollection = isFrozen && (sampling || !!(collectionBeforeRun && collectionSimulationActive(collectionBeforeRun)));
+  const showRuns = productionTab ? page === 'rounds' : !!draft && step === 2;
+  const runHistory = runs.filter(run => productionTab || run.execution_mode === 'debug');
+  const readyToPublish = !disabled && !loading && resourcesReady && saveStatus !== '正在保存…';
+  const matchingDebug = !activeRun && preview && !preview.changes.length && preview.source.source_project_id === projectId
+    && selectedRun?.execution_mode === 'debug' && selectedRun.status === 'succeeded' && selectedRun.run_id === preview.source.run_id
+    ? preview : null;
+
+  const modelUri = resourceSlot?.serving_inference?.model_uri;
+  const utilities = <nav className="fw-nav" aria-label="正式飞轮">
+    <button type="button" aria-current={page === 'versions' ? 'page' : undefined} onClick={() => navigate('versions')}>版本记录</button>
+    <button type="button" aria-current={page === 'resources' ? 'page' : undefined} onClick={() => navigate('resources')}>运行配置</button>
+  </nav>;
+  const overview = productionTab && page === 'overview';
+
+  return <section aria-label="调试与发布" data-overview={overview || undefined} className="fw-workbench flex min-h-0 min-w-0 flex-1 flex-col bg-slate-50">
+    {productionTab && (headerActions ? createPortal(utilities, headerActions) : utilities)}
+    <header className="fw-heading">
+      {productionTab ? <>
+        {!overview && <button type="button" className="fw-link" onClick={() => navigate('overview')}>运行概览</button>}
+        <h2>{overview ? '正式飞轮' : tabs[page]}</h2>
+        {overview && <>
+          <span className="fw-live">已发布{!headerActions && history.active_version ? ' V' + history.active_version : ''}</span>
+          <div className="fw-model">
+            <span title={modelUri ?? undefined}>线上模型 <b>{compactModel(modelUri)}</b></span>
+            <button type="button" disabled={!canSwitchModel} title={canSwitchModel ? undefined : '只读会话无法切换模型'}
+              onClick={() => navigate('models')}>切换模型</button>
+          </div>
+        </>}
+        <div className="fw-actions">
+          {overview && history.draft?.scheduled_at && <button type="button" className={button}
+            onClick={() => navigate('versions')}>V{nextVersion} 待生效</button>}
+          {overview && history.draft && !history.draft.scheduled_at && <button type="button" className="fw-link"
+            disabled={disabled} onClick={() => onStart()}>继续编辑 V{nextVersion}</button>}
+          {page === 'versions' && !history.draft && !!history.active_version && <button type="button" disabled={disabled}
+            className={primary} onClick={() => onStart()}>发布新版本</button>}
+          {overview && (flywheelRun && flywheelRun.run_id === activeRunId
+            ? <StopRunButton key={flywheelRun.run_id} run={flywheelRun} busy={disabled} onStop={cancelRun} />
+            : activeRun && activeRun.execution_mode === 'published'
+              ? <button type="button" className={button} onClick={() => lineage.selectRun('')}>返回进行中的第 {activeRun.round_no} 轮</button>
+              : <button type="button" className="fw-primary" onClick={() => navigate('resources')}>采集验收</button>)}
         </div>
-      </div>
-      <div className="flex items-center gap-2">
-        <span className="rounded-full border bg-slate-50 px-2 py-1 text-[10px] text-slate-600">{isFrozen ? 'PublishedGraph' : 'WorkingGraph · development'}</span>
-        <button type="button" onClick={onClose} className="rounded border bg-white px-3 py-1 text-xs text-slate-700">返回阶段工作台</button>
-      </div>
+      </> : <>
+        <h2>{edit ? `V${nextVersion} 草稿 · 当前线上 V${edit.base_version}` : `调试与发布 · V${nextVersion} 草稿`}</h2>
+        {!headerActions && <span className="truncate" title={projectName}>{projectName}</span>}
+        {edit && <button type="button" className={button} disabled={disabled}
+          onClick={() => void leaveDraft(false)}>返回正式飞轮</button>}
+      </>}
+      {(!headerActions || (!productionTab && !edit)) && <button type="button" className={button}
+        disabled={disabled} onClick={() => void leaveDraft(true)}>返回研发</button>}
     </header>
+    {!productionTab && draft && <PublicationSteps current={step} canReview={!!reviewedContract} ready={resourcesReady}
+      busy={disabled} onChange={goStep} />}
 
-    <div className="min-h-0 flex-1 overflow-y-auto p-4">
-      {error && <div role="alert" className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error}</div>}
-      {notice && <div role="status" className="mt-3 rounded border border-emerald-200 bg-white px-3 py-2 text-xs text-emerald-800">{notice}</div>}
-      {loading && <p role="status" className="mt-3 text-sm text-slate-500">正在读取执行方案与运行记录…</p>}
-      {contractError && <div role="alert" className="mt-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">执行方案读取失败。{contractError}</div>}
-
-      {project && <div className="grid gap-4 xl:grid-cols-[minmax(0,1.15fr)_minmax(340px,0.85fr)]">
+    <div ref={body} className="fw-body min-h-0 flex-1 space-y-3 overflow-y-auto px-3 pb-4 sm:px-5">
+      {history.draft?.schedule_error && <p role="alert" className="text-xs text-amber-800">待发布版本检查未通过。{history.draft.schedule_error}</p>}
+      {(error || draftError) && <div role="alert" className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{error || draftError}</div>}
+      {busyAction === 'cancel' && <p role="status" className="rounded border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+        已请求停止，正在等待平台确认…
+      </p>}
+      {busyAction !== 'cancel' && (notice || publicationNotice) && <div role="status" className="rounded border border-emerald-200 bg-white px-3 py-2 text-xs text-emerald-800">{notice || publicationNotice}</div>}
+      {loading && <p role="status" className="text-sm text-slate-500">正在读取执行方案与运行记录…</p>}
+      {contractError && <div role="alert" className="rounded border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">
+        执行方案读取失败。{contractError}
+        <button type="button" className={button} onClick={() => setCleanupRevision(count => count + 1)}>重试</button>
+      </div>}
+      {saveError && <div role="alert" className="text-xs text-red-800">草稿保存失败。{saveError}
+        <button type="button" className={button} onClick={() => saveProgress(progress)}>重试</button></div>}
+      {productionTab && page === 'versions' && runHistoryError && <p role="alert" className="text-xs text-red-800">
+        无法关联版本和飞轮轮次。{runHistoryError}
+        <button type="button" className={button} onClick={() => setCleanupRevision(count => count + 1)}>重试</button>
+      </p>}
+      {productionTab && page === 'versions' && reportCatalog?.error && <p role="status" className="text-xs text-amber-800">
+        评测结果暂时无法读取。{reportCatalog.error}
+      </p>}
+      {project && <div className="flex min-w-0 flex-col gap-3">
+        {productionTab && page === 'overview' && <>
         {productionReleaseId && <ProductionFlywheel run={flywheelRun} detail={flywheelDetail?.detail}
+          graph={!flywheelRun || flywheelRun.release_id === productionReleaseId ? publication ?? undefined : undefined}
+          summary={scoredRound} progressSource={{client, projectId, options: productionOptions}}
+          roundPicker={flywheelRun && (productionHistory.length > 1 || historyRunId) &&
+            <select aria-label="切换飞轮轮次" className="fw-picker" value={historyRunId}
+              onChange={event => lineage.selectRun(event.target.value)}>
+              <option value="">{historyRunId ? '跟随当前进度' : roundLabel(flywheelRun)}</option>
+              {productionHistory.filter(item => historyRunId || item.run_id !== flywheelRun.run_id)
+                .sort((a, b) => b.round_no - a.round_no).map(item =>
+                  <option key={item.run_id} value={item.run_id}>{roundLabel(item)}</option>)}
+            </select>}
+          onInspect={node => node === 'inference' && canSwitchModel ? navigate('models') : lineage.inspectStage?.(node)}
+          directTraining={directTraining && (!flywheelRun || flywheelRun.release_id === productionReleaseId)}
           lineageDetail={sharedEvidence ?? undefined} detailError={flywheelDetail?.error ?? lineage.error ?? undefined} sampling={sampling && !historyRunId} simulation={historyRunId || sampling ? null : collectionBeforeRun}
           actions={<>
-            <FlywheelRoundSelect lineage={lineage} />
-            {cleanup && flywheelRun && <LifecycleAction key={flywheelRun.run_id} control={cleanup}
-              kind="flywheel" target={flywheelRun.run_id} label={`飞轮第${flywheelRun.round_no}轮`} />}
-            {flywheelRun && (reportCandidateId
-              ? <button type="button" onClick={() => setOpenReportId(reportCandidateId)} className="rounded border border-slate-300 px-2.5 py-1.5 text-xs text-blue-700">查看评测报告</button>
-              : <span className="text-xs text-slate-500">{!reportCatalog || reportCatalog.loading ? '正在读取报告列表…'
-                : reportCatalog.error ? '报告列表读取失败' : '本轮暂无评测报告'}</span>)}
+            {currentVersion && currentVersion !== history.active_version && <span className="text-xs text-blue-800">本轮版本 V{currentVersion}</span>}
+            {flywheelRun && reportCandidateId &&
+              <button type="button" onClick={() => setOpenReportId(reportCandidateId)} className="fw-link">查看评测报告</button>}
+            {flywheelRun && !reportCandidateId && !!scoredRound?.evaluations.length &&
+              <button type="button" onClick={() => lineage.inspectStage?.('evaluator')} className="fw-link">评测详情</button>}
           </>}
+          roundMenu={flywheelRun && flywheelRun.run_id !== activeRunId && cleanup &&
+            <LifecycleAction key={flywheelRun.run_id} control={cleanup}
+              kind="flywheel" target={flywheelRun.run_id} label={`飞轮第${flywheelRun.round_no}轮`} />}
           report={reportCandidateId && openReportId === reportCandidateId && <ProjectReportViewer
             readOnly={!!historicalRun} key={reportCandidateId} projectId={projectId} candidateId={reportCandidateId}
             provider={sharedEvidence?.report_provider ?? reportCatalog?.reports.find(report => report.candidate_id === reportCandidateId)?.provider}
             requestOptions={requestOptions} onClose={() => setOpenReportId(null)} />}
           onOpenRun={() => flywheelRun && openRunRecord(flywheelRun.run_id)} />}
-        {draft && <section aria-label="Runtime Contract" className="min-w-0 rounded-lg border bg-white p-4">
+          <div className="flex flex-wrap items-start gap-4 px-1 text-xs">
+            <button className="fw-link" type="button" onClick={() => navigate('rounds')}>飞轮轮次</button>
+            {publication && <details className="min-w-0 flex-1">
+              <summary className="cursor-pointer text-slate-600">当前执行方案与发布详情</summary>
+              <PlanSummary graph={publication} />
+              <dl className="mt-2 space-y-2">
+                <InfoRow label="发布快照" value={publication.release_id} mono />
+                <InfoRow label="发布模式" value={publication.publication_mode} />
+                {project.project.source_project_id && <InfoRow label="源 Project" value={project.project.source_project_id} mono />}
+              </dl>
+              {!productionReleaseId && <button type="button" disabled={disabled || !!activeRun} onClick={() => void reopenProject()} className={button}>重开开发态</button>}
+            </details>}
+          </div>
+        </>}
+        {productionTab && page === 'versions' && <PublicationVersions history={history} rounds={rounds} client={client}
+          projectId={projectId} options={productionOptions} runs={runs} reports={reportCatalog?.reports ?? []}
+          disabled={disabled} onStart={onStart} onDiscard={onDiscard} onRun={openRunRecord} />}
+
+        {draft && step === 1 && <section aria-label="执行方案" className="min-w-0 rounded-lg border bg-white p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
-              <h3 className="text-sm font-semibold">执行契约审阅</h3>
-              <p className="mt-1 text-xs text-slate-500">先确定执行方案，再搭建常驻资源。资源就绪后可以正式发布。</p>
+              <h3 className="text-sm font-semibold">{reviewedContract ? '确认执行方案' : '准备执行方案'}</h3>
+              <p className="mt-1 text-xs text-slate-500">{edit
+                ? `基于 V${edit.source_version} 创建，更新草稿不会影响正式飞轮。`
+                : '复用已验证的研发任务，运行时绑定本轮输入数据。'}</p>
             </div>
-            <button type="button" disabled={busyAction !== null} onClick={() => void reviewRecipe(draft.validation_project_id ?? undefined)} className="rounded border px-2.5 py-1.5 text-xs disabled:opacity-50">重新检查</button>
+            <button type="button" disabled={disabled} onClick={() => void reviewRecipe(draft.validation_project_id ?? undefined)} className={button}>重新检查</button>
           </div>
           {!draft.adopted_debug_run && !!draft.validation_candidates?.length && <label className="mt-3 block text-xs text-slate-600">
             <span className="font-medium">执行方案</span>
@@ -576,89 +1001,116 @@ export function ProjectRuntimeWorkbench({
             </select>
           </label>}
           {draft.adopted_debug_run && <p className="mt-3 rounded bg-emerald-50 p-2 text-xs text-emerald-900">{adoptedPlanStale ? '执行方案需要重新审阅。上次采用的调试' : '当前执行方案来自调试'} <code>{draft.adopted_debug_run.run_id.slice(0, 8)}</code></p>}
-          <p className="mt-2 break-all font-mono text-[10px] text-slate-500">{draft.content_sha256}</p>
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
-            {draft.nodes.map(node => <NodeContractCard key={node.id} node={node} />)}
-          </div>
-          <IssueList title="阻塞项" issues={draft.issues} empty="没有阻塞项" />
-          <AssumptionList draft={draft} />
-          {project && !isFrozen && <ExecutionPlanConsolidation key={consolidationScope} storageKey={consolidationScope} client={client}
+          <PlanSummary graph={draft} />
+          <details className="mt-3 text-xs text-slate-600">
+            <summary className="cursor-pointer font-medium">查看节点输入、输出与校验记录</summary>
+            <p className="mt-2 break-all font-mono text-[10px] text-slate-500">{draft.content_sha256}</p>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
+              {draft.nodes.map(node => <NodeContractCard key={node.id} node={node} />)}
+            </div>
+            <AssumptionList draft={draft} />
+          </details>
+          {!!draft.issues.length && <IssueList title="阻塞项" issues={draft.issues} empty="没有阻塞项" />}
+          <details className="mt-3 text-xs" open={!reviewedContract || regenerate}
+            onToggle={event => { if (reviewedContract) setRegenerate(event.currentTarget.open); }}>
+            <summary className="cursor-pointer font-medium text-blue-800">{reviewedContract ? '从研发成果重新生成' : '生成与校验'}</summary>
+          {!isFrozen && (!reviewedContract || regenerate) && <ExecutionPlanConsolidation key={consolidationScope} storageKey={consolidationScope} client={client}
+            directTraining={isDirectTrainingGraph(project.graph.nodes)}
             selection={needsBinding && !draft.validation_project_id ? selection : undefined}
             projectId={projectId} options={requestOptions} externalTasks={externalTasks} disabled={!!busyAction || !!activeRun}
             onApply={async nextProject => {
               await loadProject(nextProject);
-              await onProjectChanged();
-              setNotice('执行方案已应用到当前 Project。可以开始调试，或继续搭建常驻资源。');
+              if (!edit) await onProjectChanged();
+              setRegenerate(false);
+              setNotice('执行方案已应用到草稿，可以开始调试。');
             }}
             renderDraft={candidate => <div className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
               {candidate.nodes.map(node => <NodeContractCard key={node.id} node={node} />)}
             </div>} />}
-          <DebugExecutionAdoption client={client} projectId={projectId} requestOptions={requestOptions}
-            disabled={busyAction !== null || activeRun !== null}
-            revision={`${draft.content_sha256}:${runs.find(run => run.status === 'succeeded' && run.execution_mode === 'debug')?.run_id ?? ''}`}
-            adopted={adoptedPlanStale ? null : draft.adopted_debug_run} preferredRunId={preferredDebugRunId}
-            onAdopt={preview => void adoptDebugExecution(preview)} />
-          {resourceReleaseId && !resourcesReady && <button type="button" onClick={goToResources} className="mt-4 rounded border border-blue-200 px-3 py-2 text-xs font-medium text-blue-800">下一步：搭建常驻资源</button>}
+          </details>
         </section>}
-
-        {publication && <section aria-label="当前发布版本" className="rounded-lg border bg-white p-4">
-          <h3 className="text-sm font-semibold">当前发布版本</h3>
-          <dl className="mt-3 grid gap-2 text-xs">
-            <InfoRow label="Active Release" value={publication.release_id} mono />
-            <InfoRow label="发布模式" value={publication.publication_mode} />
-            {publication.adopted_debug_run && <InfoRow label="来源调试" value={publication.adopted_debug_run.run_id} mono />}
-            {project.project.source_project_id && <InfoRow label="源 Project" value={project.project.source_project_id} mono />}
-          </dl>
-          <div className="mt-3 flex flex-wrap justify-end gap-2">
-            <button type="button" disabled={busyAction !== null || activeRun !== null} onClick={() => void reopenProject()} className="rounded border px-3 py-2 text-xs disabled:opacity-40">重开开发态</button>
-          </div>
-        </section>}
-
-        <section ref={runDetailsSection} tabIndex={-1} aria-label="GraphRun 执行" className="rounded-lg border bg-white p-4">
-          <h3 className="text-sm font-semibold">运行与产物</h3>
+        {showRuns && <section ref={runDetailsSection} tabIndex={-1} aria-label="GraphRun 执行" className="rounded-lg border bg-white p-4">
+          <h3 className="text-sm font-semibold">{productionTab ? '运行与产物' : '调试验证'}</h3>
+          {!productionTab && <DebugStrategy quickSupported={quickSupported} strategy={strategy} setStrategy={setDebugMode}
+            limit={sampleLimit} setLimit={setSampleLimit} disabled={disabled || !!activeRun} />}
+          {!productionTab && !validLimit && <p className="mt-2 text-xs text-red-800">请输入 1 至 1000 的整数。</p>}
           {runHistoryError && <p role="alert" className="mt-2 text-xs text-red-800">运行记录读取失败。{runHistoryError}</p>}
           <div className="mt-3 grid gap-2">
             {runInputDefinitions.map(input => <label key={input.name} className="block">
               <span className="mb-1 flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
-                <span>{inputLabel(input.name)} <span className="font-normal text-slate-400">{input.usedBy.join(' · ')}</span></span>
+                <span>{inputLabel(input.name, directTraining)} <span className="font-normal text-slate-400">{input.usedBy.join(' · ')}</span></span>
                 <span className="font-mono text-[10px] text-slate-400">{input.artifactType}</span>
               </span>
-              <input disabled={busyAction !== null} value={runInputs[input.name] ?? ''} onChange={event => setRunInputs(current => ({...current, [input.name]: event.target.value}))} placeholder={input.defaultValue || input.name} className="w-full rounded border px-3 py-2 font-mono text-xs outline-none focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-500" />
+              <input disabled={busyAction !== null} value={runInputs[input.name] ?? ''} onChange={event => setRunInputs(current => ({...current, [input.name]: event.target.value}))}
+                placeholder={directTraining && input.name === 'source_batch' ? '/workspace/batch.jsonl' : input.defaultValue || input.name}
+                className="w-full rounded border px-3 py-2 font-mono text-xs outline-none focus:border-blue-500 disabled:bg-slate-50 disabled:text-slate-500" />
             </label>)}
           </div>
           <div className="mt-3 flex flex-wrap justify-between gap-2">
-            <select aria-label="GraphRun 历史" value={selectedRunId ?? ''} onChange={event => { const runId = event.target.value; if (runId) void runAction('load-run', () => loadRunDetail(runId)); }} className="min-w-0 flex-1 rounded border bg-white px-2 py-2 text-xs">
-              <option value="">执行历史 {runs.length ? `(${runs.length})` : ''}</option>
-              {runs.map(run => <option key={run.run_id} value={run.run_id}>{run.execution_mode === 'debug' ? '调试' : '生产运行'} {run.round_no} · {graphRunStatusLabel(run.status)} · {run.run_id.slice(0, 8)}</option>)}
+            <select aria-label="GraphRun 历史" value={runHistory.some(item => item.run_id === selectedRunId) ? selectedRunId ?? '' : ''} onChange={event => { const runId = event.target.value; if (runId) void runAction('load-run', () => loadRunDetail(runId)); }} className="min-w-0 flex-1 rounded border bg-white px-2 py-2 text-xs">
+              <option value="">执行历史 {runHistory.length ? `(${runHistory.length})` : ''}</option>
+              {runHistory.map(run => <option key={run.run_id} value={run.run_id}>{versionOf(run)}{graphRunKind(run)} {run.round_no} · {graphRunStatusLabel(run.status)} · {run.run_id.slice(0, 8)}</option>)}
             </select>
-            <button type="button" disabled={busyAction !== null || activeRun !== null || (!isFrozen && !reviewedContract)} onClick={() => void startRun()} className="rounded bg-blue-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-40" title={activeRun ? `当前存在活跃 Run：${activeRun.run_id}` : undefined}>{busyAction === 'start-run' ? '正在启动…' : isFrozen ? '开始新一轮' : '开始调试'}</button>
+            <button type="button" disabled={busyAction !== null || activeRun !== null || (!isFrozen && (!reviewedContract || !validLimit))} onClick={() => void startRun()} className="rounded bg-blue-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-40" title={activeRun ? `当前存在活跃 Run：${activeRun.run_id}` : undefined}>{busyAction === 'start-run' ? '正在启动…' : isFrozen ? '开始新一轮' : '开始调试'}</button>
           </div>
           {selectedDetail?.error && <p role="status" className="mt-2 text-xs text-slate-600">节点状态读取失败。{selectedDetail.error}</p>}
-          {runDetail && <RunDetail detail={runDetail} busy={busyAction !== null} onAdvance={() => void advanceRun()} onPause={() => void pauseRun()} onResume={() => void resumeRun()} onRetry={() => void retryRun()} onCancel={() => void cancelRun()} onRepair={() => void requestRepair()} repairing={repairingRunId !== null} repairProposal={repairProposal} repairError={repairError} onRefreshRepair={() => setRepairRefresh(count => count + 1)} onReviseRepair={() => void requestRepair(true)} onRepairDebug={() => void startRepairDebug()} />}
-        </section>
+          {runDetail && (productionTab || runDetail.run.execution_mode === 'debug') && <RunDetail detail={runDetail} busy={busyAction !== null} onAdvance={() => void advanceRun()} onPause={() => void pauseRun()} onResume={() => void resumeRun()} onRetry={() => void retryRun()} onCancel={cancelRun} onRepair={() => void requestRepair()} repairing={repairingRunId !== null} repairProposal={repairProposal} repairError={repairError} onRefreshRepair={() => setRepairRefresh(count => count + 1)} onReviseRepair={() => void requestRepair(true)} onRepairDebug={() => void startRepairDebug()} />}
+          {draft && <>
+          <DebugExecutionAdoption client={client} projectId={projectId} requestOptions={requestOptions}
+            disabled={busyAction !== null || activeRun !== null}
+            revision={`${draft.content_sha256}:${runs.find(run => run.status === 'succeeded' && run.execution_mode === 'debug')?.run_id ?? ''}`}
+            adopted={adoptedPlanStale ? null : draft.adopted_debug_run} preferredRunId={preferredDebugRunId}
+            onPreview={setPreview} onAdopt={selected => void adoptDebugExecution(selected)} />
+            <p className="mt-2 text-xs text-slate-500">可复用通过的调试记录，或沿用已校验的方案继续准备资源。</p>
+          </>}
+        </section>}
+        {edit && inResources && <DraftResources projectId={projectId} options={productionOptions}
+          releaseId={history.active_release_id} onSlot={setResourceSlot} />}
+        {productionTab && inResources && activeRun?.execution_mode === 'published' && <>
+          <PendingStopNotice run={activeRun} detail={runDetails[activeRun.run_id]?.detail} />
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-white p-3 text-xs">
+            <span>第 {activeRun.round_no} 轮 · {graphRunKind(activeRun)} · {graphRunStatusLabel(activeRun.status)}</span>
+            <StopRunButton key={activeRun.run_id} run={activeRun} busy={disabled} onStop={cancelRun} />
+          </div></>}
+        {!edit && (inResources || keepCollection) && <div hidden={!inResources}>
         <ProjectRuntimeResources key={publication?.release_id ?? resourceReleaseId ?? 'unconfigured'}
           projectId={projectId} requestOptions={requestOptions} published={publication} stagingReleaseId={resourceReleaseId} canRunCollectionBatch graphRunActive={!!activeRun}
           verifiedServingSlot={verifiedServingSlot}
-          onResourcesReady={setReadyResourceReleaseId} onRequestResourceProposal={onRequestResourceProposal} resourceProposalDisabled={resourceProposalDisabled}
+          onSlot={setResourceSlot} onResourcesReady={setReadyResourceReleaseId} onRequestResourceProposal={onRequestResourceProposal} resourceProposalDisabled={resourceProposalDisabled}
           onCollectionChanged={setCollection} onSamplingChanged={pending => {
             if (pending && lineage?.pin) lineage.selectRun('');
             setSamplingReleaseId(pending ? productionReleaseId ?? null : null);
           }}
           managerWorkbenchHref={debugRunToAdopt || !loading ? managerWorkbenchHref?.(debugRunToAdopt) : undefined}
           onGraphRunStarted={refreshStartedRun} />
-        <ProjectModelOperations key={projectId}
+        </div>}
+        {productionTab && page === 'models' && <ProjectModelOperations key={projectId}
           offline={cleanup && <LifecycleAction kind="offline" control={cleanup} label="项目下线" target={projectId} />}
-          projectId={projectId} requestOptions={requestOptions} publication={publication}
-          onReportsChanged={onReportsChanged} onVerifiedServingSlot={setVerifiedServingSlot} onOpenRun={openRunRecord} />
-        {draft && <section aria-label="正式发布" className="min-w-0 rounded-lg border bg-white p-4">
-          <h3 className="text-sm font-semibold">正式发布</h3>
-          <p className="mt-2 text-xs text-slate-600">{resourcesReady ? 'Inference 和 Tracer 已就绪。发布后可运行一轮采集验收。' : 'Inference 和 Tracer 通过健康检查后，才可以发布。'}</p>
-          <button type="button" disabled={busyAction !== null || activeRun !== null || !resourcesReady} onClick={() => void publishProject()} className="mt-3 rounded bg-emerald-700 px-3 py-2 text-xs font-medium text-white disabled:cursor-not-allowed disabled:opacity-40">
-            {busyAction === 'publish' ? '正在发布…' : '发布此方案'}
-          </button>
-        </section>}
+          projectId={projectId} requestOptions={requestOptions} publication={publication} rounds={lineage.dashboard?.data?.rounds}
+          onReportsChanged={onReportsChanged} onVerifiedServingSlot={setVerifiedServingSlot} onOpenRun={openRunRecord} />}
+        {draft && step === 4 && <VersionReview formId={formId} version={nextVersion} active={planSource} source={edit} draft={draft}
+          scheduledRound={canSchedule ? activeRun?.round_no : undefined} slot={resourceSlot} summary={progress.summary} onSummary={updateSummary}
+          ready={readyToPublish} blocked={blockReason}
+          onPublish={summary => void publishProject(summary)} />}
       </div>}
     </div>
+    {draft && <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-white px-4 py-2">
+      <span role="status" className="min-w-0 text-xs text-slate-600">{step === 1 && !reviewedContract ? '先生成并采用执行方案'
+        : step === 3 && !resourcesReady ? '等待当前资源就绪' : saveStatus || (edit ? '草稿已保存' : '首次发布')}</span>
+      <div className="flex flex-wrap items-center gap-2">
+        {step > 1 && <button type="button" className={button} disabled={disabled} onClick={() => goStep((step - 1) as PublicationStep)}>上一步</button>}
+        {step < 4 && <button type="button" className={primary}
+          disabled={disabled || !reviewedContract || (step === 3 && !resourcesReady)}
+          onClick={() => step === 2 && matchingDebug ? void adoptDebugExecution(matchingDebug) : goStep((step + 1) as PublicationStep)}>
+          {step === 1 ? '下一步 · 调试验证' : step === 2 ? matchingDebug ? '采用本次调试并准备资源'
+            : draft.adopted_debug_run ? '下一步 · 常驻资源' : '按当前方案准备资源' : '下一步 · 版本发布'}
+        </button>}
+        {step === 4 && <button type="submit" className={primary} form={formId} disabled={!readyToPublish || !!blockReason}>
+          {publishing ? '正在提交…' : canSchedule ? `确认本轮结束后发布 V${nextVersion}`
+            : edit && edit.base_version !== edit.source_version ? `确认恢复并发布 V${nextVersion}` : `确认发布 V${nextVersion}`}
+        </button>}
+      </div>
+    </footer>}
   </section>;
 }
 
@@ -673,6 +1125,33 @@ function NodeContractCard({ node }: { node: RuntimeContractUpgradeDraft['nodes']
       {Object.keys(node.outputs).map(name => <div key={name} className="flex min-w-0 gap-1.5"><dt className="shrink-0 text-emerald-600">输出</dt><dd className="min-w-0 break-all text-slate-600">{name}</dd></div>)}
     </dl>
   </article>;
+}
+
+function StopRunButton({run, busy, onStop}: {
+  run: GraphRun; busy: boolean; onStop: (target: GraphRun) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const debug = run.execution_mode === 'debug';
+  const retry = cancellationPending(run);
+  const label = debug ? '本次调试' : `第 ${run.round_no} 轮`;
+  return <>
+    <button type="button" disabled={busy} onClick={() => dialog.current?.showModal()}
+      className="rounded border border-red-300 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-40">
+      {retry ? '重试停止' : debug ? '停止调试' : '停止本轮'}
+    </button>
+    <dialog ref={dialog} className="echomind-delete-dialog text-left" aria-label={`停止${label}`}>
+      <h2>确认停止{label}？</h2>
+      <p className="mb-2 text-slate-500">{graphRunKind(run)} · {graphRunStatusLabel(run.status)} · {run.run_id.slice(0, 8)}</p>
+      <p>将请求取消本轮尚未完成的平台任务。停止后不能恢复本轮，执行记录会保留。线上模型和常驻资源继续运行。</p>
+      <footer>
+        <button type="button" onClick={() => dialog.current?.close()}>返回</button>
+        <button type="button" disabled={busy} onClick={() => {
+          dialog.current?.close();
+          onStop(run);
+        }}>确认停止</button>
+      </footer>
+    </dialog>
+  </>;
 }
 
 export function RunDetail({
@@ -697,7 +1176,7 @@ export function RunDetail({
   onPause: () => void;
   onResume: () => void;
   onRetry: () => void;
-  onCancel: () => void;
+  onCancel: (run: GraphRun) => void;
   onRepair: () => void;
   repairing: boolean;
   repairProposal: GraphRepairProposal | null;
@@ -708,23 +1187,24 @@ export function RunDetail({
 }) {
   const run = detail.run;
   const active = ACTIVE_GRAPH_RUN_STATUSES.has(run.status);
-  const canRetry = run.status === 'paused'
-    && Boolean(run.failure)
+  const canResume = run.status === 'paused' && !cancellationPending(run);
+  const canRetry = canResume && Boolean(run.failure)
     && detail.stage_runs.some(stage => stage.status === 'failed');
   return <div className="mt-4 border-t pt-3">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div>
-        <p className="text-xs font-semibold">{run.execution_mode === 'debug' ? '调试' : '生产运行'} {run.round_no} · {graphRunStatusLabel(run.status)}</p>
+        <p className="text-xs font-semibold">{graphRunKind(run)} {run.round_no} · {graphRunStatusLabel(run.status)}</p>
+        <TrainingPlanRows run={run} />
         <p className="mt-1 break-all font-mono text-[10px] text-slate-500">{run.run_id}</p>
         {run.outcome && run.promotion_result?.reason !== 'finalizer_not_configured' && <p className="mt-1 text-[11px] text-slate-500">Outcome · {run.outcome}</p>}
       </div>
       <div className="flex flex-wrap gap-2">
         {active && run.status !== 'paused' && <button type="button" disabled={busy} onClick={onAdvance} className="rounded border px-2.5 py-1.5 text-[11px] disabled:opacity-40">继续推进</button>}
         {active && run.status !== 'paused' && <button type="button" disabled={busy} onClick={onPause} className="rounded border px-2.5 py-1.5 text-[11px] disabled:opacity-40">暂停</button>}
-        {run.status === 'paused' && <button type="button" disabled={busy} onClick={onResume} className="rounded border px-2.5 py-1.5 text-[11px] disabled:opacity-40">恢复</button>}
+        {canResume && <button type="button" disabled={busy} onClick={onResume} className="rounded border px-2.5 py-1.5 text-[11px] disabled:opacity-40">恢复</button>}
         {canRetry && <button type="button" disabled={busy} onClick={onRetry} className="rounded bg-amber-600 px-2.5 py-1.5 text-[11px] font-medium text-white disabled:opacity-40">按原输入重试</button>}
         {canRetry && run.execution_mode === 'debug' && !repairing && <button type="button" disabled={busy} onClick={onRepair} className="rounded border border-indigo-200 px-2.5 py-1.5 text-[11px] font-medium text-indigo-700 disabled:opacity-40">交给 Agent 修复</button>}
-        {active && <button type="button" disabled={busy} onClick={onCancel} className="rounded border border-red-200 px-2.5 py-1.5 text-[11px] text-red-700 disabled:opacity-40">取消</button>}
+        {active && <StopRunButton key={run.run_id} run={run} busy={busy} onStop={onCancel} />}
       </div>
     </div>
     {run.training_base && <dl aria-label="本轮训练基模" className="mt-3 space-y-1 rounded border bg-slate-50 p-3 text-xs">
@@ -733,7 +1213,8 @@ export function RunDetail({
       {run.training_base.deployment_id && <InfoRow label="部署记录" value={run.training_base.deployment_id} mono />}
       {run.training_base.candidate_id && <InfoRow label="候选模型" value={run.training_base.candidate_id} mono />}
     </dl>}
-    {run.failure && <p role="alert" className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">{run.failure.category}: {run.failure.message}</p>}
+    {cancellationPending(run) ? <PendingStopNotice run={run} detail={detail} />
+      : run.failure && <p role="alert" className="mt-2 rounded border border-red-200 bg-red-50 p-2 text-[11px] text-red-800">{run.failure.category}: {run.failure.message}</p>}
     {repairing && <div className="mt-2 rounded border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
       {repairError ? <>
         <p role="alert">{repairError}</p>
@@ -754,8 +1235,10 @@ export function RunDetail({
             <span className={`rounded px-2 py-0.5 text-[10px] ${stageStatusClass(stage.status)}`}>{stageRunStatusLabel(stage.status)}</span>
           </div>
         </div>
-        <p className="mt-1 text-slate-600">{stage.message}</p>
-        {stage.error && <p className="mt-1 text-red-700">{stage.error}</p>}
+        {!stopPendingStage(run, stage) && <>
+          <p className="mt-1 text-slate-600">{stage.message}</p>
+          {stage.error && <p className="mt-1 text-red-700">{stage.error}</p>}
+        </>}
         {!!stage.input_refs.length && <RefList label="输入" refs={stage.input_refs} />}
         {!!stage.output_refs.length && <RefList label="输出" refs={stage.output_refs.map(ref => typeof ref.metadata.source_uri === 'string' ? ref.metadata.source_uri : ref.uri)} />}
         {!!stage.task_runs.length && <ul aria-label="平台任务" className="mt-1 space-y-1 text-[10px] text-slate-600">
@@ -802,7 +1285,8 @@ function bindingLabel(kind: string, nodeId?: string | null, port?: string | null
   return `固定值 · ${name ?? kind}`;
 }
 
-function inputLabel(name: string): string {
+function inputLabel(name: string, directTraining: boolean): string {
+  if (directTraining && name === 'source_batch') return '本轮训练 JSONL 文件 (source_batch)';
   return INPUT_LABELS[name] ? `${INPUT_LABELS[name]} (${name})` : name;
 }
 

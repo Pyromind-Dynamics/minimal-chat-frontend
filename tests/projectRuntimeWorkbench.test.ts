@@ -114,7 +114,7 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
       onClose: () => {},
       onProjectChanged: () => {},
     }));
-    assert.match(html, /WorkingGraph · development/);
+    assert.match(html, /正在读取版本记录/);
     assert.match(html, /调试与发布 · PCB AVI/);
     assert.match(html, /Project source-project/);
     const { ExecutionPlanConsolidation, DatasetReplayPolicy } = await server.ssrLoadModule('/src/components/ExecutionPlanConsolidation.tsx');
@@ -130,6 +130,13 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
     assert.doesNotMatch(consolidation, /让 Agent 生成执行方案/);
     assert.doesNotMatch(consolidation, /确认采用执行方案/);
     assert.doesNotMatch(consolidation, /type="checkbox"|发布后让新开的 Train 轮次使用/);
+    const direct = renderToStaticMarkup(createElement(ExecutionPlanConsolidation, {
+      client: {}, projectId: 'source-project', options: {}, disabled: false, directTraining: true,
+      onApply: async () => {}, renderDraft: () => null,
+    }));
+    assert.doesNotMatch(direct, /Dataset/);
+    assert.match(direct, /Train · 待验证.*Eval · 待验证/s);
+    assert.equal(direct.match(/inputMode="numeric"/gi)?.length, 2);
 
     const policy = (replay: Record<string, unknown>) => renderToStaticMarkup(createElement(DatasetReplayPolicy, {replay}));
     const fixed = policy({batch_label_source: 'dataset', fixed_validation_path: '/workspace/train-val.jsonl', source_kinds: ['image_directory', 'record_directory']});
@@ -191,6 +198,15 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
       },
     }, ...nodes.slice(1)];
     assert.equal(collectRunInputs(platformNodes)[0].defaultValue, '/workspace/datasets/raw');
+    const directNodes = [{id: 'fit', type: 'train', inputs: {
+      train_dataset: {binding: {kind: 'run_input', name: 'source_batch'}, artifact_type: 'dataset.messages.train'},
+    }, config: {runtime_input_defaults: {source_batch: '/workspace/train.jsonl'}}}, {id: 'check', type: 'evaluator', inputs: {}, config: {}}];
+    const {isDirectTrainingGraph} = await server.ssrLoadModule('/src/echomindRuntime.ts');
+    assert.equal(isDirectTrainingGraph(directNodes), true);
+    assert.equal(isDirectTrainingGraph([...platformNodes, ...directNodes]), false);
+    assert.deepEqual(reconcileRunInputs(directNodes, {}), {source_batch: '/workspace/train.jsonl'});
+    assert.deepEqual(reconcileRunInputs(directNodes, {source_batch: ''}), {source_batch: ''});
+    assert.deepEqual(reconcileRunInputs(directNodes, {source_batch: '/workspace/next.jsonl'}), {source_batch: '/workspace/next.jsonl'});
     const inputs = collectRunInputs(nodes);
     assert.deepEqual(inputs, [{
       name: 'data',
@@ -249,6 +265,21 @@ test('runtime workbench explains runtime binding and derives repeatable run inpu
   }
 });
 
+test('batch estimates show per-batch work and the total across sealed Tracer batches', async () => {
+  const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
+    server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {BatchTrainingEstimate} = await server.ssrLoadModule('/src/components/BatchSampleCollection.tsx');
+    const plan = {training_strategy: 'quick', algorithm: 'GRPO', sample_count: 20, steps: 10, save_steps: 10, checkpoints: 1, filtered: false};
+    const multi = renderToStaticMarkup(createElement(BatchTrainingEstimate, {plan, batches: 2}));
+    assert.match(multi, /每批预估 · GRPO · 20 条 · 10 步 · 1 个 checkpoint/);
+    assert.match(multi, /共 2 批，预计训练 20 步，评测 2 个 checkpoint/);
+    const full = renderToStaticMarkup(createElement(BatchTrainingEstimate, {batches: 1,
+      plan: {...plan, training_strategy: 'published', steps: 960, save_steps: 120, checkpoints: 8}}));
+    assert.match(full, /本次预估 · GRPO · 20 条 · 960 步 · 每 120 步保存 · 8 个 checkpoint/);
+  } finally { await server.close(); }
+});
+
 test('production flywheel keeps the active release and shows live and final stage states', async () => {
   const server = await createServer({
     define: {'window.location.host': JSON.stringify('localhost:5173')},
@@ -268,6 +299,11 @@ test('production flywheel keeps the active release and shows live and final stag
     assert.match(renderCollection({...prepared, status: 'feeding', completed_samples: 2}), /已采集 2\/5 条 · 正在采样/);
     assert.doesNotMatch(renderCollection(prepared), /<form|采集并运行一轮/);
     const sampling = renderToStaticMarkup(createElement(ProductionFlywheel, {sampling: true, simulation: null, onOpenRun: () => {}}));
+    const directForm = renderToStaticMarkup(createElement(BatchSampleCollection, {
+      sourcePath: '', batchSize: 5, directTraining: true, disabled: false, onStart: () => assert.fail('render must not submit'),
+    }));
+    assert.match(directForm, /Train 直接读取所选批次，Eval 沿用固定验证集/);
+    assert.doesNotMatch(directForm, /Dataset/);
     assert.match(sampling, /aria-current="step".*轨迹采集.*正在采集/);
     assert.match(sampling, /<progress(?![^>]*value=)[^>]*aria-label="轨迹采集进度"/);
     assert.doesNotMatch(sampling, /已采集|采集完成|0\/5/);
@@ -279,14 +315,18 @@ test('production flywheel keeps the active release and shows live and final stag
     assert.match(form, /name="limit"[^>]*value="5"/);
     assert.match(form, /name="first_group"[^>]*value="1"/);
     assert.match(form, /<option value="tracer" selected="">Tracer JSONL采集<\/option>/);
-    assert.match(form, /<option value="graph">直接调试Graph<\/option>/);
+    assert.match(form, /<option value="graph">直接运行已发布流程（跳过采集）<\/option>/);
+    assert.match(form, /<option value="quick" selected="">快速验收（推荐）<\/option>/);
+    assert.match(form, /<option value="published">完整复现发布配置<\/option>/);
+    assert.match(form, /正在预估训练量.*验收模型不能上线/);
     assert.match(form, /单个 JSONL 文件/);
     assert.match(form, /每批 5 条，采集条数须为整批的倍数/);
     assert.match(form, /system_prompt.*user_prompt.*images.*gt/);
     assert.match(form, /images 可选，gt 必填/);
     assert.match(form, /无需填写 Eval/);
     assert.match(form, /采集并运行一轮/);
-    assert.doesNotMatch(form, /\s(?:readonly|disabled)=|name="(?:eval|validation_dataset)"/i);
+    assert.doesNotMatch(form, /<(?:fieldset|input|select)\b[^>]*\s(?:readonly|disabled)=|name="(?:eval|validation_dataset)"/i);
+    assert.match(form, /<button type="submit" disabled=""/);
     const jsonlForm = renderToStaticMarkup(createElement(BatchSampleCollection, {
       sourcePath: '/workspace/samples.jsonl', batchSize: 5, disabled: false, onStart: () => assert.fail('render must not submit'),
     }));
@@ -350,7 +390,28 @@ test('production flywheel keeps the active release and shows live and final stag
       onOpenRun: () => {},
     }));
 
+    const {PendingStopNotice} = await server.ssrLoadModule('/src/components/PendingStopNotice.tsx');
+    const pending = (facts: Record<string, unknown>, detailRun = run) => renderToStaticMarkup(createElement(PendingStopNotice, {
+      run: {...run, status:'paused', failure: {category:'canceled', details: {cancellation_pending:true, ...facts},
+        message:'Platform cancellation could not be confirmed.'}},
+      detail: {...detail, run: detailRun},
+    }));
+    assert.match(pending({}), /停止待确认.*1078/);
+    assert.doesNotMatch(pending({}, {...run, run_id:'other'}), /1078|1077|1075/);
+    const structured = pending({pending_tasks:[
+      {node_id:'train', task_id:'5001', reason:'waiting'},
+      {node_id:'eval', task_id:'5002', reason:'unconfirmed'},
+    ]});
+    assert.match(structured, /5001.*停止请求已提交.*等待平台确认.*5002.*暂时无法确认停止结果/);
+    assert.doesNotMatch(structured, /1078|1077|1075|Platform cancellation/);
+
     const live = render();
+    const directFlywheel = renderToStaticMarkup(createElement(ProductionFlywheel, {
+      run, detail: {...detail, stage_runs: detail.stage_runs.filter(stage => stage.node_type !== 'dataset')},
+      simulation: null, directTraining: true, onOpenRun: () => {},
+    }));
+    assert.doesNotMatch(directFlywheel, /Dataset/);
+    assert.match(directFlywheel, /已完成 1\/2 个执行节点/);
     const cards = live.match(/<li\b[^>]*>[\s\S]*?<\/li>/g) ?? [];
     assert.equal(cards.length, 5);
     assert.match(cards[0], /轨迹采集.*已封批.*batch-00000000/);
@@ -359,6 +420,19 @@ test('production flywheel keeps the active release and shows live and final stag
     assert.match(cards[3], /aria-current="step".*Eval.*平台执行中.*平台任务 1078/);
     assert.match(live, /已完成 2\/3 个执行节点 · Eval 平台执行中 · 平台任务 1078/);
     assert.doesNotMatch(live, /以前的失败/);
+
+    const withReports = renderToStaticMarkup(createElement(ProductionFlywheel, {
+      run, detail, simulation: null, onOpenRun: () => {},
+      summary: {
+        collection_count: 18, evaluations: [{eval_run_id: 9, task_id: '2165', workflow_id: '550', step: 8}],
+        evaluation_progress: [{step: 8, status: 'completed', task_id: '2165', workflow_id: '550'},
+          {step: 16, status: 'running', task_id: '2166', workflow_id: '551'}],
+      },
+    }));
+    assert.match(withReports, /已采集 18 条/);
+    assert.match(withReports, /class="fw-id">平台任务 1078、2165、2166/);
+    assert.match(withReports, /工作流 550、551.*已评 1 个检查点.*评测中 step 16/);
+    assert.match(withReports, /checkpoint-8.*评测 #9/);
 
     const evaluation = detail.stage_runs[2];
     const activeTask = evaluation.task_runs[0];
@@ -403,6 +477,13 @@ test('production flywheel keeps the active release and shows live and final stag
     }));
     assert.match(historical(run.run_id), /采集完成.*5\/5 条/);
     assert.doesNotMatch(historical('another-run'), /采集完成/);
+    run.training_strategy = 'quick';
+    run.training_plans = {train: {training_strategy: 'quick', algorithm: 'GRPO', sample_count: 20, steps: 10, save_steps: 10, checkpoints: 1, filtered: false}};
+    run.outcome = 'candidate_recorded';
+    const quick = render();
+    assert.match(quick, /第 3 轮 · 快速验收.*GRPO · 20 条 · 10 步 · 1 个 checkpoint/);
+    assert.match(quick, /验收完成.*验收模型不能上线/);
+    assert.doesNotMatch(quick, /选择是否上线/);
   } finally {
     await server.close();
   }

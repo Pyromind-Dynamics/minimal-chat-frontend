@@ -121,6 +121,20 @@ export interface DebugExecutionAdoptionPreview {
 export type ConsolidationStage = 'dataset' | 'train' | 'eval';
 export type ConsolidationTaskIds = Partial<Record<ConsolidationStage, string>>;
 
+export function isDirectTrainingGraph(nodes: readonly Pick<ProjectNode, 'type'>[] | undefined): boolean {
+  return nodes?.length === 2 && nodes.some(node => node.type === 'train')
+    && nodes.some(node => node.type === 'evaluator' || node.type === 'eval');
+}
+
+interface ConsolidationEvidence {
+  task_id: string; definition_sha256: string; source?: string;
+  native_evaluation?: {
+    project_id: string; conversation_id: string; plan_sequence: number; task_id: string;
+    training_task_id: string; training_attempt: number; run_id: number; model_uri: string;
+    config: {kind: string; step: number};
+  } | null;
+}
+
 export interface DatasetReplayEvidence {
   batch_label_source?: 'dataset' | 'collection' | null;
   batch_validation_source?: 'none' | 'batch' | 'fixed' | null;
@@ -133,14 +147,13 @@ export interface DatasetReplayEvidence {
 export interface ConsolidationReview {
   context: {
     project_id?: string;
-    evidence: Record<ConsolidationStage, {
-      task_id: string; definition_sha256: string; source?: string;
-      native_evaluation?: {
-        project_id: string; conversation_id: string; plan_sequence: number; task_id: string;
-        training_task_id: string; training_attempt: number; run_id: number; model_uri: string;
-        config: {kind: string; step: number};
-      } | null;
-    }> & {conversation_id?: string};
+    evidence: {
+      conversation_id?: string;
+      dataset?: ConsolidationEvidence | null;
+      direct_training_data?: {splits: {train: string}} | null;
+      train: ConsolidationEvidence;
+      eval: ConsolidationEvidence;
+    };
     evidence_sha256: string;
     source_batch?: string;
     image_directory?: string;
@@ -415,6 +428,28 @@ export interface StageRun {
   finished_at?: string | null;
 }
 
+export type TrainingStrategy = 'quick' | 'published';
+
+export interface TrainingPlan {
+  training_strategy: TrainingStrategy;
+  sample_count: number;
+  algorithm: string;
+  steps: number | null;
+  save_steps: number | null;
+  checkpoints: number | null;
+  filtered: boolean;
+}
+
+export function trainingPlanSummary(plan: TrainingPlan): string {
+  return [
+    plan.algorithm,
+    `${plan.sample_count} 条`,
+    plan.steps != null ? `${plan.steps} 步` : '按发布配置训练',
+    plan.save_steps != null && plan.save_steps !== plan.steps && `每 ${plan.save_steps} 步保存`,
+    plan.checkpoints != null && `${plan.checkpoints} 个 checkpoint`,
+  ].filter(Boolean).join(' · ');
+}
+
 export interface GraphRun {
   schema_version: number;
   run_id: string;
@@ -425,6 +460,8 @@ export interface GraphRun {
   request_id: string;
   trigger: 'manual' | 'tracer_batch';
   execution_mode?: 'debug' | 'published';
+  training_strategy?: TrainingStrategy;
+  training_plans?: Record<string, TrainingPlan>;
   source_tracer_resource_id?: string | null;
   source_batch_id?: string | null;
   training_base?: {
@@ -457,6 +494,17 @@ export interface GraphRunDetail {
   run: GraphRun;
   stage_runs: StageRun[];
   task_runs: TaskRun[];
+}
+
+export function cancellationPending(run: GraphRun) {
+  const failure = run.failure;
+  return run.status === 'paused' && failure?.category === 'canceled'
+    && (failure.details?.cancellation_pending === true || failure.message.startsWith('Platform cancellation could not be confirmed:'));
+}
+
+export function stopPendingStage(run: GraphRun, stage: StageRun) {
+  return cancellationPending(run) && (run.current_stage_ids.includes(stage.run_id)
+    || stage.node_id === run.failure?.details?.node_id || stage.message === run.failure?.message || stage.error === run.failure?.message);
 }
 
 export function pendingArtifactVerificationTask(detail: GraphRunDetail): TaskRun | undefined {
@@ -502,6 +550,15 @@ export const ACTIVE_GRAPH_RUN_STATUSES = new Set<GraphRunStatus>([
 export function selectProductionRun(runs: GraphRun[], releaseId: string): GraphRun | undefined {
   const production = runs.filter(run => run.execution_mode !== 'debug' && run.release_id === releaseId);
   return production.find(run => ACTIVE_GRAPH_RUN_STATUSES.has(run.status)) ?? production[0];
+}
+
+export function graphRunKind(run: GraphRun): string {
+  if (run.training_strategy === 'quick') return '快速验收';
+  return run.execution_mode === 'debug' ? '调试' : '生产运行';
+}
+
+export function roundLabel(run: Pick<GraphRun, 'round_no' | 'training_strategy'>): string {
+  return `第 ${run.round_no} 轮${run.training_strategy === 'quick' ? ' · 快速验收' : ''}`;
 }
 
 export function collectRunInputs(nodes: ProjectNode[]): RunInputDefinition[] {

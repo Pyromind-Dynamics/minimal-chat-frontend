@@ -28,7 +28,28 @@ test('Project model operations preserve evaluation and manual deployment boundar
     server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom',
   });
   try {
-    const {comparable, rankCandidates, deployable} = await server.ssrLoadModule('/src/echomindOperations.ts');
+    const {comparable, rankCandidates, candidateRanking, deployable} = await server.ssrLoadModule('/src/echomindOperations.ts');
+
+    await t.test('ranking uses the selected group and its frozen round rather than a different publication', () => {
+      const records = [
+        candidate({metrics: {recall: 0.75, distance: 0, unavailable: NaN}}),
+        candidate({comparison_group: 'other', metrics: {other_score: 4}}),
+        candidate({report_status: 'invalid', metrics: {invalid: 9}}),
+      ];
+      const rounds = [
+        {run_id: 'run-b', round_no: 7, dashboard_metrics: [{key: 'recall', primary: true, direction: 'maximize'}]},
+        {run_id: 'run-a', round_no: 2, dashboard_metrics: [
+          {key: 'recall', primary: false, direction: 'maximize'}, {key: 'distance', primary: true, direction: 'minimize'},
+        ]},
+      ];
+      const publication = {release_id: 'release-b', promotion_policy: {metric: 'recall', direction: 'maximize'}};
+      const ranking = (preferred?: string) => candidateRanking(records, 'verified-group', rounds, publication, preferred);
+      assert.deepEqual(ranking('other_score'), {metrics: ['recall', 'distance'], metric: 'distance', direction: 'minimize'});
+      assert.equal(ranking('recall').direction, 'maximize');
+      assert.equal(candidateRanking(records, 'verified-group', [], publication).direction, null);
+      assert.equal(candidateRanking(records, 'verified-group', [], {...publication, release_id: 'release-a'}).direction, 'maximize');
+      assert.deepEqual(candidateRanking(records, 'unknown', [], null).metrics, []);
+    });
 
     await t.test('comparison needs the same Project and verified evaluation fingerprints', () => {
       const original = candidate();
@@ -75,6 +96,7 @@ test('Project model operations preserve evaluation and manual deployment boundar
         metrics_uri: '/workspace/reports/metrics.json', metrics: {score: 0.1, delta: -0.2},
         comparison_group: null, dataset_sha256: null, evaluation_config_sha256: null});
       assert.equal(deployable(native), true);
+      assert.equal(deployable({...native, training_strategy: 'quick'}), false);
       assert.equal(comparable(native, native), false);
       assert.equal(deployable({...native, evaluation_status: 'validated'}), false);
       assert.equal(deployable({...native, execution_mode: 'debug'}), false);
@@ -95,6 +117,9 @@ test('Project model operations preserve evaluation and manual deployment boundar
       assert.match(html, /不代表模型上线标准/);
       assert.doesNotMatch(html, /<button[^>]* disabled=""[^>]*>在模型切换中选择/);
       assert.match(render(candidate({execution_mode: 'debug'})), /<button[^>]* disabled=""[^>]*>在模型切换中选择/);
+      const quick = render(candidate({training_strategy: 'quick'}));
+      assert.match(quick, /快速验收.*读取评测报告.*模型不能上线/);
+      assert.doesNotMatch(quick, /在模型切换中选择/);
       assert.match(render(candidate({report_status: 'invalid'})), /<button[^>]* disabled=""[^>]*>在模型切换中选择/);
     });
 

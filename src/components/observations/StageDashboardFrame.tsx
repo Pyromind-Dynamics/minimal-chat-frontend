@@ -1,16 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { RequestOptions } from '../../api';
-import { dashboardQueryString, requiresStandardTrainingDetails, type DashboardAuthoringJob, type DashboardQuery, type DashboardView } from '../../dashboardContract';
+import { dashboardQueryString, requiresStandardTrainingDetails, type DashboardAuthoringJob, type DashboardView } from '../../dashboardContract';
+import { cachedDashboard, loadDashboard, missingSourceWithReceipt, type DashboardTarget } from '../../dashboardReads';
 import { startDashboardDiscovery } from '../../dashboardDiscovery';
+import { StandardObservationReads } from '../../hooks/useProjectObservations';
 import { dashboardDocument } from '../../dashboardDocument';
 import { createDashboardReader, dashboardArguments } from '../../dashboardHostSdk';
-import type { ProductClient } from '../../productClient';
 
-interface ScopeProps {
-  client: ProductClient;
-  projectId: string;
-  query: DashboardQuery;
-  options: RequestOptions;
+interface ScopeProps extends DashboardTarget {
   visible?: boolean;
 }
 
@@ -18,19 +14,28 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
   children: ReactNode; controls?: ReactNode; onRequestDashboard?: (direction: string) => Promise<DashboardAuthoringJob | false>; dashboardDisabledReason?: string; automaticGeneration?: boolean; enabled?: boolean;
   authoringJob?: DashboardAuthoringJob;
 }) {
-  const {projectId, client, visible} = scope;
+  const {projectId, client, visible, options, revision, releaseId} = scope;
   const {project_node_id, run_id, report_version_id, analysis_job_id, graph_run_id, stage_run_id, candidate_id} = scope.query;
   const query = useMemo(() => ({project_node_id, run_id, report_version_id, analysis_job_id, graph_run_id, stage_run_id, candidate_id}),
     [project_node_id, run_id, report_version_id, analysis_job_id, graph_run_id, stage_run_id, candidate_id]);
-  const {cookie, userId, xCluster} = scope.options;
-  const options = useMemo(() => ({cookie, userId, xCluster}), [cookie, userId, xCluster]);
-  const identity = JSON.stringify([projectId, dashboardQueryString(query), options]);
-  const [loaded, setLoaded] = useState<{identity:string; view:DashboardView | null} | null>(null);
+  const identity = useMemo(() => ({client, projectId, query, options, revision, releaseId}),
+    [client, projectId, query, options, revision, releaseId]);
+  const [loaded, setLoaded] = useState<{identity:DashboardTarget; view:DashboardView | null} | null>(() => {
+    const view = enabled && cachedDashboard(identity);
+    return view ? {identity, view} : null;
+  });
   const [failed, setFailed] = useState('');
+  const [fallback, setFallback] = useState<DashboardTarget>();
+  const discovering = enabled && loaded?.identity !== identity && visible !== false;
+  useEffect(() => {
+    if (!discovering) return;
+    const timer = setTimeout(() => setFallback(identity), 450);
+    return () => clearTimeout(timer);
+  }, [discovering, identity]);
   const [retry, setRetry] = useState(0);
-  const [updateRequest, setUpdateRequest] = useState<{identity: string; previousTemplateId?: string; jobId: string} | null>(() =>
+  const [updateRequest, setUpdateRequest] = useState<{identity: DashboardTarget; previousTemplateId?: string; jobId: string} | null>(() =>
     authoringJob ? {identity, jobId:authoringJob.job_id} : null);
-  const [notice, setNotice] = useState<{identity: string; message: string; retry?: boolean} | null>(null);
+  const [notice, setNotice] = useState<{identity: DashboardTarget; message: string; retry?: boolean} | null>(null);
   const currentIdentity = useRef(identity);
   const currentVisible = useRef(visible);
   const notifyDiscoveryVisibility = useRef<() => void>(() => {});
@@ -59,21 +64,14 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
       previousTemplateId: updating ? updateRequest.previousTemplateId : undefined,
       maxAttempts: updating ? 60 : undefined,
       isComplete: updating ? view => jobFailed() || (authoringJob?.status === 'succeeded' &&
-        (!authoringJob.template_id || view?.template?.id === authoringJob.template_id)) : undefined,
+        (!authoringJob.template_id || view?.template?.id === authoringJob.template_id))
+        : query.graph_run_id ? view => !!view : undefined,
       onExhausted: () => setNotice({identity, message: '展示尚未更新，稍后可重新检查。当前内容已保留。', retry: true}),
       read: async signal => {
         if (updating) {
           authoringJob = await client.dashboardAuthoringJob(projectId, updateRequest.jobId, options, signal);
         }
-        const view = await client.dashboard(projectId, query, options, signal);
-        if (view.context.project_id !== projectId || view.context.project_node_id !== query.project_node_id ||
-          (query.graph_run_id && view.context.graph_run_id !== query.graph_run_id) ||
-          (query.run_id && view.context.run_id !== query.run_id) ||
-          (query.stage_run_id && view.context.stage_run_id !== query.stage_run_id) ||
-          (query.report_version_id && view.context.report_version_id !== query.report_version_id) ||
-          (query.analysis_job_id && view.context.analysis_job_id !== query.analysis_job_id) ||
-          (query.candidate_id && view.context.candidate_id !== query.candidate_id)) throw new Error('看板执行归属不一致。');
-        return view;
+        return loadDashboard(identity, signal, updating || retry > 0);
       },
       onData: view => {
         if (!updating || (authoringJob?.status === 'succeeded' &&
@@ -87,8 +85,8 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
         }
       },
       onError: error => {
-        setLoaded(current => current?.identity === identity ? current : {identity, view:null});
         const denied = 'status' in error && (error.status === 401 || error.status === 403);
+        setLoaded(current => !denied && current?.identity === identity ? current : {identity, view:null});
         setNotice({identity, message: jobFailed() ? jobFailureMessage() : `${denied ? '读取展示需要重新验证身份。' : '暂时无法读取展示。'}原因：${error.message.slice(0, 1000)}`, retry: !jobFailed()});
       },
     });
@@ -109,7 +107,7 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
     return job;
   }
   const retryDiscovery = () => {setFailed(''); setNotice(null); setRetry(value => value + 1);};
-  const authoring = onRequestDashboard && <DashboardAuthoringAction key={identity} onRequest={requestDashboard}
+  const authoring = onRequestDashboard && <DashboardAuthoringAction key={dashboardQueryString(query)} onRequest={requestDashboard}
     revision={!!view?.template} disabledReason={dashboardDisabledReason} />;
   const discoveryNotice = notice?.identity === identity && <p className="rsi-detail-help" role="status">
     {notice.message}{notice.retry && <button type="button" className="rsi-dashboard-adjust" onClick={retryDiscovery}>重新检查</button>}
@@ -117,19 +115,20 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
   const automaticNotice = automaticGeneration && !view?.template && !discoveryNotice && <p className="rsi-detail-help">
     展示正在生成，完成后自动更新；当前先显示标准详情。
   </p>;
-  if (!view) return <>
+  const showStandardTraining = !!view && requiresStandardTrainingDetails(view);
+  if (view?.template?.sdk_version === 'rsi-html-v1' && !failed && !showStandardTraining) {
+    return <>{controls}{authoring}{discoveryNotice}<StageDashboardFrame key={view.template.id} {...scope} view={view} onFailure={setFailed} /></>;
+  }
+  return <>
     {authoring}
     {view === undefined && <p className="rsi-detail-help" role="status">正在读取节点看板…</p>}
-    {discoveryNotice}{automaticNotice}{children}
-  </>;
-  const showStandardTraining = requiresStandardTrainingDetails(view);
-  if (!view.template || view.template.sdk_version !== 'rsi-html-v1' || failed || showStandardTraining) return <>
-    {authoring}
     {failed && <DashboardFailureNotice message={failed} onReload={retryDiscovery} />}
     {showStandardTraining && <p className="rsi-detail-help" role="status">当前看板未包含训练指标，已显示标准训练详情。</p>}
-    {discoveryNotice}{automaticNotice}{children}
+    {discoveryNotice}{automaticNotice}
+    <StandardObservationReads.Provider value={visible !== false && (view !== undefined || fallback === identity)}>
+      {children}
+    </StandardObservationReads.Provider>
   </>;
-  return <>{controls}{authoring}{discoveryNotice}<StageDashboardFrame key={`${identity}:${view.template.id}`} {...scope} view={view} onFailure={setFailed} /></>;
 }
 
 export function DashboardFailureNotice({message, onReload}: {message: string; onReload: () => void}) {
@@ -181,11 +180,12 @@ export function DashboardAuthoringAction({onRequest, revision, disabledReason}: 
   </div>;
 }
 
-export function StageDashboardFrame({client, projectId, query, options, visible = true, view, onFailure}: ScopeProps & {
+export function StageDashboardFrame({client, projectId, query, options, revision, visible = true, view, onFailure}: ScopeProps & {
   view: DashboardView; onFailure: (message:string) => void;
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(360);
+  const [missingSource, setMissingSource] = useState(false);
   const current = useRef({client, projectId, query, options, visible, view, onFailure});
   current.current = {client, projectId, query, options, visible, view, onFailure};
   const template = view.template!;
@@ -206,7 +206,7 @@ export function StageDashboardFrame({client, projectId, query, options, visible 
       if (!hasData && visibleNow()) timer = setTimeout(() => initial.onFailure('看板未完成首次数据读取。'), 30_000);
     }
     setHeight(360);
-    const reader = () => createDashboardReader({client: initial.client, projectId: initial.projectId, query: initial.query,
+    const reader = () => createDashboardReader({view: initial.view, revision, client: initial.client, projectId: initial.projectId, query: initial.query,
       options: initial.options, context: initial.view.context, signal: reads.signal});
     let read = reader();
     function visibleNow() {return current.current.visible !== false && !document.hidden;}
@@ -245,6 +245,7 @@ export function StageDashboardFrame({client, projectId, query, options, visible 
             data = null;
           } else data = await read(method, args);
           if (lifecycle.signal.aborted) return;
+          if (method === 'getReport') setMissingSource(missingSourceWithReceipt(data));
           const binary = method === 'getAsset' ? data as {buffer:ArrayBuffer; mime:string} : null;
           port?.postMessage({id, ok:true, data}, binary ? [binary.buffer] : []);
           if (method !== 'notify' && method !== 'getContext') {hasData = true; clearTimeout(timer);}
@@ -273,6 +274,7 @@ export function StageDashboardFrame({client, projectId, query, options, visible 
   }, [template.id, scopeKey]);
   useEffect(() => {notifyVisibility.current();}, [visible]);
   return <div className="rsi-dashboard">
+    {missingSource && <p role="status" className="rsi-detail-help">原始评测文件缺失。以下候选指标来自本轮已核验的平台评测回执。</p>}
     <iframe ref={frameRef} title={`${view.context.stage_type} · 节点展示`} style={{height}} sandbox="allow-scripts" referrerPolicy="no-referrer" />
   </div>;
 }

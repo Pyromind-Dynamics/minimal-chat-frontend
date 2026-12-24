@@ -1,4 +1,5 @@
 import { dashboardQueryString, type DashboardQuery, type DashboardView, type DashboardContext, type DashboardAuthoringJob } from './dashboardContract';
+import type { DebugSettings, PublicationHistory, ReleaseDraft, ReleaseReview } from './echomindPublication';
 import type { LineageRunDetail, LineageRunPage } from './projectLineage';
 import type { ObservationOverview, ObservationReportDetails, ObservationReportQuery, SeriesPage, SeriesQuery } from './observationsContract';
 import { productRequest, type RequestOptions } from './api';
@@ -124,7 +125,7 @@ export function createProductClient(path: string) {
     project: (id: string, options: RequestOptions, signal?: AbortSignal) => productRequest<{ project: Pick<ProjectSummary, 'project_id' | 'conversation_id' | 'cluster'> }>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}`, { signal }, options),
     command: (id: string, command: Record<string, unknown>, options: RequestOptions) => productRequest<CommandReceipt>(`${base}/${encodeURIComponent(id)}/commands`, { method: 'POST', body: JSON.stringify(command) }, options),
     listProjects: (options: RequestOptions, signal?: AbortSignal) => readProduct<ProjectSummary[]>(`${BACKEND_URL}${PROJECTS_PATH}`, options, '项目列表', signal),
-    getProject: (projectId: string, options: RequestOptions) => readProduct<FullProjectInfo>(projectBase(projectId), options, '项目'),
+    getProject: (projectId: string, options: RequestOptions, signal?: AbortSignal) => readProduct<FullProjectInfo>(projectBase(projectId), options, '项目', signal),
     runtimeContractDraft: (projectId: string, options: RequestOptions, validationProjectId?: string) => {
       const query = validationProjectId ? `?validation_project_id=${encodeURIComponent(validationProjectId)}` : '';
       return readProduct<RuntimeContractUpgradeDraft>(`${projectBase(projectId)}/runtime-contract/draft${query}`, options, '执行方案');
@@ -199,7 +200,26 @@ export function createProductClient(path: string) {
     }, options),
     publicationPreflight: (projectId: string, options: RequestOptions) => productRequest<PublicationPreflight>(`${projectBase(projectId)}/publication/preflight?publication_mode=production`, {}, options),
     compilePublication: (projectId: string, options: RequestOptions) => productRequest<PublishedGraphDraft>(`${projectBase(projectId)}/publication/compile?publication_mode=production`, { method: 'POST' }, options),
-    publishProject: (projectId: string, options: RequestOptions, reviewed?: string | ReviewedRuntimeContract) => productRequest<PublishedGraph>(`${projectBase(projectId)}/publish`, {
+    publicationHistory: (id: string, options: RequestOptions, signal?: AbortSignal, {includeRuns = true} = {}) =>
+      readProduct<PublicationHistory>(`${projectBase(id)}/publication/versions${includeRuns ? '' : '?include_runs=false'}`, options, '版本记录', signal),
+    publicationVersion: (id: string, version: number, options: RequestOptions, signal?: AbortSignal) =>
+      readProduct<PublishedGraph>(`${projectBase(id)}/publication/versions/${version}`, options, '历史版本', signal),
+    createPublicationDraft: (id: string, base: number, source: number | undefined, options: RequestOptions) =>
+      productRequest<ReleaseDraft>(`${projectBase(id)}/publication/draft`, {
+        method: 'POST', body: JSON.stringify({base_version: base, source_version: source}),
+      }, options),
+    schedulePublication: (id: string, review: ReleaseReview, options: RequestOptions) =>
+      productRequest<ReleaseDraft>(`${projectBase(id)}/publication/schedule`, {
+        method: 'POST', body: JSON.stringify({publication_mode: 'production', ...review}),
+      }, options),
+    savePublicationDraft: (id: string, patch: Pick<ReleaseDraft, 'draft_id' | 'step' | 'summary'>, options: RequestOptions) =>
+      productRequest<ReleaseDraft>(`${projectBase(id)}/publication/draft`, {
+        method: 'PATCH', body: JSON.stringify(patch),
+      }, options),
+    discardPublicationDraft: (id: string, draftId: string, options: RequestOptions) =>
+      productRequest<{discarded: true}>(`${projectBase(id)}/publication/draft?draft_id=${encodeURIComponent(draftId)}`,
+        {method: 'DELETE'}, options),
+    publishProject: (projectId: string, options: RequestOptions, reviewed?: string | ReleaseReview) => productRequest<PublishedGraph>(`${projectBase(projectId)}/publish`, {
       method: 'POST',
       body: JSON.stringify({
         publication_mode: 'production',
@@ -216,12 +236,12 @@ export function createProductClient(path: string) {
     },
     lineageRun: (id: string, runId: string, options: RequestOptions, signal?: AbortSignal) =>
       readProduct<LineageRunDetail>(`${projectBase(id)}/lineage/runs/${encodeURIComponent(runId)}`, options, '轮次归档', signal),
-    listGraphRuns: (projectId: string, options: RequestOptions) => readProduct<GraphRun[]>(graphRunBase(projectId), options, '运行历史'),
+    listGraphRuns: (projectId: string, options: RequestOptions, signal?: AbortSignal) => readProduct<GraphRun[]>(graphRunBase(projectId), options, '运行历史', signal),
     startGraphRun: (projectId: string, requestId: string, inputs: Record<string, unknown>, options: RequestOptions) => productRequest<GraphRun>(graphRunBase(projectId), {
       method: 'POST',
       body: JSON.stringify({ request_id: requestId, inputs }),
     }, options),
-    startDebugGraphRun: (projectId: string, requestId: string, inputs: Record<string, unknown>, reviewed: ReviewedRuntimeContract, options: RequestOptions) => productRequest<GraphRun>(`${graphRunBase(projectId)}/debug`, {
+    startDebugGraphRun: (projectId: string, requestId: string, inputs: Record<string, unknown>, reviewed: ReviewedRuntimeContract & DebugSettings, options: RequestOptions) => productRequest<GraphRun>(`${graphRunBase(projectId)}/debug`, {
       method: 'POST',
       body: JSON.stringify({ request_id: requestId, inputs, ...reviewed }),
     }, options),

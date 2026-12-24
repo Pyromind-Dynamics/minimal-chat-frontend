@@ -1,39 +1,90 @@
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
+import type { ProductClient } from '../productClient';
+import type { RequestOptions } from '../api';
+import type { TrainingProgress } from '../observationsContract';
+import { startObservationPolling } from '../observationsPolling';
+import { defaultEvaluation, type DashboardRound } from '../flywheelDashboard';
+import './ProductionFlywheel.css';
 import type { LineageRunDetail } from '../projectLineage';
 import {
+  cancellationPending,
+  stopPendingStage,
   graphRunStatusLabel,
   isRecord,
   pendingArtifactVerificationTask,
+  roundLabel,
   stageRunStatusLabel,
   type GraphRun,
+  type PublishedGraph,
   type GraphRunDetail,
   type SampleBatchReceipt,
   type StageRun,
   type TaskRun,
 } from '../echomindRuntime';
 import { collectionSimulationStatus, type CollectionSimulation } from '../echomindResources';
+import { PendingStopNotice } from './PendingStopNotice';
+import { TrainingPlanRows } from './TrainingPlanRows';
 
-const STAGES = [
-  ['dataset', 'Dataset'],
-  ['train', 'Train'],
-  ['evaluator', 'Eval'],
-] as const;
+const stagesByType = new Map([
+  ['dataset', 'Dataset'], ['train', 'Train'], ['evaluator', 'Eval'], ['eval', 'Eval'],
+]);
 
-const TONE = {
-  idle: 'border-slate-200 bg-slate-50 text-slate-600',
-  active: 'border-blue-200 bg-blue-50 text-blue-800',
-  waiting: 'border-amber-200 bg-amber-50 text-amber-900',
-  complete: 'border-emerald-200 bg-emerald-50 text-emerald-800',
-  error: 'border-red-200 bg-red-50 text-red-800',
-};
+type Node = LineageRunDetail['nodes'][number];
+
+function executionOrder(nodes: Node[], graph?: PublishedGraph) {
+  const ordered: Node[] = [];
+  const pending = new Map(nodes.map(node => [node.node_id, node]));
+  const rank = ['dataset', 'train', 'evaluator', 'eval'];
+  const remaining = [...nodes].sort((a, b) => rank.indexOf(a.node_type) - rank.indexOf(b.node_type));
+  while (pending.size) {
+    const next = remaining.find(node => pending.has(node.node_id)
+      && !graph?.edges?.some(edge => edge.target === node.node_id && pending.has(edge.source))
+      && !Object.values(node.bindings ?? {}).some(binding => binding.node_id && pending.has(binding.node_id)));
+    if (!next) return [...ordered, ...pending.values()];
+    ordered.push(next);
+    pending.delete(next.node_id);
+  }
+  return ordered;
+}
 
 interface Step {
+  id?: string;
   title: string;
   label: string;
-  tone: keyof typeof TONE;
+  tone: 'idle' | 'active' | 'waiting' | 'complete' | 'error';
   current?: boolean;
   message?: string | null;
   taskIds?: string[];
+  info?: ReactNode;
+}
+
+type ProgressSource = {client: ProductClient; projectId: string; options: RequestOptions};
+
+function LiveSteps({source, graphId, nodeId, taskRunId}: {
+  source: ProgressSource; graphId: string; nodeId: string; taskRunId: string;
+}) {
+  const {client, projectId, options} = source;
+  const [progress, setProgress] = useState<TrainingProgress>();
+  useEffect(() => {
+    const poller = startObservationPolling({
+      delay: 10000,
+      isVisible: () => document.visibilityState !== 'hidden',
+      read: signal => client.trainingSeries(projectId, {
+        graph_run_id: graphId, project_node_id: nodeId, run_id: taskRunId, limit: 1,
+      }, options, signal),
+      onData: page => {
+        if (page.project_id === projectId && page.graph_run_id === graphId &&
+          page.project_node_id === nodeId && page.run_id === taskRunId) setProgress(page.progress);
+      },
+      onError: () => setProgress(undefined),
+    });
+    document.addEventListener('visibilitychange', poller.visibilityChanged);
+    return () => {
+      poller.stop();
+      document.removeEventListener('visibilitychange', poller.visibilityChanged);
+    };
+  }, [client, projectId, options, graphId, nodeId, taskRunId]);
+  return progress ? <span>已训练 {progress.current_step}{progress.total_steps ? '/' + progress.total_steps : ''} 步</span> : null;
 }
 
 function collectionStep(
@@ -93,6 +144,7 @@ function stageStep(
     current: run?.current_stage_ids.includes(stage.run_id),
     taskIds: [...new Set(stage.task_runs.flatMap(task => task.provider_run_id ? [task.provider_run_id] : []))],
   };
+  if (run && stopPendingStage(run, stage)) return {...step, label: '停止待确认', tone: 'waiting'};
   if (stage.status === 'succeeded') step.tone = 'complete';
   if (stage.status === 'running' || stage.status === 'clarifying') step.tone = 'active';
   if (stage.status === 'failed') {
@@ -128,6 +180,9 @@ function stageStep(
 function resultStep(run: GraphRun | undefined, stages: Step[]): Step {
   const title = '本轮结果';
   if (run?.status === 'succeeded') {
+    if (run.training_strategy === 'quick') {
+      return { title, label: '验收完成', tone: 'complete', message: '已保留评测报告，验收模型不能上线' };
+    }
     const message = run.outcome === 'candidate_recorded'
       ? '已登记候选模型和评测报告，由你选择是否上线'
       : run.promotion_result.reason === 'finalizer_not_configured'
@@ -137,7 +192,7 @@ function resultStep(run: GraphRun | undefined, stages: Step[]): Step {
     return { title, label: '已完成', tone: 'complete', message };
   }
   if (run?.status === 'failed') return { title, label: '失败', tone: 'error' };
-  if (run?.status === 'canceled') return { title, label: '已取消', tone: 'idle' };
+  if (run?.status === 'canceled') return { title, label: '已停止', tone: 'idle' };
   if (run?.status === 'paused' && stages.every(stage => !stage.current)) {
     return { title, label: '已暂停', tone: 'waiting', current: true };
   }
@@ -166,23 +221,29 @@ function FlywheelProgress({ run, simulation, processing, hasDetails, detailError
       const tasks = step.taskIds?.length ? ` · 平台任务 ${step.taskIds.join('、')}` : '';
       return `${step.title} ${step.label}${tasks}`;
     }).join('、') || graphRunStatusLabel(run.status);
-    summary = `已完成 ${completed}/${total} 个执行节点 · ${status}`;
+    summary = run.status === 'canceled' ? '本轮已停止' : `已完成 ${completed}/${total} 个执行节点 · ${status}`;
   } else if (simulation) {
     total = simulation.requested_samples;
     completed = simulation.completed_samples;
     summary = `已采集 ${completed}/${total} 条 · ${collectionSimulationStatus(simulation)}`;
   } else return null;
 
-  return <div className="mt-3 border-t border-slate-200 pt-2 text-xs text-slate-600">
+  return <div className="text-xs text-slate-600">
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <progress aria-label={run ? '执行节点进度' : '轨迹采集进度'} className="h-1.5 w-28 accent-blue-600"
-        value={completed} max={total} />
+      {run?.status !== 'canceled' && <progress aria-label={run ? '执行节点进度' : '轨迹采集进度'} className="h-1.5 w-28 accent-blue-600"
+        value={completed} max={total} />}
       <span role="status">{summary}</span>
     </div>
   </div>;
 }
 
-export function ProductionFlywheel({ run, detail, lineageDetail, detailError, simulation, sampling = false, onOpenRun, actions, report, children }: {
+export function ProductionFlywheel({ graph, roundPicker, summary, progressSource, onInspect, run, detail: runDetail, lineageDetail: lineage, detailError, simulation, directTraining, sampling = false, onOpenRun, actions, roundMenu, report, children }: {
+  graph?: PublishedGraph;
+  roundPicker?: ReactNode;
+  summary?: DashboardRound;
+  progressSource?: ProgressSource;
+  onInspect?: (id: string) => void;
+  directTraining?: boolean;
   sampling?: boolean;
   run?: GraphRun;
   detail?: GraphRunDetail;
@@ -191,61 +252,138 @@ export function ProductionFlywheel({ run, detail, lineageDetail, detailError, si
   simulation: CollectionSimulation | null;
   onOpenRun: () => void;
   actions?: ReactNode;
+  roundMenu?: ReactNode;
   report?: ReactNode;
   children?: ReactNode;
 }) {
+  const detail = runDetail?.run.run_id === run?.run_id ? runDetail : undefined;
+  const lineageDetail = lineage?.run.run_id === run?.run_id ? lineage : undefined;
   const stages = detail?.stage_runs ?? [];
   const pendingTask = detail ? pendingArtifactVerificationTask(detail) : undefined;
-  const processing = lineageDetail ? lineageDetail.nodes.map(node => {
-    const title = node.node_id;
+  const source: Node[] = lineageDetail?.nodes.length ? lineageDetail.nodes : graph?.nodes?.length
+    ? graph.nodes.map(node => ({node_id: node.id, node_type: node.type, title: node.title, attempts: []}))
+    : (directTraining ? ['train', 'evaluator'] : ['dataset', 'train', 'evaluator']).map(type =>
+      ({node_id: type, node_type: type, attempts: []}));
+  const nodes = executionOrder(source, graph);
+  const evaluations = summary?.evaluations ?? [];
+  const hasEvaluation = evaluations.length > 0;
+  const score = defaultEvaluation(summary);
+  const plans = Object.values(run?.training_plans ?? {});
+  const planned = plans.length === 1 ? plans[0] : undefined;
+  const processing: Step[] = nodes.map(node => {
+    const kind = stagesByType.get(node.node_type);
+    const display = kind ?? node.title ?? node.node_id;
+    const title = nodes.filter(other => other.node_type === node.node_type).length > 1 ? node.title || node.node_id : display;
     const latest = node.attempts.at(-1);
-    const stage = latest && stages.find(item => item.run_id === latest.stage_run_id);
-    if (stage || !latest) return stageStep(title, stage, run, pendingTask);
-    const tones: Record<StageRun['status'], Step['tone']> = {
-      succeeded: 'complete', failed: 'error', running: 'active', clarifying: 'active', pending: 'idle', canceled: 'idle',
-      paused: 'waiting', waiting_external: 'waiting', waiting_user: 'waiting',
-    };
-    return {title, label: stageRunStatusLabel(latest.status), tone: tones[latest.status], taskIds: latest.task_ids,
-      current: run?.current_stage_ids.includes(latest.stage_run_id)};
-  }) : STAGES.map(([type, title]) => {
-    const latest = stages.filter(stage => stage.node_type === type)
+    const matches = stages.filter(item => latest ? item.run_id === latest.stage_run_id :
+      graph || lineageDetail?.nodes.length ? item.node_id === node.node_id : item.node_type === node.node_type)
       .sort((a, b) => b.attempt - a.attempt || b.created_at.localeCompare(a.created_at));
-    const stage = latest.find(item => run?.current_stage_ids.includes(item.run_id)) ?? latest[0];
-    return stageStep(title, stage, run, pendingTask);
+    const stage = matches.find(item => run?.current_stage_ids.includes(item.run_id)) ?? matches[0];
+    const step = stageStep(title, stage, run, pendingTask);
+    if (latest && !stage) {
+      const tones: Record<StageRun['status'], Step['tone']> = {
+        succeeded: 'complete', failed: 'error', running: 'active', clarifying: 'active', pending: 'idle', canceled: 'idle',
+        paused: 'waiting', waiting_external: 'waiting', waiting_user: 'waiting',
+      };
+      step.label = stageRunStatusLabel(latest.status);
+      step.tone = tones[latest.status];
+      step.taskIds = latest.task_ids;
+      step.current = run?.current_stage_ids.includes(latest.stage_run_id);
+    }
+    if (run?.status === 'canceled' && step.label === '已取消') step.label = '已停止';
+    if (hasEvaluation && kind === 'Eval' && run?.status === 'canceled' && step.tone !== 'error') {
+      step.label = '已保留评测';
+    }
+    const ids = (step.taskIds ?? []).filter(id => !id.startsWith('native-evaluation:'));
+    if (kind === 'Eval') {
+      const progress = summary?.evaluation_progress ?? [];
+      const records = [...progress, ...evaluations];
+      const workflows = [...new Set(records.flatMap(item => item.workflow_id ? [item.workflow_id] : []))];
+      ids.push(...records.flatMap(item => item.task_id ? [item.task_id] : []));
+      const done = new Set([
+        ...progress.filter(item => item.status === 'completed').map(item => item.step),
+        ...evaluations.map(item => item.step ?? 'eval-' + item.eval_run_id),
+      ]).size;
+      const running = progress.filter(item => item.status === 'running');
+      const failed = progress.filter(item => item.status === 'failed');
+      step.info = <>
+        {!!workflows.length && <span>工作流 {workflows.join('、')}</span>}
+        {(done > 0 || progress.length > 0) && <span>已评 {done}{planned?.checkpoints ? '/' + planned.checkpoints : ''} 个检查点</span>}
+        {!!running.length && <span>评测中 {running.map(item => 'step ' + item.step).join('、')}</span>}
+        {!!failed.length && <span>失败 {failed.length} 个</span>}
+        {!hasEvaluation && !progress.length && step.tone === 'active' && <span>等待评测报告</span>}
+      </>;
+    } else if (kind === 'Train') {
+      const plan = run?.training_plans?.[node.node_id];
+      const live = step.tone === 'active' && stage?.task_runs.find(task =>
+        task.provider_run_id && (task.status === 'running' || task.provider_reported_status === 'running'));
+      step.info = <>
+        {plan && <span>{plan.algorithm} · {plan.sample_count} 条</span>}
+        {plan?.steps != null && <span>计划 {plan.steps} 步</span>}
+        {live && progressSource && run && <LiveSteps key={live.task_run_id} source={progressSource}
+          graphId={run.run_id} nodeId={node.node_id} taskRunId={live.task_run_id} />}
+      </>;
+    } else if (stage?.output_refs?.length) {
+      step.info = <span>已生成 {stage.output_refs.length} 份产物</span>;
+    }
+    return {...step, taskIds: [...new Set(ids)], id: lineageDetail?.nodes.length ? node.node_id : node.node_type};
   });
-  const sampleBatch = (detail?.run.run_id === run?.run_id ? detail?.sample_batch : undefined)
-    ?? (lineageDetail?.run.run_id === run?.run_id ? lineageDetail?.sample_batch : undefined);
-  const steps = [collectionStep(run, simulation, sampleBatch, sampling), ...processing, resultStep(run, processing)];
-  return <section aria-label="生产飞轮" className="min-w-0 rounded-lg border border-slate-200 bg-white p-4 xl:col-span-full">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div>
-        <h3 className="text-sm font-semibold">生产飞轮</h3>
-        {run && <p className="mt-1 text-xs text-slate-600">
-          第 {run.round_no} 轮 · {graphRunStatusLabel(run.status)} · <code title={run.run_id}>{run.run_id.slice(0, 8)}</code>
-        </p>}
-      </div>
-      <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        {actions}
-        {run && <button type="button" onClick={onOpenRun} className="rounded border border-slate-300 px-2.5 py-1.5 text-xs text-slate-700">查看执行记录</button>}
-      </div>
+  const sampleBatch = detail?.sample_batch ?? lineageDetail?.sample_batch;
+  const result = resultStep(run, processing);
+  const count = summary?.collection_count ?? sampleBatch?.limit;
+  const collection = collectionStep(run, simulation, sampleBatch, sampling);
+  const steps: Step[] = [
+    {...collection, id: 'tracer', info: <>
+      {count != null && <span>已采集 {count} 条</span>}
+      {run?.source_batch_id && <span>{run.source_batch_id}</span>}
+      {!run && simulation && <span>{simulation.completed_samples}/{simulation.requested_samples} 条</span>}
+    </>},
+    ...processing,
+    {...result, id: 'inference', info: score ? <>
+      {score.step != null && <span>checkpoint-{score.step}</span>}
+      <span>评测 #{score.eval_run_id}</span>
+      {run?.training_strategy === 'quick' && <span>仅验收</span>}
+    </> : result.message},
+  ];
+  const message = steps.find(step => (step.current || step.tone === 'error') && step.message)?.message
+    ?? (score ? result.message : undefined);
+
+  return <section aria-label="生产飞轮" className="fw-panel fw-flow">
+    <div className="fw-head">
+      <h3>运行工作流</h3>
+      {roundPicker}
+      {run && <span title={run.run_id}>{!roundPicker && roundLabel(run) + ' · '}{run.status === 'canceled' ? '已停止' : graphRunStatusLabel(run.status)}</span>}
+      <div className="fw-actions">{actions}</div>
     </div>
+    {run && <PendingStopNotice run={run} detail={detail} />}
     {children}
-    <ol aria-label="生产飞轮节点" className="mt-3 grid gap-5 md:grid-flow-col md:auto-cols-fr">
-      {steps.map((step, index) => <li key={step.title} aria-current={step.current ? 'step' : undefined}
-        className={`relative min-w-0 rounded-md border p-2.5 text-xs ${TONE[step.tone]} ${step.current ? 'ring-1 ring-current' : ''}`}>
-        {index < steps.length - 1 && <span aria-hidden="true" className="absolute -bottom-5 left-1/2 -translate-x-1/2 text-sm text-slate-500 md:-right-4 md:bottom-auto md:left-auto md:top-1/2 md:translate-x-0 md:-translate-y-1/2"><span className="md:hidden">↓</span><span className="hidden md:inline">→</span></span>}
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
-          <strong>{step.title}</strong>
-          {step.current && <span className="text-[10px]">当前节点</span>}
-        </div>
-        <p className="mt-1 font-medium">{step.label}</p>
-        {!!step.taskIds?.length && <p className="mt-1 break-words text-[11px]">平台任务 {step.taskIds.join('、')}</p>}
-        {step.message && <p className="mt-1 break-words text-[11px]">{step.message}</p>}
-      </li>)}
-    </ol>
-    {sampling && !run && <progress aria-label="轨迹采集进度" className="mt-3 h-1.5 w-28 accent-blue-600" />}
-    <FlywheelProgress run={run} hasDetails={!!(detail || lineageDetail)} detailError={detailError} simulation={simulation} processing={processing} />
-    {run?.failure?.message && !steps.some(step => step.message === run.failure?.message) && <p
+    <div className="fw-track">
+        <ol aria-label="生产飞轮节点">
+          {steps.map((step, index) => <li key={index} aria-current={step.current ? 'step' : undefined} data-tone={step.tone}>
+            <button type="button" disabled={!onInspect} onClick={() => step.id && onInspect?.(step.id)}
+              title={[step.title, step.label, step.taskIds?.join('、'), step.message].filter(Boolean).join(' · ')}>
+              <strong>{step.title}</strong>
+              <span className="fw-state">{step.label}</span>
+              {!!step.taskIds?.length && <span className="fw-id">平台任务 {step.taskIds.join('、')}</span>}
+              {step.info && <span className="fw-facts">{step.info}</span>}
+              {step.message && <span className="sr-only">{step.message}</span>}
+            </button>
+          </li>)}
+        </ol>
+    </div>
+    <div className="fw-footer">
+      {sampling && !run && <progress aria-label="轨迹采集进度" className="h-1.5 w-28 accent-blue-600" />}
+      <FlywheelProgress run={run} hasDetails={!!(detail || lineageDetail)} detailError={detailError} simulation={simulation} processing={processing} />
+      {run && <details><summary>本轮参数 · {run.run_id.slice(0, 8)}</summary>
+        <span>运行 ID </span><code>{run.run_id}</code><TrainingPlanRows run={run} />
+      </details>}
+      {run && <div className="fw-actions">
+        <button type="button" onClick={onOpenRun} className="fw-link">查看执行记录</button>
+        {roundMenu}
+      </div>}
+    </div>
+    {message && !(run && cancellationPending(run)) && <p className="fw-note">{message}</p>}
+    {run?.failure?.message && !cancellationPending(run) && !steps.some(step => step.message === run.failure?.message) && <p
       className="mt-3 break-words rounded border border-red-200 bg-red-50 p-2 text-xs text-red-800"
     >{run.failure.message}</p>}
     {report}

@@ -16,6 +16,7 @@ interface AgentChatProps {
   managerId: string;
   managerClient: Pick<ProductClient, 'command'>;
   allowImmediate: boolean;
+  placeholder?: string;
   immediateDisabled: boolean;
   options: RequestOptions;
   initialSnapshot?: ConversationSnapshot | null;
@@ -27,7 +28,7 @@ export function EchoMindAgentChat(props: AgentChatProps) {
 }
 
 function AgentChat({
-  client, managerId, managerClient, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity,
+  client, managerId, managerClient, placeholder, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity,
 }: AgentChatProps) {
   const { state, dispatch } = useChatContext();
   const [stream, setStream] = useState<{ managerId: string; afterSeq: number } | null>(() =>
@@ -205,7 +206,7 @@ function AgentChat({
       {error && <p role="alert" className="px-4 py-2 text-sm text-red-700">{error}</p>}
     </>}
     composer={panel => (
-      <MessageInput compact placeholder={ECHOMIND_MESSAGE_PLACEHOLDER}
+      <MessageInput compact placeholder={placeholder ?? ECHOMIND_MESSAGE_PLACEHOLDER}
         runningMode="send" interruptLabel="停止回复" historyPanelId={panel.id}
         onImmediateSend={allowImmediate ? sendImmediate : undefined} immediateDisabled={immediateDisabled}
         onSend={text => { void send(text); }} status={state.status} sending={busy}

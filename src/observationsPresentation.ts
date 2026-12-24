@@ -92,12 +92,13 @@ export function evaluationSubmissionBlockers(node: ObservationNode) {
 }
 
 export function observationHeadlineMetric(stageType: string, metrics?: NonNullable<StageAnalysis['result']>['metrics']) {
-  const accuracy = metrics?.find(metric => metric.label === 'result_accuracy');
-  if (stageType === 'init') {
-    return accuracy ?? metrics?.find(metric => metric.label === 'label_accuracy')
-      ?? metrics?.find(metric => metric.label === 'accuracy');
-  }
-  return accuracy ?? metrics?.[0];
+  const available = metrics?.filter(metric => Number.isFinite(metric.value));
+  const result = available?.find(metric => metric.label === 'result_accuracy');
+  if (stageType !== 'init' && stageType !== 'eval') return result ?? available?.[0];
+  const headline = result ?? available?.find(metric => metric.label === 'label_accuracy')
+    ?? available?.find(metric => metric.label === 'accuracy')
+    ?? available?.find(metric => metric.unit !== 'count' && !/^(evaluated_samples|num_samples|sample_count|total_samples)$/.test(metric.label));
+  return headline ?? (stageType === 'init' ? undefined : available?.[0]);
 }
 
 // The labels and tone groups follow the approved RSI HTML demo.

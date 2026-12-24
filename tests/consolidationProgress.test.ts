@@ -4,7 +4,7 @@ import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {createServer} from 'vite';
 import {latestGraphConsolidationJob, type ConsolidationJob, type ConsolidationReview, type ConsolidationState} from '../src/echomindRuntime.ts';
-import {CONSOLIDATION_STAGES, canApplyConsolidation, completedSelection, consolidationRequestMode, matchesSelection, repairPlatformTasks, repairStage, restoreConsolidationRequest} from '../src/consolidationProgress.ts';
+import {CONSOLIDATION_STAGES, canApplyConsolidation, completedSelection, consolidationRequestMode, evidenceTaskIds, matchesSelection, repairPlatformTasks, repairStage, restoreConsolidationRequest} from '../src/consolidationProgress.ts';
 import type {ConversationSnapshot} from '../src/types.ts';
 
 function state(): ConsolidationState {
@@ -67,6 +67,32 @@ test('only a unique winning checkpoint from the current training attempt can be 
   for (const extra of [train, {...train, plan_attempt: 2, state: 'failed'}, {...comparison, plan_attempt: 2, report_state: 'queued'}]) {
     assert.equal(completedSelection({...snapshot, experiment_executions: [...snapshot.experiment_executions!, extra]} as ConversationSnapshot), undefined);
   }
+
+  const project = snapshot.project!;
+  const path = '/workspace/split/train.jsonl';
+  const directPlan = {...project.plan, resources: [{id: 'raw', storage_path: path}],
+    stages: project.plan.stages.slice(1),
+    tasks: [{id: 'fit', stage_id: 'train', inputs: [{resource_id: 'raw'}], training_data: {splits: {train: path}}},
+      project.plan.tasks![2]]};
+  const direct = {...snapshot, project: {...project, plan: directPlan},
+    experiment_executions: [train, comparison, {...dataset, plan_sequence: 18}]} as ConversationSnapshot;
+  const source = completedSelection(direct);
+  assert.ok(source);
+  const review = result();
+  delete review.context.evidence.dataset;
+  review.context.source_batch = path;
+  assert.equal(matchesSelection(source, review), true);
+  assert.deepEqual(evidenceTaskIds(review), {train: '2874', eval: '411'});
+  assert.equal(matchesSelection(selection, review), false);
+  assert.equal(matchesSelection(source, result()), false);
+  review.context.evidence.direct_training_data = {splits: {train: '/workspace/other.jsonl'}};
+  assert.equal(matchesSelection(source, review), false);
+  review.context.evidence.direct_training_data.splits.train = path;
+  assert.equal(matchesSelection(source, review), true);
+  review.context.source_batch = '/workspace/validation.jsonl';
+  assert.equal(matchesSelection(source, review), false);
+  directPlan.resources[0].storage_path = '/workspace/other.jsonl';
+  assert.equal(completedSelection(direct), undefined);
 });
 
 test('a complete static plan can be adopted without Dataset replay evidence', () => {
@@ -80,6 +106,11 @@ test('a complete static plan can be adopted without Dataset replay evidence', ()
       nodes: [], edges: [], assumptions: [], issues: [], content_sha256: 'contract'},
   };
   assert.equal(canApplyConsolidation(review), true);
+  const direct = {...review, context: {...review.context, evidence: {...review.context.evidence, dataset: null}},
+    stages: review.stages!.slice(1)};
+  assert.equal(canApplyConsolidation(direct), true);
+  assert.equal(canApplyConsolidation({...review, stages: direct.stages}), false);
+  assert.equal(canApplyConsolidation({...direct, stages: review.stages}), false);
   assert.equal(canApplyConsolidation({...review, stages: review.stages!.map(row => row.stage === 'dataset'
     ? {...row, verification: 'replayed', verification_local_run_ids: ['sample']} : row)}), true);
   const invalid: Array<ConsolidationReview | null> = [
@@ -167,6 +198,11 @@ test('progress distinguishes stage delivery from execution checks and offers res
     assert.match(sources, /计划 V19 · 推荐研发来源/);
     assert.match(sources, /Dataset #71.*Train #72.*Eval run 73.*验证集选中 checkpoint-60/s);
     assert.equal((sources.match(/<svg aria-hidden="true"/g) ?? []).length, 2);
+    const direct = fallback({recommended: true, repair: null, review: {...suggestion, context: {...suggestion.context,
+      evidence: {...suggestion.context.evidence, dataset: null}}}});
+    assert.match(direct, /Train #72.*Eval run 73/s);
+    assert.doesNotMatch(direct, /Dataset/);
+    assert.equal((direct.match(/<svg aria-hidden="true"/g) ?? []).length, 1);
     assert.match(sources, /点击「生成执行方案」完成校验/);
     assert.doesNotMatch(sources, /已通过校验|可采用|已发布|阶段校验结果/);
     const compiled = fallback({recommended: true, repair: null, review: {...suggestion, draft: {nodes: []}}});

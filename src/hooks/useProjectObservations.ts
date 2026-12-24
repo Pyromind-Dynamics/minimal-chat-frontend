@@ -1,40 +1,49 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ProductApiError, type RequestOptions } from '../api';
 import type { ProductClient } from '../productClient';
 import type { MetricConfig, MetricPoint, ObservationOverview, ObservationReportDetails, ObservationReportQuery, RunBinding, SeriesPage } from '../observationsContract';
 import { mergePoints } from '../observationsPresentation';
 import { startObservationPolling } from '../observationsPolling';
+import { createObservationReads } from '../observationReads';
+
+const overviews = createObservationReads<ObservationOverview>(30_000);
+const reports = createObservationReads<ObservationReportDetails>(30_000);
+export const StandardObservationReads = createContext(true);
 
 function useObservationOptions(options: RequestOptions) {
   return useMemo(() => ({ cookie: options.cookie, xCluster: options.xCluster, userId: options.userId }), [options.cookie, options.xCluster, options.userId]);
 }
 export function useProjectObservations(client: ProductClient, projectId: string, options: RequestOptions, evidenceVersion = '', planSequence?: number, enabled = true) {
   const auth = useObservationOptions(options);
-  const identity = JSON.stringify([projectId, planSequence, auth]);
-  const [result, setResult] = useState<{ identity: string; overview: ObservationOverview } | null>(null);
+  const identity = JSON.stringify([projectId, planSequence]);
+  const [result, setResult] = useState<{ scope: RequestOptions; identity: string; overview: ObservationOverview } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const refreshRef = useRef<() => void>(() => {});
   const evidenceRef = useRef(evidenceVersion);
   useEffect(() => {
     if (!enabled) return;
-    setError(null); setResult(current => current?.identity === identity ? current : null);
+    setError(null);
+    setResult(current => current?.scope === options && current.identity === identity ? current : null);
     const poller = startObservationPolling({
       isVisible: () => document.visibilityState !== 'hidden',
-      read: async signal => {
-        const overview = await client.observations(projectId, auth, signal, planSequence);
+      read: signal => overviews.read(options, identity, async shared => {
+        const overview = await client.observations(projectId, auth, shared, planSequence);
         if (overview.project_id !== projectId || (planSequence != null && overview.plan_sequence !== planSequence)) throw new Error('项目状态归属不一致');
         return overview;
-      },
+      }, signal),
       onData: overview => {
-        setResult({ identity, overview });
+        setResult({ scope: options, identity, overview });
         setError(null);
       },
-      onError: value => setError(value.message),
+      onError: value => {
+        if (value instanceof ProductApiError && [401, 403, 404].includes(value.status)) setResult(null);
+        setError(value.message);
+      },
     });
     refreshRef.current = poller.invalidate;
     document.addEventListener('visibilitychange', poller.visibilityChanged);
     return () => { poller.stop(); document.removeEventListener('visibilitychange', poller.visibilityChanged); };
-  }, [client, projectId, planSequence, auth, identity, enabled]);
+  }, [client, projectId, planSequence, auth, options, identity, enabled]);
   useEffect(() => {
     if (evidenceRef.current !== evidenceVersion) {
       evidenceRef.current = evidenceVersion;
@@ -42,54 +51,65 @@ export function useProjectObservations(client: ProductClient, projectId: string,
     }
   }, [evidenceVersion]);
   return {
-    overview: enabled && result?.identity === identity ? result.overview : null,
+    overview: !enabled ? null : result?.scope === options && result.identity === identity
+      ? result.overview : overviews.peek(options, identity) ?? null,
     error,
     refresh: () => refreshRef.current(),
   };
 }
 
 export function useObservationReport(client: ProductClient, projectId: string, query: ObservationReportQuery, reportIds: string[], options: RequestOptions) {
+  const enabled = useContext(StandardObservationReads);
   const { project_node_id, analysis_job_id, report_version_id, graph_run_id } = query;
   const auth = useObservationOptions(options);
   const identity = graph_run_id || reportIds.length || analysis_job_id || report_version_id
-    ? JSON.stringify([projectId, project_node_id, analysis_job_id, report_version_id, graph_run_id, reportIds, auth]) : null;
-  const [result, setResult] = useState<{ identity: string; report?: ObservationReportDetails; unavailable?: boolean } | null>(null);
+    ? JSON.stringify([projectId, project_node_id, analysis_job_id, report_version_id, graph_run_id, reportIds]) : null;
+  const [result, setResult] = useState<{ scope: RequestOptions; identity: string; report?: ObservationReportDetails; unavailable?: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    if (!identity) return;
+    if (!identity || !enabled) return;
     const requestIdentity = identity;
+    const cached = !graph_run_id && !attempt && reports.peek(options, identity);
+    if (cached) {
+      setResult({ scope: options, identity, report: cached });
+      return;
+    }
     const controller = new AbortController();
     const { signal } = controller;
     let retries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     function read() {
-      void client.observationReport(projectId, { project_node_id, analysis_job_id, report_version_id, graph_run_id }, auth, signal).then(report => {
-        if (signal.aborted) return;
+      void reports.read(options, requestIdentity, async shared => {
+        const report = await client.observationReport(projectId, {
+          project_node_id, analysis_job_id, report_version_id, graph_run_id,
+        }, auth, shared);
         if (report.project_id !== projectId || report.project_node_id !== project_node_id || (report.graph_run_id ?? undefined) !== graph_run_id ||
           (report_version_id && (report.report_version_ids.length !== 1 || report.report_version_ids[0] !== report_version_id))) {
-          setResult({ identity: requestIdentity, unavailable: true });
-          return;
+          throw new ProductApiError(409, '报告归属不一致');
         }
-        setResult({ identity: requestIdentity, report });
+        return report;
+      }, signal).then(report => {
+        if (!signal.aborted) setResult({ scope: options, identity: requestIdentity, report });
       }).catch((error: unknown) => {
         if (signal.aborted) return;
         const temporary = !(error instanceof ProductApiError) ||
-          error.status >= 500 || [408, 409, 429].includes(error.status);
-        if (temporary && retries < 2) {
+          error.status >= 500 || [408, 429].includes(error.status);
+        if (temporary && retries < 1) {
           timer = setTimeout(read, 1000 * 2 ** retries++);
         } else {
-          setResult({ identity: requestIdentity, unavailable: true });
+          setResult({ scope: options, identity: requestIdentity, unavailable: true });
         }
       });
     }
     read();
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [analysis_job_id, auth, client, graph_run_id, identity, project_node_id, projectId, report_version_id, attempt]);
+  }, [enabled, analysis_job_id, auth, client, graph_run_id, identity, options, project_node_id, projectId, report_version_id, attempt]);
   function retry() {
     setResult(null);
     setAttempt(value => value + 1);
   }
-  return { loading: identity !== null && result?.identity !== identity, retry, ...(result?.identity === identity ? result : null) };
+  const active = result?.scope === options && result.identity === identity ? result : null;
+  return { loading: identity !== null && !active, retry, ...active };
 }
 
 type TrainingResult = { identity: string; page: SeriesPage; points: MetricPoint[]; lastSuccess: string | null; error: string | null };
@@ -101,6 +121,7 @@ function trainingCache(client: ProductClient) {
   return cache;
 }
 export function useTrainingObservations(client: ProductClient, projectId: string, nodeId: string, metrics: MetricConfig[], runId: string, configVersion: string, options: RequestOptions, binding?: RunBinding, graphRunId?: string) {
+  const enabled = useContext(StandardObservationReads);
   const auth = useObservationOptions(options);
   const identity = JSON.stringify([trainingCacheVersion, projectId, graphRunId, nodeId, runId, configVersion, auth, binding?.task_id, binding?.platform_node_id, metrics]);
   const cache = trainingCache(client);
@@ -113,7 +134,7 @@ export function useTrainingObservations(client: ProductClient, projectId: string
     const cached = cache.get(identity);
     const retained = cached && cached.expires > Date.now() ? cached.result : null;
     setResult(retained);
-    if (!runId || metrics.length === 0) return;
+    if (!enabled || !runId || metrics.length === 0) return;
     let cursor = retained?.page.observation_status === 'available' ? retained.page.next_cursor ?? undefined : undefined;
     const readSeries = (signal: AbortSignal) => client.trainingSeries(
       projectId, { project_node_id: nodeId, run_id: runId, graph_run_id: graphRunId, cursor }, auth, signal,
@@ -155,7 +176,7 @@ export function useTrainingObservations(client: ProductClient, projectId: string
       poller.stop();
       document.removeEventListener('visibilitychange', poller.visibilityChanged);
     };
-  }, [client, projectId, graphRunId, nodeId, runId, configVersion, auth, identity, metrics.length, cache]);
+  }, [enabled, client, projectId, graphRunId, nodeId, runId, configVersion, auth, identity, metrics.length, cache]);
   useEffect(() => {
     if (runningRef.current === running) return;
     runningRef.current = running;

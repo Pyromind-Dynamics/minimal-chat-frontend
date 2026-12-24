@@ -63,6 +63,13 @@ test('flywheel resource rows distinguish current status from round evidence', as
       assert.match(html, /live-vision/);
     });
 
+    await t.test('rounds with direct training show only the two recorded workflow stages', () => {
+      const nodes = ['train', 'evaluator'].map(node_type => ({node_type, node_id: node_type, attempts: []}));
+      const html = renderToStaticMarkup(createElement(FlywheelObservationModules, {detail: {...detail, nodes}, resources}));
+      assert.doesNotMatch(html, /Dataset/);
+      assert.match(html, /Train.*Evaluation/s);
+    });
+
     await t.test('actual zero and saturated counts render, and foreign or missing readings stay absent', () => {
       const render = (input: FlywheelResourceObservations) => renderToStaticMarkup(createElement(TracerObservationRow,
         {...expanded, module: tracerModule, resources: input}));

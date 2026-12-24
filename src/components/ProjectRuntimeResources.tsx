@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { RequestOptions } from '../api';
-import type { GraphRun, PublishedGraph } from '../echomindRuntime';
+import { isDirectTrainingGraph, type GraphRun, type PublishedGraph } from '../echomindRuntime';
 import { ProjectStorageBinding } from './ProjectStorageBinding';
 import { BatchSampleCollection } from './BatchSampleCollection';
 import {
@@ -21,6 +21,7 @@ import {
   resourceProposalCanApply,
   resourceRepairActive,
   resumeCollectionSimulation,
+  sameCollectionPause,
   setTracerAdminKey,
   startBatchSampleRun,
   type BatchSampleMode,
@@ -105,15 +106,18 @@ function ResourcePreflight({projectId, digest, requestOptions}: {
   }, [projectId, digest, requestOptions]);
   return <div aria-live="polite" className="mt-2 space-y-1 rounded bg-slate-50 p-2">
     <p className="font-medium">{checks ? '搭建前检查' : '正在检查平台资源…'}</p>
-    {checks?.map(check => <p key={check.name} className={check.status === 'blocked' ? 'text-red-700' : check.status === 'warning' ? 'text-amber-800' : 'text-slate-700'}>
+    {checks?.filter(check => check.name !== '后台 Storage'
+      || (check.status !== 'ok' && !check.message.includes('首次 Tracer JSONL 采集'))).map(check => <p key={check.name} className={check.status === 'blocked' ? 'text-red-700' : check.status === 'warning' ? 'text-amber-800' : 'text-slate-700'}>
       {check.name} · {check.status === 'blocked' && '暂不能搭建 · '}{check.message}
     </p>)}
+    <ProjectStorageBinding projectId={projectId} requestOptions={requestOptions}
+      issue={checks?.find(check => check.name === '后台 Storage' && check.status !== 'ok')?.message} />
   </div>;
 }
 
 export function ProjectRuntimeResources({
   projectId, requestOptions, published, stagingReleaseId, verifiedServingSlot, canRunCollectionBatch = false, graphRunActive = false,
-  onGraphRunStarted, onResourcesReady, onCollectionChanged, onSamplingChanged, onRequestResourceProposal, managerWorkbenchHref, resourceProposalDisabled = false,
+  onGraphRunStarted, onSlot, onResourcesReady, onCollectionChanged, onSamplingChanged, onRequestResourceProposal, managerWorkbenchHref, resourceProposalDisabled = false,
 }: {
   projectId: string;
   requestOptions: RequestOptions;
@@ -123,6 +127,7 @@ export function ProjectRuntimeResources({
   canRunCollectionBatch?: boolean;
   graphRunActive?: boolean;
   onGraphRunStarted?: (id: string, run?: GraphRun) => void;
+  onSlot?: (slot: ProjectRuntimeSlot | null) => void;
   onResourcesReady?: (id: string | null) => void;
   onCollectionChanged?: (simulation: CollectionSimulation | null) => void;
   onSamplingChanged?: (pending: boolean) => void;
@@ -137,6 +142,8 @@ export function ProjectRuntimeResources({
     && (!loadedSlot || Date.parse(verifiedServingSlot.updated_at) >= Date.parse(loadedSlot.updated_at))
     ? verifiedServingSlot : loadedSlot;
   const [simulation, setSimulation] = useState<CollectionSimulation | null>(null);
+  const [resumeWait, setResumeWait] = useState<{previous: CollectionSimulation; deadline: number} | null>(null);
+  const [verifiedTracer, setVerifiedTracer] = useState<string>();
   const [submittedRun, setSubmittedRun] = useState<GraphRun | null>(null);
   const [demoSeed, setDemoSeed] = useState<CollectionSimulation | null>(null);
   const [imageDirectory, setImageDirectory] = useState<string | null>(null);
@@ -153,6 +160,7 @@ export function ProjectRuntimeResources({
   const generation = useRef(0);
   useEffect(() => {
     setBusy(null);
+    setResumeWait(null);
     setSetupAttempt(null);
     setSetupPollExpired(false);
     return () => { generation.current += 1; };
@@ -179,14 +187,31 @@ export function ProjectRuntimeResources({
   const batchExecutionAvailable = canRunCollectionBatch && slot?.batch_execution_available === true;
   const seedRoot = demoSeed?.source?.image_root.replace(/\/+$/, '');
   const tracerDirectory = imageDirectory ?? (seedRoot ? (seedRoot.endsWith('/images') ? seedRoot : seedRoot + '/images') : undefined);
-  const defaultSourcePath = batchSampleSourcePath(published) || tracerDirectory || '';
-  const active = !!simulation && collectionSimulationActive(simulation) && !(simulation.manual_start && simulation.status === 'pending');
+  const directTraining = isDirectTrainingGraph(published?.nodes);
+  const defaultSourcePath = directTraining ? '' : batchSampleSourcePath(published) || tracerDirectory || '';
+  const resuming = !!resumeWait && simulation?.simulation_id === resumeWait.previous.simulation_id;
+  const active = resuming || (!!simulation && collectionSimulationActive(simulation) && !(simulation.manual_start && simulation.status === 'pending'));
   const activeSimulationId = publishedReleaseId && active ? simulation?.simulation_id : undefined;
   const newRunId = simulation?.graph_run_ids[0];
+  const paused = !resuming && busy !== 'collection' && simulation?.status === 'paused';
+  const pausedError = paused ? simulation.error : null;
+  const tracerBlock = !ready || !slot?.tracer?.resource_id ? '请先检查当前发布版本的 Tracer 是否就绪。'
+    : !platformBatchTrigger ? 'JSONL 采集需要平台 Tracer。可切换为直接运行已发布流程，跳过采集。'
+      : !batchExecutionAvailable ? '平台 Tracer 封批权限尚未确认，请点击「检查健康」自动校验。' : undefined;
+  const batchAccessError = /Tracer batch admin (access|API)/i.test(collectionError || pausedError || '');
+  const previousRelease = simulation && 'release_id' in simulation && typeof simulation.release_id === 'string'
+    && simulation.release_id !== publishedReleaseId;
+  const labeled = simulation?.source && 'input_format' in simulation.source && simulation.source.input_format === 'labeled_jsonl';
+  const needsLegacyAccess = ready && canRunCollectionBatch && !platformBatchTrigger && !!slot?.tracer?.resource_id
+    && paused && simulation.auto_start_graph_run && !labeled && !previousRelease
+    && (!batchExecutionAvailable || (batchAccessError && verifiedTracer !== slot.tracer.resource_id));
+  const collectionMessage = (message: string) => platformBatchTrigger && /Tracer batch admin (access|API)/i.test(message)
+    ? '平台 Tracer 封批权限未通过校验，请点「检查健康」后继续采集。' : message;
 
   useEffect(() => {
+    onSlot?.(slot);
     onResourcesReady?.(readyForPublication && releaseId ? releaseId : null);
-  }, [onResourcesReady, readyForPublication, releaseId]);
+  }, [onResourcesReady, readyForPublication, releaseId, slot, onSlot]);
 
   useEffect(() => {
     onCollectionChanged?.(publishedReleaseId ? simulation : null);
@@ -199,14 +224,20 @@ export function ProjectRuntimeResources({
     setLoadedRelease(null);
     setResourceError(null);
     setCollectionError(null);
-    const collectionConfig = publishedReleaseId ? getImageCollectionConfig(projectId, requestOptions).then(config => {
+    const collectionConfig = publishedReleaseId && !directTraining ? getImageCollectionConfig(projectId, requestOptions).then(config => {
       if (!disposed) setImageDirectory(config?.image_directory ?? null);
     }).catch(error => { if (!disposed) setCollectionError(messageOf(error)); }) : Promise.resolve();
     const resources = getRuntimeSlot(projectId, requestOptions).then(value => {
-      if (!disposed) {
-        setSlot(value);
-        setLoadedRelease(releaseId);
-      }
+      if (disposed) return;
+      setSlot(value);
+      setLoadedRelease(releaseId);
+      if (value?.active_release_id === releaseId && value.status === 'ready' && !value.resource_repair) return;
+      return getRuntimeResourceProposal(projectId, requestOptions).then(proposal => {
+        if (!disposed && proposal?.release_id === releaseId) {
+          setProposal(proposal);
+          setProposalPending(false);
+        }
+      });
     }).catch(error => { if (!disposed) setResourceError(messageOf(error)); });
     const collections = !publishedReleaseId ? Promise.resolve() : listCollectionSimulations(projectId, requestOptions).then(items => {
       if (!disposed) {
@@ -214,15 +245,9 @@ export function ProjectRuntimeResources({
         setDemoSeed(items.find(item => item.manual_start && item.auto_start_graph_run) ?? null);
       }
     }).catch(error => { if (!disposed) setCollectionError(messageOf(error)); });
-    const loadProposal = getRuntimeResourceProposal(projectId, requestOptions).then(value => {
-      if (!disposed && value?.release_id === releaseId) {
-        setProposal(value);
-        setProposalPending(false);
-      }
-    }).catch(error => { if (!disposed) setResourceError(messageOf(error)); });
-    void Promise.all([resources, collections, loadProposal, collectionConfig]).then(() => { if (!disposed) setLoading(false); });
+    void Promise.all([resources, collections, collectionConfig]).then(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
-  }, [projectId, releaseId, publishedReleaseId, reload, requestOptions]);
+  }, [projectId, releaseId, publishedReleaseId, reload, requestOptions, directTraining]);
 
   useEffect(() => {
     if (!releaseId || !proposalPending || proposal?.release_id === releaseId) return;
@@ -330,15 +355,26 @@ export function ProjectRuntimeResources({
       try {
         const result = await getCollectionSimulation(projectId, activeSimulationId, requestOptions);
         if (disposed) return;
+        if (resumeWait && sameCollectionPause(resumeWait.previous, result)) {
+          if (Date.now() < resumeWait.deadline) {
+            timer = window.setTimeout(() => void poll(), 3000);
+            return;
+          }
+          setCollectionError('尚未确认恢复结果，请刷新状态后再操作。');
+        }
+        setResumeWait(null);
         setSimulation(result);
         if (collectionSimulationActive(result)) timer = window.setTimeout(() => void poll(), 3000);
       } catch (error) {
-        if (!disposed) setCollectionError(messageOf(error));
+        if (!disposed) {
+          setResumeWait(null);
+          setCollectionError(messageOf(error));
+        }
       }
     };
     timer = window.setTimeout(() => void poll(), 3000);
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [activeSimulationId, projectId, reload, requestOptions]);
+  }, [activeSimulationId, projectId, reload, requestOptions, resumeWait]);
 
   useEffect(() => {
     if (!newRunId || !onGraphRunStarted || reportedRun.current === newRunId) return;
@@ -433,7 +469,12 @@ export function ProjectRuntimeResources({
     setBusy('health');
     setResourceError(null);
     try {
-      setSlot(await checkRuntimeSlotHealth(projectId, requestOptions));
+      const checked = await checkRuntimeSlotHealth(projectId, requestOptions);
+      setSlot(checked);
+      if (!batchExecutionAvailable && checked.batch_execution_available) {
+        setVerifiedTracer(checked.tracer?.resource_id ?? undefined);
+        if (batchAccessError) setCollectionError(null);
+      }
       setLoadedRelease(releaseId ?? null);
     } catch (error) {
       setLoadedRelease(null);
@@ -447,12 +488,15 @@ export function ProjectRuntimeResources({
     event.preventDefault();
     const form = event.currentTarget;
     const key = formText(new FormData(form), 'admin_key');
-    if (!key) return;
+    if (!key || !needsLegacyAccess || busy) return;
+    form.reset();
     setBusy('admin');
     setResourceError(null);
     try {
-      setSlot(await setTracerAdminKey(projectId, key, requestOptions));
-      form.reset();
+      const verified = await setTracerAdminKey(projectId, key, requestOptions);
+      setSlot(verified);
+      setVerifiedTracer(verified.tracer?.resource_id ?? undefined);
+      setCollectionError(null);
     } catch (error) {
       setResourceError(messageOf(error));
     } finally {
@@ -479,16 +523,23 @@ export function ProjectRuntimeResources({
   }
 
   async function resumeCollection() {
-    if (!simulation) return;
+    if (!simulation || busy || resuming) return;
+    const epoch = generation.current;
+    setVerifiedTracer(undefined);
     setBusy('collection');
     setCollectionError(null);
     try {
-      setSimulation(await resumeCollectionSimulation(projectId, simulation.simulation_id, requestOptions));
-      setReload(value => value + 1);
+      const result = await resumeCollectionSimulation(projectId, simulation.simulation_id, requestOptions);
+      if (generation.current !== epoch) return;
+      setSimulation(result);
+      // A 202 may still contain the pause observed before the worker starts.
+      if (sameCollectionPause(simulation, result)) {
+        setResumeWait({previous: simulation, deadline: Date.now() + 60_000});
+      }
     } catch (error) {
-      setCollectionError(messageOf(error));
+      if (generation.current === epoch) setCollectionError(messageOf(error));
     } finally {
-      setBusy(null);
+      if (generation.current === epoch) setBusy(null);
     }
   }
 
@@ -497,12 +548,11 @@ export function ProjectRuntimeResources({
       <h3 className="text-sm font-semibold">常驻资源</h3>
       {releaseId && <button type="button" className={buttonClass} disabled={loading || busy !== null} onClick={() => setReload(value => value + 1)}>刷新状态</button>}
     </div>
-    <ProjectStorageBinding key={projectId} projectId={projectId} requestOptions={requestOptions} />
     {!ready && !currentProposal && managerWorkbenchHref && <div className="mt-3 rounded border border-slate-200 p-3 text-xs text-slate-700">
       <p>请在原 Project 采用通过的调试方案，再让 Agent 搭建 Inference 和 Tracer。</p>
       <a href={managerWorkbenchHref} className={`${buttonClass} mt-2 inline-block border-blue-700 bg-blue-700 text-white`}>到原 Project 采用并搭建</a>
     </div>}
-    {!releaseId ? !managerWorkbenchHref && <p className="mt-2 text-xs text-slate-600">采用通过调试的执行方案后，可在这里搭建 Inference 和 Tracer。</p> : <>
+    {!releaseId ? !managerWorkbenchHref && <p className="mt-2 text-xs text-slate-600">请先检查执行方案，确认当前方案支持搭建 Inference 和 Tracer。</p> : <>
       {loading && <p role="status" className="mt-2 text-xs text-slate-500">正在读取资源状态…</p>}
       {resourceError && <p role="alert" className="mt-2 break-words text-xs text-red-700">{resourceError}</p>}
       {!setupPending && slot?.error && <p className="mt-2 break-words text-xs text-amber-800">{slot.error}</p>}
@@ -547,16 +597,6 @@ export function ProjectRuntimeResources({
         {slot.baseline && <p className="mt-2 break-words text-xs text-slate-600">评测基线 {slot.baseline.dataset_uri} · {Object.entries(slot.baseline.metrics).map(([key, value]) => `${key} ${value}`).join(' · ')}</p>}
         {slot.tracer && slot.serving_inference && <button type="button" disabled={busy !== null || loading} onClick={() => void checkHealth()} className={`${buttonClass} mt-2`}>{busy === 'health' ? '正在检查…' : '检查健康'}</button>}
         {matchesRelease && platformBatchTrigger && slot.batch_execution_available && <p className="mt-2 text-xs text-slate-600">平台 EchoMind 每采满 {batchSize} 条自动封批。</p>}
-        {canRunCollectionBatch && matchesRelease && slot.tracer?.resource_id && <details className="mt-2 rounded border p-2 text-xs text-slate-600">
-          <summary className="cursor-pointer font-medium">{platformBatchTrigger ? '配置批次自动释放' : batchExecutionAvailable ? '已验证 Tracer 批次权限' : '配置 Tracer 批次权限'}</summary>
-          {platformBatchTrigger
-            ? <p className="mt-2">绑定平台授予的 Tracer 管理密钥后，已成功且通过归档校验的旧批次可自动释放。</p>
-            : <p className="mt-2">{batchExecutionAvailable ? '单批验收会保留 Tracer 原始批次，便于核对或重试。' : '采集并运行一轮需要支持批次管理的 Tracer 和对应的 Admin Key。'}</p>}
-          <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={event => void configureTracerAdmin(event)}>
-            <ResourceField name="admin_key" label="Tracer Admin Key" type="password" autoComplete="off" required maxLength={1024} disabled={busy !== null} />
-            <button type="submit" className={buttonClass} disabled={busy !== null}>{busy === 'admin' ? '正在验证…' : '验证并保存'}</button>
-          </form>
-        </details>}
       </>}
       {!loading && !ready && !setupPending && !setupInitializing && !repairPending && loadedRelease === releaseId && <details className="mt-3 rounded border border-slate-200 p-3 text-xs">
         <summary className="cursor-pointer font-medium">绑定已有资源</summary>
@@ -574,20 +614,45 @@ export function ProjectRuntimeResources({
       </form></details>}
       {publishedReleaseId && <div className="mt-4 border-t pt-3">
         <h4 className="text-xs font-semibold">小批量采集验收</h4>
-        {collectionError && <p role="alert" className="mt-2 break-words text-xs text-red-700">{collectionError}</p>}
+        {collectionError && <p role="alert" className="mt-2 break-words text-xs text-red-700">{collectionMessage(collectionError)}</p>}
         {simulation && <div className="mt-2 space-y-1 text-xs text-slate-600" role="status">
-          <p>{collectionSimulationStatus(simulation)} · {simulation.completed_samples}/{simulation.requested_samples} 条{simulation.failed_samples > 0 ? ` · ${simulation.failed_samples} 条失败` : ''}</p>
+          <p>{simulation.training_strategy === 'quick' && '快速验收 · '}{resuming || busy === 'collection' ? '正在恢复采集' : collectionSimulationStatus(simulation)} · {simulation.completed_samples}/{simulation.requested_samples} 条{simulation.failed_samples > 0 ? ` · ${simulation.failed_samples} 条失败` : ''}</p>
           {simulation.batch_ids.length > 0 && <p className="break-words">批次 {simulation.batch_ids.join('、')}</p>}
           {simulation.graph_run_ids.length > 0 && <p className="break-words">运行 {simulation.graph_run_ids.join('、')}</p>}
-          {simulation.error && <p className="break-words text-amber-800">{simulation.error}</p>}
-          {ready && simulation.status === 'paused' && <button type="button" className={buttonClass} disabled={busy !== null || (simulation.auto_start_graph_run && !batchExecutionAvailable)} onClick={() => void resumeCollection()}>继续本次采集</button>}
+          {!resuming && busy !== 'collection' && simulation.error && <p className="break-words text-amber-800">{collectionMessage(simulation.error)}</p>}
+          {ready && paused && (previousRelease ? <p>采集所属的发布快照已变更，请按当前版本重新发起采集。</p>
+            : <button type="button" className={buttonClass} onClick={() => void resumeCollection()}
+              disabled={busy !== null || needsLegacyAccess || (simulation.auto_start_graph_run && !batchExecutionAvailable)
+                || (!!labeled && !platformBatchTrigger)}>继续本次采集</button>)}
         </div>}
+        <ProjectStorageBinding projectId={projectId} requestOptions={requestOptions}
+          issue={collectionError || (!previousRelease && (paused || simulation?.status === 'failed') ? simulation?.error : null)} />
+        {needsLegacyAccess && <LegacyTracerAccess key={slot?.tracer?.resource_id}
+          disabled={busy !== null} onVerify={configureTracerAdmin} />}
         {submittedRun && <p role="status" className="mt-2 break-words text-xs text-slate-600">已提交第 {submittedRun.round_no} 轮 · {submittedRun.run_id}</p>}
-        <BatchSampleCollection key={`${projectId}:${publishedReleaseId}`} sourcePath={defaultSourcePath} batchSize={batchSize}
+        {graphRunActive && <p role="status" className="mt-2 text-xs text-amber-800">已有未结束的飞轮轮次。可先预览训练量，待该轮完成或取消后再提交验收。</p>}
+        <BatchSampleCollection key={`${projectId}:${publishedReleaseId}`} projectId={projectId} requestOptions={requestOptions}
+          sourcePath={defaultSourcePath} batchSize={batchSize} directTraining={directTraining}
+          tracerBlock={loading ? undefined : tracerBlock} onFailure={setCollectionError}
           disabled={loading || busy !== null || !canRunCollectionBatch || active || graphRunActive} onStart={collect} />
       </div>}
     </>}
   </section>;
+}
+
+export function LegacyTracerAccess({disabled, onVerify}: {
+  disabled: boolean; onVerify: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  const [manual, setManual] = useState(false);
+  return <div className="mt-2 space-y-2 text-xs text-slate-700">
+    <p>此旧版 Tracer 缺少恢复采集所需的批次管理权限。请先点「检查健康」，由平台尝试自动验证。</p>
+    {manual ? <form className="space-y-2" onSubmit={onVerify}>
+      <p>仅使用此 Tracer 管理员提供的批次管理密钥。推理凭据无法用于批次管理。</p>
+      <ResourceField name="admin_key" label="Tracer 批次管理密钥" type="password" autoComplete="off" required maxLength={2048} disabled={disabled} />
+      <button type="submit" className={buttonClass} disabled={disabled}>验证并保存</button>
+      <button type="button" className={buttonClass} disabled={disabled} onClick={() => setManual(false)}>取消</button>
+    </form> : <button type="button" className={buttonClass} disabled={disabled} onClick={() => setManual(true)}>使用已有的管理员授权</button>}
+  </div>;
 }
 
 function ResourceSummary({title, id, health, detail, endpoint}: {

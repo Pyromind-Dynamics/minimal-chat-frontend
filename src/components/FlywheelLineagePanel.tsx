@@ -1,12 +1,14 @@
 import { useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
-import { graphRunStatusLabel, stageRunStatusLabel } from '../echomindRuntime';
+import { graphRunStatusLabel, roundLabel, stageRunStatusLabel } from '../echomindRuntime';
 import type { ProjectLineage } from '../hooks/useProjectLineage';
 import { useFlywheelResourceObservations } from '../hooks/useFlywheelResourceObservations';
 import type { LineageAsset, LineageRunDetail } from '../projectLineage';
 import { ProjectReportViewer } from './ProjectReportViewer';
 import type { ProductClient } from '../productClient';
 import { FlywheelObservationModules } from './observations/FlywheelObservationModules';
+import type { BaselineInfo } from './observations/BaselineSummary';
+import { TrainingPlanRows } from './TrainingPlanRows';
 
 const archiveLabels: Record<string, string> = {
   historical: '历史轮 · 无快照', legacy: '历史轮 · 无快照', not_recorded: '历史轮 · 无快照',
@@ -27,7 +29,7 @@ export function FlywheelRoundSelect({lineage}: {lineage: ProjectLineage}) {
         {lineage.pin && !lineage.runs.some(run => run.run_id === lineage.pin) &&
           <option value={lineage.pin}>已选轮次 · {lineage.pin.slice(0,8)}</option>}
         {lineage.runs.map(run => <option key={run.run_id} value={run.run_id}>
-          第 {run.round_no} 轮 · {graphRunStatusLabel(run.status)} · {new Date(run.created_at).toLocaleDateString()}
+          {roundLabel(run)} · {graphRunStatusLabel(run.status)} · {new Date(run.created_at).toLocaleDateString()}
         </option>)}
       </select>
     </label>
@@ -61,7 +63,8 @@ export function FlywheelRunEvidence({detail}: {detail: LineageRunDetail}) {
   }
   return <>
     <section className="my-3 rounded border bg-slate-50 p-3 text-sm" aria-label="轮次概览">
-      <h3 className="font-semibold">第 {run.round_no} 轮 · {graphRunStatusLabel(run.status)}</h3>
+      <h3 className="font-semibold">{roundLabel(run)} · {graphRunStatusLabel(run.status)}</h3>
+      <TrainingPlanRows run={run} />
       <dl className="mt-2 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
         <dt>归档</dt><dd>{archiveLabels[run.archive_status] ?? run.archive_status}</dd>
         <dt>发布版本</dt><dd className="break-all">{run.release_id}</dd>
@@ -102,31 +105,37 @@ export function FlywheelRunEvidence({detail}: {detail: LineageRunDetail}) {
   </>;
 }
 
-export function FlywheelLineagePanel({lineage, client, projectId, options, visible = true}: {
+export function FlywheelLineagePanel({lineage, client, projectId, options, baseline, visible = true, showRoundSelector = true}: {
   lineage: ProjectLineage; client: ProductClient; projectId: string; options: RequestOptions;
+  baseline?: BaselineInfo;
   visible?: boolean;
+  showRoundSelector?: boolean;
 }) {
   const [openReport, setOpenReport] = useState<string | null>(null);
+  const [openEvidence, setOpenEvidence] = useState<string | null>(null);
   const {detail, error} = lineage;
   const resources = useFlywheelResourceObservations(projectId, options, visible);
   const candidateId = detail?.report_candidate_id;
   return <div className="rsi-toolbar project-observations">
-    <FlywheelRoundSelect lineage={lineage} />
+    {showRoundSelector && <FlywheelRoundSelect lineage={lineage} />}
     {error && <p role="alert" className="my-2 text-xs text-red-700">{error} <button type="button" onClick={lineage.retry}>重试</button></p>}
     {detail
-      ? <div className="rsi-phase-row"><span>第 {detail.run.round_no} 轮</span><strong>{graphRunStatusLabel(detail.run.status)}</strong></div>
+      ? <div className="rsi-phase-row"><span>{roundLabel(detail.run)}</span><strong>{graphRunStatusLabel(detail.run.status)}</strong></div>
       : !error && <p role="status" className="my-3 text-sm text-slate-600">
       {lineage.loading || lineage.selectedId ? '正在读取飞轮记录…' : lineage.collectionPending ? '正在采集，封批后将显示本轮执行。' : '等待第一批数据。'}
     </p>}
-    <FlywheelObservationModules visible={visible} detail={detail} client={client} projectId={projectId} options={options} resources={resources}
+    <FlywheelObservationModules visible={visible} detail={detail} client={client} projectId={projectId} options={options} resources={resources} baseline={baseline}
+      round={lineage.dashboard?.data?.rounds.find(item => item.run_id === detail?.run.run_id)}
+      inspection={lineage.inspection}
       evaluationReport={candidateId && <div className="mt-2">
         {openReport === candidateId
           ? <ProjectReportViewer readOnly key={candidateId} projectId={projectId} candidateId={candidateId} provider={detail?.report_provider} requestOptions={options} onClose={() => setOpenReport(null)} />
           : <button className="observation-report-retry" type="button" onClick={() => setOpenReport(candidateId)}>查看本轮最新评测报告</button>}
       </div>} />
-    {detail && <details key={detail.run.run_id} className="my-3 text-sm">
+    {detail && <details key={detail.run.run_id} className="my-3 text-sm"
+      onToggle={event => setOpenEvidence(event.currentTarget.open ? detail.run.run_id : null)}>
       <summary className="cursor-pointer font-medium">本轮血缘与归档</summary>
-      <FlywheelRunEvidence detail={detail} />
+      {openEvidence === detail.run.run_id && <FlywheelRunEvidence detail={detail} />}
     </details>}
   </div>;
 }

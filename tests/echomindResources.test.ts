@@ -22,6 +22,41 @@ test('the resource card displays the verified pair for its own release', async (
     }));
     assert.match(render('release-a'), /inference-a.*\/workspace\/full-model.*http:\/\/inference\.invalid.*tracer-a.*http:\/\/tracer\.invalid/s);
     assert.doesNotMatch(render('release-b'), /inference-a|tracer-a/);
+    const projectId = '6742edad-2fd1-419e-9e6c-979847463fe2';
+    const script = `/app/trigger/echomind-project-${projectId}-${'a'.repeat(64)}.sh`;
+    const renderPublished = (batch_execution_available: boolean, custom_runtime_script_path?: string) =>
+      renderToStaticMarkup(createElement(ProjectRuntimeResources, {
+        projectId, requestOptions: {}, canRunCollectionBatch: true,
+        verifiedServingSlot: {...verifiedServingSlot, batch_execution_available,
+          tracer: {...verifiedServingSlot.tracer, custom_runtime_script_path}},
+        published: {publication_mode: 'production', release_id: 'release-a', nodes: []},
+      }));
+    const healthy = renderPublished(true, script);
+    const unverified = renderPublished(false, script);
+    const legacy = renderPublished(false, '/app/trigger/custom.sh');
+    for (const html of [render('release-a'), healthy, unverified, legacy]) {
+      assert.doesNotMatch(html, /后台 Storage|Sandbox ID|CPU 沙箱|检查存储绑定|配置批次自动释放|admin_key|密钥|使用已有的管理员授权/);
+    }
+    assert.match(healthy, /每采满 4 条自动封批/);
+    assert.match(unverified, /请点击「检查健康」自动校验/);
+    assert.match(legacy, /JSONL 采集需要平台 Tracer/);
+
+    const {ProjectStorageBinding} = await server.ssrLoadModule('/src/components/ProjectStorageBinding.tsx');
+    const storage = (issue?: string) => renderToStaticMarkup(createElement(ProjectStorageBinding, {projectId, requestOptions:{}, issue}));
+    for (const issue of [undefined, '后台 Storage 正在准备，请稍后继续本次采集。', 'Storage object does not exist',
+      '首次 Tracer JSONL 采集会创建并绑定项目 CPU 沙箱（4 核、8 GiB）。', 'JSONL 格式错误']) {
+      assert.equal(storage(issue), '');
+    }
+    for (const issue of ['409: 请先绑定本账号的后台 Storage Sandbox。', 'The bound Storage Sandbox is not running.',
+      '请重新检查绑定沙箱及挂载权限。']) {
+      assert.match(storage(issue), /检查存储绑定/);
+      assert.doesNotMatch(storage(issue), /Sandbox ID|验证并绑定/);
+    }
+
+    const {LegacyTracerAccess} = await server.ssrLoadModule('/src/components/ProjectRuntimeResources.tsx');
+    const repair = renderToStaticMarkup(createElement(LegacyTracerAccess, {disabled:false, onVerify:()=>assert.fail()}));
+    assert.match(repair, /检查健康.*使用已有的管理员授权/);
+    assert.doesNotMatch(repair, /admin_key|password/);
   } finally {
     await server.close();
   }
@@ -39,7 +74,7 @@ test('resource setup passes an Inference job ID and collection can seal without 
     else Reflect.deleteProperty(globalThis, 'localStorage');
   });
   try {
-    const {preflightRuntimeResources, applyRuntimeResourceProposal, requestRuntimeResourceRepair, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript, startBatchSampleRun, batchSampleSourcePath, batchSampleRequest} = await server.ssrLoadModule('/src/echomindResources.ts');
+    const {preflightRuntimeResources, applyRuntimeResourceProposal, requestRuntimeResourceRepair, ensureRuntimeSlot, setTracerAdminKey, startCollectionSimulation, resumeCollectionSimulation, startDemoCollection, sameCollectionPause, collectionSimulationActive, collectionSimulationStatus, isPlatformTracerScript, startBatchSampleRun, batchSampleSourcePath, batchSampleRequest} = await server.ssrLoadModule('/src/echomindResources.ts');
     const projectId = '6742edad-2fd1-419e-9e6c-979847463fe2';
     const scriptPath = `/app/trigger/echomind-project-${projectId}-${'a'.repeat(64)}.sh`;
     assert.equal(isPlatformTracerScript(projectId, scriptPath), true);
@@ -47,6 +82,11 @@ test('resource setup passes an Inference job ID and collection can seal without 
     assert.equal(isPlatformTracerScript('701530b0-c590-5ece-bee6-da7b16525265', scriptPath), false);
     assert.equal(isPlatformTracerScript(projectId, '/app/trigger/custom.sh'), false);
     assert.equal(isPlatformTracerScript(projectId, null), false);
+    const paused = {simulation_id: 'first', status: 'paused', updated_at: 't1', error: 'storage unavailable'};
+    assert.equal(sameCollectionPause(paused, {...paused}), true);
+    for (const change of [{simulation_id: 'second'}, {status: 'pending'}, {status: 'feeding'}, {updated_at: 't2'}, {error: 'recheck'}]) {
+      assert.equal(sameCollectionPause(paused, {...paused, ...change}), false);
+    }
     const sealed = {status: 'waiting_batch', auto_start_graph_run: false, completed_rounds: 1, requested_rounds: 1, batch_ids: ['batch-00000001']};
     const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json(sealed));
     const tracer = {origin_model: 'model', training_model: 'model', training_batch_size: 10, trajectory_buffer_size: 30,
@@ -106,6 +146,24 @@ test('resource setup passes an Inference job ID and collection can seal without 
     await startBatchSampleRun('project', 'new-project', {source_path: directory, limit: 5, offset: 0}, {});
     assert.match(String(fetch.mock.calls.at(-1)!.arguments[0]), /batch-sample-runs$/);
     const jsonl = {source_path: '/workspace/samples.jsonl', limit: 5, offset: 10};
+    const {previewBatchSampleRun} = await server.ssrLoadModule('/src/echomindResources.ts');
+    await previewBatchSampleRun('project', 20, 'quick', {});
+    const [previewUrl, previewInit] = fetch.mock.calls.at(-1)!.arguments;
+    const preview = new URL(previewUrl, 'http://localhost');
+    assert.equal(preview.pathname, '/api/echomind/projects/project/batch-sample-runs/preview');
+    assert.deepEqual(Object.fromEntries(preview.searchParams), {sample_count: '20', training_strategy: 'quick'});
+    assert.equal(previewInit.method ?? 'GET', 'GET');
+    assert.equal(previewInit.body, undefined);
+    for (const mode of ['tracer', 'graph'] as const) {
+      const selection = {...jsonl, training_strategy: 'quick'};
+      const quick = batchSampleRequest(selection, mode, null);
+      assert.equal(batchSampleRequest({...selection}, mode, quick), quick);
+      assert.notEqual(batchSampleRequest({...selection, training_strategy: 'published'}, mode, quick).id, quick.id);
+      await startBatchSampleRun('project', quick.id, selection, {}, undefined, undefined, mode);
+      const [url, request] = fetch.mock.calls.at(-1)!.arguments;
+      assert.match(String(url), mode === 'tracer' ? /tracer-collections$/ : /batch-sample-runs$/);
+      assert.deepEqual(JSON.parse(request.body), {request_id: quick.id, ...selection});
+    }
     const first = batchSampleRequest(jsonl, 'tracer', null);
     assert.equal(batchSampleRequest({...jsonl}, 'tracer', first), first);
     const graph = batchSampleRequest(jsonl, 'graph', first);

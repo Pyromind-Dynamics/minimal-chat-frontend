@@ -5,7 +5,27 @@
 .rsi-sidebar > header h2 { flex: 1; font-size: 19px; font-weight: 600; letter-spacing: -.3px; white-space: nowrap; }
 .rsi-sidebar button { cursor: pointer; }
 .rsi-sidebar :is(button, select, input, summary):focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: 2px; }
-.rsi-sidebar-toggle { width: 32px; height: 36px; border-radius: 6px; background: #f6f7fb; color: var(--rsi-muted); font-size: 19px; }
+.rsi-sidebar-toggle { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 32px; height: 36px; border-radius: 6px; color: var(--rsi-muted); }
+.rsi-sidebar-toggle:hover { color: var(--rsi-accent); background: #f6f7fb; }
+.is-production .rsi-sidebar { container: flywheel-side / inline-size; --rsi-accent: #305ded; --rsi-line: #e3e9f2; --rsi-ink: #18243a; }
+.is-production .rsi-sidebar > header { padding-block: 0; }
+.rsi-panel-tabs { flex: 1; display: flex; align-self: stretch; gap: 20px; white-space: nowrap; }
+.rsi-panel-tabs button { position: relative; font-size: 14px; color: var(--rsi-muted); font-weight: 550; }
+.rsi-panel-tabs button[aria-selected=true] { color: var(--rsi-accent); font-weight: 650; }
+.rsi-panel-tabs button[aria-selected=true]::after { content: ''; position: absolute; inset: auto 0 0; height: 3px; border-radius: 3px; background: currentColor; }
+.rsi-round-picker { padding: 12px 16px; border-bottom: 1px solid var(--rsi-line); }
+.rsi-sidebar > [role=tabpanel] { flex: 1 0 auto; min-width: 0; }
+.rsi-shortcuts button { padding: 6px; font-size: 13px; font-weight: 550; color: var(--rsi-accent); }
+.rsi-shortcuts button:hover { background: #edf3ff; border-radius: 6px; }
+.is-production .rsi-overview-item > button:hover { background: #f8faff; }
+.is-production .rsi-overview-item > button[aria-expanded=true],
+.is-production .rsi-phase-row > strong,
+.is-production .rsi-expansion-actions .rsi-expand-all { background: #edf3ff; color: var(--rsi-accent); }
+@media (min-width: 761px) {
+  .is-production .rsi-sidebar:not(.is-collapsed) { width: clamp(370px, 29vw, 460px); }
+  .rsi-sidebar.is-collapsed > .rsi-shortcuts { flex-direction: column; padding: 12px 0; border-bottom: 0; }
+  .rsi-shortcuts button { writing-mode: vertical-rl; white-space: nowrap; letter-spacing: .04em; padding: 10px 7px; }
+}
 .rsi-mobile-label { display: none; }
 .rsi-sidebar.is-collapsed { width: 52px; scrollbar-gutter: auto; }
 .rsi-sidebar.is-collapsed > header { padding: 10px; }
@@ -26,7 +46,7 @@
 .rsi-overview-columns, .rsi-overview-item > button { display: grid; grid-template-columns: minmax(126px, 1fr) 74px minmax(98px, 1fr); align-items: center; gap: 8px; }
 .rsi-overview-columns { min-height: 34px; padding: 8px; border-radius: 5px 5px 0 0; background: #f8f9fc; border-bottom: 1px solid var(--rsi-line); color: var(--rsi-muted); font-size: 12px; font-weight: 500; }
 .rsi-overview-columns > :last-child { text-align: right; }
-.rsi-overview-item { scroll-margin-top: 60px; }
+.rsi-overview-item, .rsi-overview-item > button, .rsi-overview-item [data-node-id] { scroll-margin-top: 60px; }
 .rsi-overview-item > button { width: 100%; min-height: 62px; padding: 10px 8px; border-bottom: 1px solid var(--rsi-line); text-align: left; transition: background .12s; }
 .rsi-overview-item > button:hover { background: #f8f6fc; }
 .rsi-overview-item > button[aria-expanded=true] { background: #f1ecfb; box-shadow: inset 3px 0 var(--rsi-accent); }
@@ -74,13 +94,17 @@
   .rsi-content-with-sidebar > .rsi-sidebar:not(.is-collapsed) { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; border-left: 0; }
   .rsi-sidebar.is-collapsed { width: 100%; height: auto; overflow: visible; border-left: 0; border-top: 1px solid var(--rsi-line); }
   .rsi-sidebar.is-collapsed > header { justify-content: flex-end; min-height: 44px; padding: 4px 8px; border-bottom: 0; }
+  .rsi-sidebar.is-collapsed > .rsi-shortcuts { display: grid; grid-template-columns: 1fr 1fr; align-items: stretch; padding: 0; gap: 0; }
+  .rsi-shortcuts button + button { border-left: 1px solid var(--rsi-line); }
   .rsi-sidebar .rsi-sidebar-toggle { width: auto; min-width: 76px; min-height: 36px; padding: 0 8px; font-size: 12px; }
-  .rsi-desktop-label { display: none; }
   .rsi-mobile-label { display: inline; }
   .rsi-sidebar > header h2 { font-size: 17px; }
   .rsi-overview-columns, .rsi-overview-item > button { grid-template-columns: minmax(126px, 1fr) 68px minmax(64px, 1fr); gap: 6px; }
 }
 @media (max-width: 360px) {
+  .rsi-panel-tabs { gap: 10px; }
+  .is-production .rsi-sidebar .rsi-sidebar-toggle { min-width: 32px; padding: 0; }
+  .is-production .rsi-mobile-label { display: none; }
   .rsi-overview-columns, .rsi-overview-item > button { grid-template-columns: minmax(126px, 1fr) 62px minmax(58px, 1fr); gap: 4px; padding-left: 4px; padding-right: 4px; }
 }
 @media (prefers-reduced-motion: reduce) { .rsi-overview-item > button, .rsi-preview-chevron { transition: none; } }

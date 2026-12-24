@@ -1,11 +1,13 @@
 import type { ObservationReportDetails, PanelConfig } from './observationsContract';
-import type { GraphRunStatus, SampleBatchReceipt, StageRun } from './echomindRuntime';
+import type { GraphRunStatus, SampleBatchReceipt, StageRun, TrainingPlan, TrainingStrategy } from './echomindRuntime';
 
 export interface LineageRun {
   run_id: string;
   round_no: number;
   release_id: string;
   execution_mode: string;
+  training_strategy?: TrainingStrategy;
+  training_plans?: Record<string, TrainingPlan>;
   status: GraphRunStatus;
   created_at: string;
   source_batch_id: string | null;

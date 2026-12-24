@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
 import type { PublishedGraph } from '../echomindRuntime';
+import type { DashboardRound } from '../flywheelDashboard';
 import { ProjectReportViewer } from './ProjectReportViewer';
 import { ProjectModelSwitch, type ModelSwitchChoice } from './ProjectModelSwitch';
 import { getRuntimeSlot, type ProjectRuntimeSlot } from '../echomindResources';
 import {
-  candidateLabel, comparable, deployable, deploymentActive, deploymentHistory,
+  candidateLabel, candidateRanking, comparable, deployable, deploymentActive, deploymentHistory,
   formatModelMetric, modelReports, modelSwitchReady, rankCandidates, readableReport, refreshModelReport,
   servingDeployment, startDeployment, type DeploymentRecord, type ModelEvaluationRecord,
 } from '../echomindOperations';
@@ -17,8 +18,9 @@ const checkpointLabels = {waiting: '等待评测', running: '正在评测', comp
 const reportVersion = (item: ModelEvaluationRecord) => `${item.candidate_id}:${item.checkpoint_attempt ?? 0}:${item.metrics_uri ?? item.report_uri ?? ''}`;
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
 
-export function ProjectModelOperations({ offline, projectId, requestOptions, publication, onOpenRun, onReportsChanged, onVerifiedServingSlot }: {
+export function ProjectModelOperations({ offline, projectId, requestOptions, publication, rounds = [], onOpenRun, onReportsChanged, onVerifiedServingSlot }: {
   offline?: React.ReactNode;
+  rounds?: DashboardRound[];
   projectId: string; requestOptions: RequestOptions; publication: PublishedGraph | null; onOpenRun: (runId: string) => void;
   onReportsChanged?: (reports: ModelEvaluationRecord[], error: string, loading: boolean) => void;
   onVerifiedServingSlot?: (slot: ProjectRuntimeSlot) => void;
@@ -31,8 +33,7 @@ export function ProjectModelOperations({ offline, projectId, requestOptions, pub
   const [loading, setLoading] = useState(true);
   const [selected, setSelected] = useState<string[]>([]);
   const [group, setGroup] = useState('');
-  const [metric, setMetric] = useState('mean_overall_score');
-  const [ascending, setAscending] = useState(false);
+  const [ranking, setRanking] = useState<{metric: string; ascending?: boolean}>();
   const [deploymentChoice, setDeploymentChoice] = useState<ModelSwitchChoice | null>(null);
   const [openReport, setOpenReport] = useState<string | null>(null);
   const switchSection = useRef<HTMLElement>(null);
@@ -115,7 +116,8 @@ export function ProjectModelOperations({ offline, projectId, requestOptions, pub
   const currentDeployment = servingDeployment(deployments, slot);
   const switchReadError = [errors.resources, errors.deployments].filter(Boolean).join(' · ');
   const groups = [...new Set(candidates.flatMap(item => item.comparison_group ? [item.comparison_group] : []))];
-  const metrics = [...new Set(candidates.flatMap(item => Object.keys(item.metrics)))].sort();
+  const {metrics, metric, direction} = candidateRanking(candidates, group, rounds, publication, ranking?.metric);
+  const ascending = ranking?.metric === metric && ranking.ascending != null ? ranking.ascending : direction === 'minimize';
   const visible = group ? rankCandidates(candidates, group, metric, ascending) : candidates;
   const compared = selected.map(id => candidates.find(item => item.candidate_id === id)).filter((item): item is ModelEvaluationRecord => !!item);
   const canCompare = compared.length === 2 && comparable(compared[0], compared[1]);
@@ -143,23 +145,25 @@ export function ProjectModelOperations({ offline, projectId, requestOptions, pub
       <p className="mt-1 text-xs text-slate-500">分数来自本 Project 的 Eval 产物。评测完成不自动上线；只有评测集和规则等条件一致的版本才可比较。</p>
       {errors.reports && <p role="alert" className="mt-2 text-xs text-red-700">{errors.reports}</p>}
       <div className="my-3 flex flex-wrap gap-2">
-        <select aria-label="评测比较组" className="max-w-72 rounded border p-1 text-xs" value={group} onChange={event => setGroup(event.target.value)}>
+        <select aria-label="评测比较组" className="max-w-72 rounded border p-1 text-xs" value={group}
+          onChange={event => { setGroup(event.target.value); setRanking(undefined); }}>
           <option value="">全部版本 · 按时间查看</option>
           {groups.map((value, index) => <option key={value} value={value}>相同评测口径 {index + 1} · {value.slice(0, 8)}</option>)}
         </select>
-        {group && <>
-          <select aria-label="排名指标" className="rounded border p-1 text-xs" value={metric} onChange={event => setMetric(event.target.value)}>
-            {!metrics.includes(metric) && <option value={metric}>{metric}</option>}
+        {group && metric && <>
+          <select aria-label="排名指标" className="rounded border p-1 text-xs" value={metric} onChange={event => setRanking({metric: event.target.value})}>
             {metrics.map(value => <option key={value} value={value}>{value}</option>)}
           </select>
-          <select aria-label="排名方向" className="rounded border p-1 text-xs" value={ascending ? 'asc' : 'desc'} onChange={event => setAscending(event.target.value === 'asc')}>
-            <option value="desc">越高越好</option><option value="asc">越低越好</option>
+          <select aria-label="排名方向" className="rounded border p-1 text-xs" value={ascending ? 'asc' : 'desc'}
+            onChange={event => setRanking({metric, ascending: event.target.value === 'asc'})}>
+            <option value="desc">从高到低{direction === 'maximize' && '（推荐）'}</option>
+            <option value="asc">从低到高{direction === 'minimize' && '（推荐）'}</option>
           </select>
         </>}
       </div>
       {loading && <p className="text-xs">正在读取模型记录…</p>}
       {!loading && !candidates.length && <p className="text-xs text-slate-500">还没有完成训练与评测的模型版本。</p>}
-      {group && !visible.length && <p className="text-xs text-slate-500">该比较组没有此指标，不生成排名。</p>}
+      {group && !visible.length && <p className="text-xs text-slate-500">该比较组暂无可排名的评测指标。</p>}
       <div className="space-y-3">{visible.map(candidate => <ModelReportCard key={candidate.candidate_id} candidate={candidate}
         selected={selected.includes(candidate.candidate_id)} current={currentDeployment?.candidate_id === candidate.candidate_id}
         busy={!!busy || !!activeDeployment} error={errors[candidate.candidate_id]}
@@ -216,8 +220,9 @@ export function ModelReportCard({candidate, selected, current, busy, error, onSe
       <button className={button} disabled={busy || !readableReport(candidate)} onClick={onRead}>读取评测报告</button>
       {onView && <button className={button} disabled={!readableReport(candidate) || candidate.report_status === 'pending'} onClick={onView}>查看报告与样本</button>}
       <button className={button} onClick={onRun}>查看执行记录</button>
-      <button className={button} disabled={busy || !deployable(candidate)} onClick={onDeploy}>在模型切换中选择</button>
+      {candidate.training_strategy !== 'quick' && <button className={button} disabled={busy || !deployable(candidate)} onClick={onDeploy}>在模型切换中选择</button>}
     </div>
-    {!deployable(candidate) && <p className="mt-2 text-slate-500">只有已验证的生产评测报告和完整模型产物可用于部署。</p>}
+    {!deployable(candidate) && <p className="mt-2 text-slate-500">{candidate.training_strategy === 'quick'
+      ? '快速验收仅用于验证流程，模型不能上线。' : '只有已验证的生产评测报告和完整模型产物可用于部署。'}</p>}
   </article>;
 }
