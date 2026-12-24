@@ -3,19 +3,20 @@ import { useId, useMemo, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../api';
 import { getLatestPlan, type ChatEvent } from '../types';
 import { ChatEventList } from './ChatPanel';
-import { toolInterval, toolIntervals } from '../toolDuration';
+import { toolInterval, toolIntervals, type ToolInterval } from '../toolDuration';
 import { ToolTimingScope, ToolDuration } from './ToolDuration';
 import { PlanBlock } from './PlanBlock';
 
-export function ExecutionDetails({ label, summary, running = false, children, events, options, startedAt }: {
+export function ExecutionDetails({ label, summary, running = false, children, events, options, startedAt, timing }: {
   label: string; summary: string; running?: boolean; children?: ReactNode; events: ChatEvent[]; options: RequestOptions;
   startedAt?: string | null;
+  timing?: ToolInterval | null;
 }) {
   const [open, setOpen] = useState(false);
   const arcGradientId = useId();
-  const intervals = useMemo(() => startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt]);
+  const intervals = useMemo(() => timing !== undefined ? [timing] : startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt, timing]);
   const hasDetails = events.length > 0 || Boolean(children);
-  if (!hasDetails && !running) return null;
+  if (!hasDetails && !running && !timing) return null;
   const plan = open ? getLatestPlan(events) : undefined;
   const rowClasses = `flex min-h-7 w-fit max-w-full items-center gap-2.5 rounded-md py-1 pr-2 text-xs leading-5 ${running ? 'font-medium text-slate-700' : 'text-slate-600'}`;
   const heading = <>
@@ -37,7 +38,7 @@ export function ExecutionDetails({ label, summary, running = false, children, ev
       </svg>
     </span>}
     <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]" title={summary}>{summary}</span>
-    <ToolDuration intervals={intervals} group />
+    <ToolDuration intervals={intervals} group turn={timing !== undefined} agent={!!startedAt} />
   </>;
   if (!hasDetails) return <div role="status" aria-label={label} className={`mb-2 ${rowClasses}`}>{heading}</div>;
 

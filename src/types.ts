@@ -466,7 +466,7 @@ export interface ConversationSnapshot {
   task_origins?: Record<string, string>;
   task_runs?: Record<string, { task_id: string; status: ExecutionStatus; seq: number }>;
   external_tasks?: {
-    task_id: string; status: string; run_id?: string | null; kind?: string;
+    task_id: string; status: string; run_id?: string | null; kind?: string; graph_run_id?: string | null; updated_at?: string;
     correlation?: {
       type?: 'main' | 'subagent';
       task_kind?: string;
@@ -478,6 +478,8 @@ export interface ConversationSnapshot {
   pending_inputs?: PendingUserInput[];
   automatic_turns_suspended?: boolean;
   compaction_status?: 'started' | 'completed' | 'skipped' | 'failed' | null;
+  context_usage?: { context_window: number; tokens: number | null } | null;
+  run_timings?: Record<string, { started_at: string; completed_at?: string | null }>;
   usage: ProductUsage;
 }
 

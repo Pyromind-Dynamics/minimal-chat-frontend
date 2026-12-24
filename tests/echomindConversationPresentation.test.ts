@@ -408,6 +408,19 @@ test('tool groups show the union of intervals and show inline previews alongside
       label: '执行详情', summary: '调用工具', events, options: {},
     }));
     assert.match(header, /工具总耗时 2.4 s/);
+    const turn = renderToStaticMarkup(createElement(ExecutionDetails, {
+      label: '执行详情', summary: '调用工具', events, options: {}, timing: { start: 0, end: 149419 },
+    }));
+    assert.match(turn, /本轮耗时 2 m 29 s/);
+    assert.doesNotMatch(turn, /工具总耗时/);
+    const { ContextMeter } = await server.ssrLoadModule('/src/components/ContextMeter.tsx');
+    const meter = (tokens: number | null) => renderToStaticMarkup(createElement(ContextMeter, {
+      usage: { tokens, context_window: 128000 },
+    }));
+    assert.match(meter(52000), /52,000 \/ 128,000 · 41%/);
+    assert.match(meter(null), /128,000 tokens · 占用待更新/);
+    assert.doesNotMatch(meter(null), /0%/);
+    assert.equal(renderToStaticMarkup(createElement(ContextMeter, {})), '');
   } finally { await server.close(); }
 });
 

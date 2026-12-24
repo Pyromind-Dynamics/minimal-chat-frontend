@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { elapsedMs, formatDuration, toolInterval } from '../src/toolDuration.ts';
-import type { ObservationEvent } from '../src/types';
+import { elapsedMs, formatDuration, toolInterval, turnClock } from '../src/toolDuration.ts';
+import type { ChatEvent, ConversationSnapshot, ObservationEvent } from '../src/types';
 
 test('unordered, nested and parallel calls count active time once and exclude idle gaps', () => {
   const intervals = [
@@ -26,4 +26,49 @@ test('missing, incomplete and reversed timestamps cannot produce fabricated dura
   assert.equal(formatDuration(1250), '1.3 s');
   assert.equal(formatDuration(61000), '1 m 1 s');
   assert.equal(formatDuration(3661000), '1 h 1 m 1 s');
+});
+
+const iso = (ms: number) => new Date(ms).toISOString();
+const snapshot = {
+  status: 'running', active_run_id: 'current', capabilities: {},
+  run_timings: {
+    old: { started_at: iso(1010), completed_at: iso(150419) },
+    current: { started_at: iso(200000) },
+  },
+} as ConversationSnapshot;
+
+test('the turn includes model time before and after tools and stops at the recorded finish', () => {
+  const clock = turnClock(snapshot);
+  const events = [
+    { kind: 'MessageEvent', llm_message: { role: 'user' }, run_id: 'old', timestamp: iso(1000) },
+    { kind: 'ActionEvent', run_id: 'old', timestamp: iso(52000) },
+  ] as ChatEvent[];
+  assert.deepEqual(clock(events), { start: 1000, end: 150419 });
+  assert.deepEqual(clock(events.slice(1)), { start: 1010, end: 150419 });
+  assert.deepEqual(clock([], 'old'), { start: 1010, end: 150419 });
+  assert.equal(clock([], 'missing'), null);
+  assert.equal(turnClock(null)(events), null);
+});
+
+test('a live turn ticks before its first tool and through waits without advancing archived runs', () => {
+  assert.deepEqual(turnClock(snapshot)([], null, true), { start: 200000, end: null });
+  const wait = turnClock({ ...snapshot, status: 'waiting_for_input' });
+  assert.equal(elapsedMs([wait([], 'current')], 224000), 24000);
+  assert.equal(wait([], 'old')?.end, 150419);
+  assert.equal(turnClock({ ...snapshot, automatic_turns_suspended: true })([], 'current'), null);
+  const pending = turnClock({ ...snapshot, active_run_id: null, status: 'waiting_for_external_task',
+    external_tasks: [{ run_id: 'current', task_id: 'job', status: 'running' }],
+  } as ConversationSnapshot);
+  assert.deepEqual(pending([], 'current'), { start: 200000, end: null });
+});
+
+test('a terminal receipt preserves the wait and never adds unrelated background work', () => {
+  const done = turnClock({ ...snapshot, status: 'idle', active_run_id: null, external_tasks: [
+    { run_id: 'old', task_id: 'job', status: 'succeeded', updated_at: iso(188000) },
+    { run_id: 'old', task_id: 'child', status: 'succeeded', updated_at: iso(250000), correlation: { type: 'subagent' } },
+    { run_id: 'old', task_id: 'other', status: 'succeeded', updated_at: iso(260000), graph_run_id: 'graph' },
+  ] });
+  assert.deepEqual(done([], 'old'), { start: 1010, end: 188000 });
+  const wait = turnClock({ ...snapshot, status: 'waiting_for_confirmation', active_run_id: null });
+  assert.deepEqual(wait([], 'current'), { start: 200000, end: null });
 });

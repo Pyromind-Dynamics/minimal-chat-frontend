@@ -4,6 +4,7 @@ import { groupEchoMindTurns, type EchoMindTurn } from '../echomindConversationPr
 import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
 import type { ChatEvent, ConversationSnapshot } from '../types';
 import { ChatEventList } from './ChatPanel';
+import { turnClock, type ToolInterval } from '../toolDuration';
 import { ExecutionDetails } from './ExecutionDetails';
 
 export function EchoMindConversationTimeline({
@@ -19,6 +20,8 @@ export function EchoMindConversationTimeline({
 } & ({ projectChat: true; executionEvents?: never } | { projectChat?: false; executionEvents: ChatEvent[] })) {
   const { entries, turns, background } = useMemo(() => groupEchoMindTurns(events, executionEvents ?? [], snapshot, projectChat),
     [events, executionEvents, snapshot, projectChat]);
+  const timing = useMemo(() => turnClock(snapshot), [snapshot]);
+  const latestBackgroundTool = background.findLast(event => event.kind === 'ActionEvent');
   const backgroundActivity = summarizeToolActivity(background);
   const currentWork = readOnly || snapshot?.capabilities.read_only ? undefined : workingText;
   // Guidance starts a new turn inside the original run. Its first turn ID
@@ -40,28 +43,30 @@ export function EchoMindConversationTimeline({
       }
       return <Fragment key={entry.id}>
         <ChatEventList events={entry.messages.slice(0, 1)} requestOptions={options} />
-        <TurnExecution turn={entry.turn} options={options} onOpenConfirmation={onOpenConfirmation}
+        <TurnExecution turn={entry.turn} options={options}
+          timing={timing([...entry.turn.messages, ...entry.turn.execution], entry.turn.id, entry.turn === activeTurn)} onOpenConfirmation={onOpenConfirmation}
           workingText={entry.turn === activeTurn ? currentWork : undefined} />
         <ChatEventList events={entry.messages.slice(1)} requestOptions={options} />
       </Fragment>;
     })}
     {background.length > 0 && <ExecutionDetails label="会话执行记录"
       summary={backgroundStatus ? `会话执行记录 · ${backgroundStatus.text}` : '会话执行记录'}
-      running={backgroundStatus?.running}
+      timing={timing([], activeBackground ? activeRunId : latestBackgroundTool?.run_id, !!activeBackground)} running={backgroundStatus?.running}
       events={background} options={options} />}
     {currentWork && !activeTurn && !activeBackground && <ExecutionDetails label="实时工具活动"
-      summary={currentWork} running events={[]} options={options} />}
+      summary={currentWork} running timing={timing([], activeRunId, true)} events={[]} options={options} />}
   </>;
 }
 
-function TurnExecution({ turn, options, onOpenConfirmation, workingText }: {
+function TurnExecution({ turn, options, onOpenConfirmation, workingText, timing }: {
   turn: EchoMindTurn;
+  timing: ToolInterval | null;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
   workingText?: string;
 }) {
   const { execution: events, progress, needsConfirmation } = turn;
-  if (!progress.length && !events.length && !needsConfirmation && !workingText) return null;
+  if (!progress.length && !events.length && !needsConfirmation && !workingText && !timing) return null;
   const activity = summarizeToolActivity(events);
   const attention = progress.filter(item => item.needsAttention);
   const primary = progress.find(item => !item.needsAttention && !item.settled)
@@ -76,7 +81,7 @@ function TurnExecution({ turn, options, onOpenConfirmation, workingText }: {
     ? activity.text : pendingProgress ?? activity?.text) ?? progressText ?? '执行详情';
   return <section aria-label="本轮执行" className="min-w-0">
     {primary && !events.length && !hasDetails && <p className="mb-2 break-words text-xs text-slate-600">{progressText}</p>}
-    <ExecutionDetails label="执行详情" summary={summary} running={live?.running} events={events} options={options}>
+    <ExecutionDetails label="执行详情" timing={timing} summary={summary} running={live?.running} events={events} options={options}>
       {hasDetails && <>
         {taskDetails.length > 0 && <ul className="mb-2 space-y-1 text-xs text-slate-700">
           {taskDetails.map(item => <li key={item.id} className="break-words">

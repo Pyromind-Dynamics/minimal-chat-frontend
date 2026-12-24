@@ -5,6 +5,7 @@ import { useProductEventStream } from '../hooks/useProductEventStream';
 import type { EchoMindChatClient, ProductClient } from '../productClient';
 import type { ConversationSnapshot, ProductEvent } from '../types';
 import { ChatPanel } from './ChatPanel';
+import { ContextMeter } from './ContextMeter';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ECHOMIND_MESSAGE_PLACEHOLDER, IMMEDIATE_COMMAND_PREFIX, projectChatEvents, publicChatEvents } from '../echomindConversationPresentation';
 import { MessageInput } from './MessageInput';
@@ -193,6 +194,7 @@ function AgentChat({
   const replying = state.status === 'running' && !state.snapshot?.capabilities.read_only;
   return <ProjectChatDrawer
     history={expanded => <>
+      {state.snapshot?.context_usage && <div className="px-4 pt-1"><ContextMeter usage={state.snapshot.context_usage} /></div>}
       <ChatPanel active={expanded} autoScroll="follow" logLabel="EchoMind 对话记录" emptyText="可以继续提问或补充需求。"
         events={messages} requestOptions={options} status={state.status}
         timeline={(replying || events.length > 0) && <EchoMindConversationTimeline projectChat

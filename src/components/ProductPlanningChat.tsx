@@ -24,7 +24,8 @@ import { ChatEventList, ChatPanel } from './ChatPanel';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
 import { ToolDuration } from './ToolDuration';
-import { toolInterval } from '../toolDuration';
+import { ContextMeter } from './ContextMeter';
+import { toolInterval, turnClock } from '../toolDuration';
 import { MessageInput } from './MessageInput';
 import { ECHOMIND_MESSAGE_PLACEHOLDER, mainAgentMessages, mainAgentProjectEntries, mainAgentToolbars, mergeChatHistory, preparationChatEvents, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
 import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
@@ -671,7 +672,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       const recheckId = state.snapshot?.train_recheck_run_id;
       if (action === 'recheckTrain' && (!recheckId || !isManagerProject || id !== state.snapshot?.conversation_id)) return;
       const resumeMessages = {
-        recheckTrain: '请复查原训练尝试，在已授权的范围内继续。保留原评测 Watch，确认未提交、必检项通过且没有待决问题后才继续。缺少可选诊断时请用其他证据核验，不要重复提交。',
+        recheckTrain: '请复查原训练尝试，在已授权的范围内继续。保留原评测 Watch。先查询当前尝试编号。若系统已为输入目录冲突创建新尝试，用本次训练 DSL 的独立输出目录登记新 Watch。确认未提交、必检项通过且没有待决问题后才继续。缺少可选诊断时请用其他证据核验，不要重复提交。',
         continue: '用户要求继续已授权的任务。',
         reask: '请用 ask_user 重新发出上一次中断的问题和原选项，并等待我选择。在我回答前不要提交、重试或执行任何其他任务。',
         resumeQueue: '请恢复项目待办队列。请直接结束本次唤醒回合，等待调度器交付已入队的需求后按其内容执行。',
@@ -826,6 +827,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const { history: projectTimeline, live: liveProjectTools } = useMemo(() =>
     mainAgentToolbars(projectEntries, state.snapshot, state.status), [projectEntries, state.snapshot, state.status]);
   const projectWorkingText = conversationWorking ? '正在执行项目…' : platformWorking ? '项目任务运行中…' : undefined;
+  const timing = useMemo(() => turnClock(state.snapshot), [state.snapshot]);
   const liveProjectActivity = liveToolActivity(summarizeToolActivity(liveProjectTools), projectWorkingText);
   const archivedExecution = useMemo(() => {
     if (!isProject || !state.snapshot?.capabilities.read_only) return [];
@@ -920,6 +922,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     <span className="flex flex-wrap items-center gap-2 text-sm text-slate-700" role="status">
       {(state.status === 'running' || (platformTaskRunning && !executionSuspended)) && <span aria-hidden="true" className="size-2 rounded-full bg-blue-500" />}
       <span>{recoveryAction === 'recheckTrain' ? '训练提交待复查，继续前将核对平台回执' : executionStatus}</span>
+      <ContextMeter usage={state.snapshot.context_usage} />
       {queuedCount > 0 && <span className="text-xs text-slate-500">待处理 {queuedCount} 项</span>}
       {pendingCount > 0 && <span className="text-xs text-amber-700">待确认 {pendingCount} 项</span>}
       {!loading && progressConnection === 'connecting' && <span className="text-xs text-slate-500">正在同步进度</span>}
@@ -1095,11 +1098,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                       events={[entry.message]} requestOptions={options} />;
                     const activity = summarizeToolActivity(entry.events);
                     return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                      summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
+                      timing={timing(entry.events, entry.run)} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
                   })}
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} running={liveProjectActivity.running}
-                    events={liveProjectTools} options={options} />}
+                    timing={timing(liveProjectTools, snapshot?.active_run_id, true)} events={liveProjectTools} options={options} />}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;

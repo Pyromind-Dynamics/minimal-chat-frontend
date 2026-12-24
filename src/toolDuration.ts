@@ -1,5 +1,5 @@
 import { observationsFor } from './toolActivityPresentation.ts';
-import type { ChatEvent, ObservationEvent } from './types';
+import type { ChatEvent, ConversationSnapshot, ObservationEvent } from './types';
 
 export interface ToolInterval {
   start: number;
@@ -43,4 +43,56 @@ export function formatDuration(ms: number | null): string {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor(seconds / 60) % 60;
   return (hours ? `${hours} h ` : '') + `${minutes} m ${seconds % 60} s`;
+}
+
+// An execution may have several tool groups, or none. The run clock is
+// independent of calls and remains open while waiting for user input.
+export function turnClock(snapshot: ConversationSnapshot | null) {
+  const runs = snapshot?.run_timings ?? {};
+  const active = !snapshot?.capabilities.read_only && !snapshot?.automatic_turns_suspended;
+  // A platform job can stay in the foreground after the submitting model
+  // goes idle. Preserve that wait when its receipt arrives. A callback can
+  // have its own run and is timed separately unless grouped with this turn.
+  const waiting = new Set<string>();
+  const receipts = new Map<string, number>();
+  for (const task of snapshot?.external_tasks ?? []) {
+    const id = task.run_id;
+    if (!id || !runs[id] || task.correlation?.type === 'subagent' || task.graph_run_id ||
+        task.kind === 'historical_experience' || task.kind === 'graph_await') continue;
+    if (task.status === 'running' || task.status === 'pending') waiting.add(id);
+    else if (task.updated_at && task.status !== 'waiting') {
+      const at = Date.parse(task.updated_at);
+      if (Number.isFinite(at)) receipts.set(id, Math.max(receipts.get(id) ?? -Infinity, at));
+    }
+  }
+  const status = snapshot?.status;
+  const foreground = snapshot?.active_run_id
+    ?? (status === 'waiting_for_external_task' ? [...waiting].at(-1) : undefined)
+    ?? (status === 'waiting_for_input' ? snapshot?.pending_inputs?.[0]?.run_id : undefined)
+    ?? (status === 'waiting_for_confirmation' ? Object.keys(runs).findLast(id => !runs[id].completed_at) : undefined);
+  return (events: ChatEvent[], fallback?: string | null, live = false): ToolInterval | null => {
+    const user = events.find(e => e.kind === 'MessageEvent' && e.llm_message.role === 'user');
+    const ids = new Set<string>();
+    for (const event of events) {
+      if ((event.kind === 'ActionEvent' || event.kind === 'MessageEvent') && event.run_id) ids.add(event.run_id);
+    }
+    if (fallback && !ids.size) ids.add(fallback);
+    if (live && foreground) ids.add(foreground);
+    const times = [...ids].flatMap(id => runs[id] ? [runs[id]] : []);
+    const userStart = user && 'timestamp' in user ? Date.parse(user.timestamp) : NaN;
+    const starts = times.map(t => Date.parse(t.started_at)).filter(Number.isFinite);
+    const start = Number.isFinite(userStart) ? userStart : Math.min(...starts);
+    if (!Number.isFinite(start)) return null;
+    if (active && ((foreground && ids.has(foreground)) || (live && !foreground))
+        && ['running', 'waiting_for_confirmation', 'waiting_for_input', 'waiting_for_external_task'].includes(snapshot?.status ?? '')) {
+      return { start, end: null };
+    }
+    const ends = times.flatMap(t => t.completed_at ? [Date.parse(t.completed_at)] : []);
+    for (const id of ids) {
+      const receipt = receipts.get(id);
+      if (receipt !== undefined && runs[id]?.completed_at) ends.push(receipt);
+    }
+    const end = Math.max(...ends);
+    return end >= start ? { start, end } : null;
+  };
 }
