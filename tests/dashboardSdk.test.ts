@@ -245,15 +245,32 @@ test('revision discovery pauses while hidden and stops at its attempt budget', a
   } finally {poller.stop();}
 });
 
-test('terminal authoring jobs stop discovery even when the template id is unchanged', async t => {
-  const {startDashboardDiscovery} = await import('../src/dashboardDiscovery.ts');
+test('authoring failures explain the final error and last validation without exposing raw feedback', async () => {
+  const {dashboardAuthoringFailure} = await import('../src/dashboardDiscovery.ts');
+  const failed = {job_id:'job', template_id:null, status:'failed' as const, error_code:'presentation_deadline'};
+  const message = dashboardAuthoringFailure({...failed, presentation_issues:[
+    'report_section_not_detected: internal details',
+    'metrics_train_only: internal details',
+    'unknown_issue: internal details',
+  ]});
+  assert.match(message, /超时/);
+  assert.match(message, /报告详情区/);
+  assert.match(message, /只有训练阶段/);
+  assert.doesNotMatch(message, /internal|unknown_issue|presentation_deadline/);
+  assert.match(dashboardAuthoringFailure({...failed, error_code:'generation_failed'}), /看板生成失败/);
+  assert.match(dashboardAuthoringFailure({...failed, status:'superseded'}), /后续请求替代/);
+  assert.equal(dashboardAuthoringFailure({...failed, status:'running'}), '');
+});
+
+test('discovery covers the full authoring deadline and stops on terminal jobs even with an unchanged template', async t => {
+  const {DASHBOARD_AUTHORING_MAX_ATTEMPTS, startDashboardDiscovery} = await import('../src/dashboardDiscovery.ts');
   t.mock.timers.enable({apis:['setTimeout', 'Date'], now:0});
   for (const terminal of ['succeeded', 'failed', 'superseded']) {
     let status = 'running';
     let reads = 0;
     let errors = 0;
     const poller = startDashboardDiscovery({
-      previousTemplateId:'old', maxAttempts:60, isVisible:() => true,
+      previousTemplateId:'old', maxAttempts:DASHBOARD_AUTHORING_MAX_ATTEMPTS, isVisible:() => true,
       isComplete:view => status === 'failed' || status === 'superseded' || (status === 'succeeded' && view?.template?.id === 'old'),
       read:async () => {
         reads++;
@@ -263,9 +280,11 @@ test('terminal authoring jobs stop discovery even when the template id is unchan
       onData:() => {}, onError:() => {errors++;}, onExhausted:() => assert.fail('terminal job must not exhaust retries'),
     });
     try {
-      await flush(); status = terminal;
-      t.mock.timers.tick(5000); await flush(); assert.equal(reads, 2);
-      t.mock.timers.tick(60_000); await flush(); assert.equal(reads, 2);
+      await flush();
+      for (let ms = 5000; ms < 620_000; ms += 5000) {t.mock.timers.tick(5000); await flush();}
+      status = terminal;
+      t.mock.timers.tick(5000); await flush(); assert.equal(reads, 125);
+      t.mock.timers.tick(60_000); await flush(); assert.equal(reads, 125);
       assert.equal(errors, terminal === 'succeeded' ? 0 : 1);
     } finally {poller.stop();}
   }

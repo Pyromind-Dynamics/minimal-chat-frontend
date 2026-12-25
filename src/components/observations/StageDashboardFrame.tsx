@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { dashboardQueryString, requiresStandardTrainingDetails, type DashboardAuthoringJob, type DashboardView } from '../../dashboardContract';
 import { cachedDashboard, loadDashboard, missingSourceWithReceipt, type DashboardTarget } from '../../dashboardReads';
-import { startDashboardDiscovery } from '../../dashboardDiscovery';
+import { DASHBOARD_AUTHORING_MAX_ATTEMPTS, dashboardAuthoringFailure, startDashboardDiscovery } from '../../dashboardDiscovery';
 import { StandardObservationReads } from '../../hooks/useProjectObservations';
 import { dashboardDocument } from '../../dashboardDocument';
 import { createDashboardReader, dashboardArguments } from '../../dashboardHostSdk';
@@ -55,23 +55,24 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
       : '正在生成展示，完成后自动更新。';
     if (updating) setNotice({identity, message: waitingMessage});
     let authoringJob: DashboardAuthoringJob | undefined;
-    const jobFailed = () => authoringJob?.status === 'failed' || authoringJob?.status === 'superseded';
-    const jobFailureMessage = () => authoringJob?.status === 'superseded'
-      ? '此次调整已由后续请求替代，当前内容已保留。'
-      : `展示调整失败，当前内容已保留。${authoringJob?.error_code ? `原因：${authoringJob.error_code}` : ''}`;
+    let jobFailure = '';
+    let lastView: DashboardView | undefined;
     const poller = startDashboardDiscovery({
       isVisible: () => currentVisible.current !== false && !document.hidden,
       previousTemplateId: updating ? updateRequest.previousTemplateId : undefined,
-      maxAttempts: updating ? 60 : undefined,
-      isComplete: updating ? view => jobFailed() || (authoringJob?.status === 'succeeded' &&
+      maxAttempts: updating ? DASHBOARD_AUTHORING_MAX_ATTEMPTS : undefined,
+      isComplete: updating ? view => !!jobFailure || (authoringJob?.status === 'succeeded' &&
         (!authoringJob.template_id || view?.template?.id === authoringJob.template_id))
         : query.graph_run_id ? view => !!view : undefined,
       onExhausted: () => setNotice({identity, message: '展示尚未更新，稍后可重新检查。当前内容已保留。', retry: true}),
       read: async signal => {
         if (updating) {
           authoringJob = await client.dashboardAuthoringJob(projectId, updateRequest.jobId, options, signal);
+          jobFailure = dashboardAuthoringFailure(authoringJob);
+          if (lastView && (authoringJob.status === 'queued' || authoringJob.status === 'running')) return lastView;
         }
-        return loadDashboard(identity, signal, updating || retry > 0);
+        lastView = await loadDashboard(identity, signal, updating || retry > 0);
+        return lastView;
       },
       onData: view => {
         if (!updating || (authoringJob?.status === 'succeeded' &&
@@ -81,13 +82,13 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
           setNotice(current => current?.identity === identity ? null : current);
         } else {
           setLoaded(current => current?.identity === identity && current.view?.template ? current : {identity, view});
-          setNotice({identity, message: jobFailed() ? jobFailureMessage() : waitingMessage});
+          setNotice({identity, message: jobFailure || waitingMessage});
         }
       },
       onError: error => {
         const denied = 'status' in error && (error.status === 401 || error.status === 403);
         setLoaded(current => !denied && current?.identity === identity ? current : {identity, view:null});
-        setNotice({identity, message: jobFailed() ? jobFailureMessage() : `${denied ? '读取展示需要重新验证身份。' : '暂时无法读取展示。'}原因：${error.message.slice(0, 1000)}`, retry: !jobFailed()});
+        setNotice({identity, message: jobFailure || `${denied ? '读取展示需要重新验证身份。' : '暂时无法读取展示。'}原因：${error.message.slice(0, 1000)}`, retry: !jobFailure});
       },
     });
     notifyDiscoveryVisibility.current = poller.visibilityChanged;

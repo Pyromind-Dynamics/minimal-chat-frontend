@@ -49,6 +49,7 @@ export interface DashboardAuthoringJob {
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'superseded';
   template_id: string | null;
   error_code: string | null;
+  presentation_issues?: string[];
 }
 
 export function dashboardQueryString(query: DashboardQuery): string {
