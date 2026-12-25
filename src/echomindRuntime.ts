@@ -254,6 +254,7 @@ export function consolidationArchiveAssets(assets: ConsolidationReview['assets']
 
 export interface RuntimeContractUpgradeDraft {
   schema_version: number;
+  quick_sample_limit?: number | null;
   source_project_id: string;
   source_graph_id: string;
   source_graph_digest: string;
@@ -433,6 +434,7 @@ export type TrainingStrategy = 'quick' | 'published';
 export interface TrainingPlan {
   training_strategy: TrainingStrategy;
   sample_count: number;
+  recommended_sample_count?: number | null;
   algorithm: string;
   steps: number | null;
   save_steps: number | null;

@@ -50,7 +50,12 @@ const MODEL_PREPARATION_STATUS = {
 
 const inputClass = 'mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-xs disabled:bg-slate-50';
 const buttonClass = 'rounded border px-3 py-1.5 text-xs font-medium disabled:opacity-40';
-export const RESOURCE_PROPOSAL_REQUEST = '请为当前 Project 的执行方案准备常驻 Inference 和 Tracer 的搭建方案。常驻 Inference 默认使用已批准的基模，省略 model_path；仅当我在主对话明确指定 Train 模型时才使用该训练模型。如为 LoRA adapter，请先准备模型合并工作流，用 validate_workflow_dsl 校验，将验证图路径 workflow_path 和完整模型输出 output_model_path 写入 model_preparation。由工程执行已确认的方案，无需直接通过 SDK 创建平台任务或另建 Eval。沿用已确认的模型名和 GPU 规格；缺少的参数请向我确认。把方案交给我审阅。';
+export const RESOURCE_PROPOSAL_REQUEST = [
+  "请为当前 Project 准备常驻 Inference 和 Tracer 的搭建方案。先用 propose_runtime_resources(action='inspect') 核对当前资源和 tracer_batch_recommendation。",
+  '常驻 Inference 默认使用已批准的基模，省略 model_path。仅当我在主对话明确指定 Train 模型时才使用该训练模型。如为 LoRA adapter，请先准备模型合并工作流，用 validate_workflow_dsl 校验，将验证图路径 workflow_path 和完整模型输出 output_model_path 写入 model_preparation。',
+  '新建 Tracer 时，优先采用我明确指定的每批条数。否则优先采用 tracer_batch_recommendation.batch_size，目标是按发布版训练参数每批训练到一个保存间隔（save_steps），约一个 checkpoint。结合 reason 说明推荐依据和筛选对实际训练量的影响。若数据包的 recommended_training_batch_size 不同，请对比说明。绑定已有 Tracer 时沿用其实际封批设置。',
+  "用 propose_runtime_resources(action='propose') 保存方案，显式传入选定的 batch_size。沿用已确认的模型名和 GPU 规格，缺少的参数请向我确认。方案交给我审阅，确认后由系统搭建，无需直接通过 SDK 创建平台任务或另建 Eval。",
+].join('\n');
 
 export function ModelPreparationStatus({ preparation }: {preparation?: InferenceModelPreparation | null}) {
   if (!preparation) return null;
@@ -566,7 +571,8 @@ export function ProjectRuntimeResources({
           <p className="mt-1 break-words">{currentProposal.setup.serving_inference_create
             ? `${currentProposal.setup.serving_inference_create.model_name} · ${currentProposal.setup.serving_inference_create.model_path} · ${currentProposal.setup.serving_inference_create.gpu_count} × ${currentProposal.setup.serving_inference_create.gpu_card}`
             : `绑定 Inference ${currentProposal.setup.serving_inference_id}`}</p>
-          <p className="mt-1">{currentProposal.setup.attach_existing_tracer_id ? `绑定 Tracer ${currentProposal.setup.attach_existing_tracer_id}` : '创建 Tracer'} · 每批 {currentProposal.setup.tracer.training_batch_size} 条</p>
+          <p className="mt-1">{currentProposal.setup.attach_existing_tracer_id ? `绑定 Tracer ${currentProposal.setup.attach_existing_tracer_id}` : '创建 Tracer'} · <strong>每批 {currentProposal.setup.tracer.training_batch_size} 条</strong> · 缓冲容量 {currentProposal.setup.tracer.trajectory_buffer_size} 条</p>
+          <p className="mt-1 text-slate-600">每次封批启动一轮独立训练。启用「跟随线上模型」的方案会使用本轮启动时的 Inference 模型，后续切换由你手动确认。</p>
           {!loading && !setupPending && !repairPending && <ResourcePreflight
             key={`${projectId}:${currentProposal.digest}:${reload}`} projectId={projectId}
             digest={currentProposal.digest} requestOptions={requestOptions} />}
@@ -581,7 +587,7 @@ export function ProjectRuntimeResources({
           <p role={proposalPending || resourceProposalDisabled ? 'status' : undefined}>{proposalPending
             ? resourceProposalDisabled ? '正在发送搭建请求…' : '已请 Agent 准备资源方案。若需要确认模型或 GPU，Agent 会在当前对话询问。'
             : resourceProposalDisabled ? '对话正在加载或发送消息，稍后可发起搭建。'
-              : '常驻 Inference 默认使用已批准的基模。如需 Train 模型，请在主对话明确指定；Agent 准备模型合并工作流，确认方案后由系统执行并部署。'}</p>
+              : '常驻 Inference 默认使用已批准的基模。如需 Train 模型，请在主对话明确指定。Agent 会准备必要的权重合并工作流并推荐 Tracer 每批条数，确认后由系统搭建。'}</p>
           {!proposalPending && <button type="button" className={`${buttonClass} mt-2 border-blue-700 bg-blue-700 text-white`}
             disabled={resourceProposalDisabled || busy !== null || repairPending} onClick={() => void requestProposal()}>让 Agent 准备搭建方案</button>}
         </>}

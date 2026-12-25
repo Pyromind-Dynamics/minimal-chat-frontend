@@ -19,10 +19,15 @@ before(async () => {
         return `
           import {createRoot} from 'react-dom/client';
           import {ProjectRuntimeWorkbench} from './components/ProjectRuntimeWorkbench';
+          import {BatchSampleCollection} from './components/BatchSampleCollection';
+          import {startBatchSampleRun} from './echomindResources';
           import {createProductClient} from './productClient';
           import './index.css';
           const client = createProductClient('/api/v2/echomind/conversations');
-          createRoot(document.getElementById('root')).render(
+          const batchSize = Number(new URLSearchParams(location.search).get('batchSize'));
+          createRoot(document.getElementById('root')).render(batchSize ?
+            <BatchSampleCollection projectId="sample" requestOptions={{}} batchSize={batchSize} sourcePath=""
+              onStart={(selection, id, mode) => startBatchSampleRun('sample', id, selection, {}, undefined, undefined, mode)} /> :
             <ProjectRuntimeWorkbench client={client} projectId="sample" projectName="图文分类"
               requestOptions={{}} lineage={{pin:'',runs:[],retry(){}}} onClose={()=>{}} onProjectChanged={()=>{}} />
           );
@@ -107,7 +112,7 @@ test('publish a direct training graph, resume a draft, compare versions and sche
     }
     if (path === '/runtime-contract/draft') {
       headers.push(draftHeader);
-      return respond({...graph, content_sha256:'draft-digest', resource_release_id:'release-1', issues:[], assumptions:[]});
+      return respond({...graph, content_sha256:'draft-digest', quick_sample_limit:16, resource_release_id:'release-1', issues:[], assumptions:[]});
     }
     if (path === '/graph-runs') {
       runReads++;
@@ -152,7 +157,7 @@ test('publish a direct training graph, resume a draft, compare versions and sche
   await click('开始调试');
   await page.getByText('已开始调试当前执行方案。').waitFor();
   assert.equal(debug[0].training_strategy, 'quick');
-  assert.equal(debug[0].sample_limit, 20);
+  assert.equal(debug[0].sample_limit, 16);
   await click('采用本次调试并准备资源');
   assert.deepEqual(adopted, ['verified']);
   await click('下一步 · 版本发布');
@@ -201,6 +206,57 @@ test('publish a direct training graph, resume a draft, compare versions and sche
   assert.ok(catalogReads.every(item => item === 'false'));
   assert.deepEqual(headers.slice(0,2), [undefined, undefined]);
   assert.ok(headers.slice(2).every(header => header === 'draft'));
+});
+
+test('sample preview uses one quick step or an intact Tracer batch and can run one full interval directly', async t => {
+  const page = await browser.newPage({baseURL: server.resolvedUrls!.local[0]});
+  t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.route('**/api/**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const strategy = params.get('training_strategy');
+    const count = Number(params.get('sample_count'));
+    const quick = strategy === 'quick';
+    if (route.request().method() === 'POST') return route.fulfill({json: {}});
+    assert.ok(Number.isSafeInteger(count) && count > 0);
+    return route.fulfill({json: {training_strategy: strategy, sample_count: count, algorithm: 'SFT',
+      recommended_sample_count: quick ? 16 : 1920, steps: Math.ceil(count / 16) * (quick ? 1 : 2),
+      save_steps: quick ? 1 : 240, checkpoints: 1, filtered: true}});
+  });
+  const limit = page.getByLabel('采集条数');
+  const mode = page.getByLabel('运行方式');
+  const strategy = page.getByLabel('训练策略');
+  const source = '/workspace/batch.jsonl';
+  await page.goto('/?batchSize=20');
+  await page.getByText(/本次预估 · SFT · 16 条 · 1 步/).waitFor();
+  assert.equal(await mode.inputValue(), 'graph');
+  assert.equal(await limit.inputValue(), '16');
+  await page.getByLabel('采集路径').fill(source);
+  await limit.fill('8');
+  await page.getByText(/本次预估 · SFT · 8 条/).waitFor();
+  await strategy.selectOption('published');
+  assert.equal(await mode.inputValue(), 'tracer');
+  assert.equal(await limit.inputValue(), '20');
+  await page.getByText(/每批 20 条，采集条数须为整批的倍数/).waitFor();
+  assert.match(await page.locator('form').innerText(), /system_prompt.*user_prompt.*images.*gt/);
+  await page.getByRole('button', {name: '改为直接运行 1920 条'}).click();
+  await page.getByText(/本次预估 · SFT · 1920 条 · 240 步/).waitFor();
+  assert.equal(await mode.inputValue(), 'graph');
+  assert.equal(await limit.getAttribute('max'), '1920');
+  const request = page.waitForRequest('**/batch-sample-runs');
+  await page.getByRole('button', {name: '运行一次已发布流程'}).click();
+  const {limit: submitted, source_path, training_strategy} = (await request).postDataJSON();
+  assert.deepEqual([submitted, source_path, training_strategy], [1920, source, 'published']);
+  await strategy.selectOption('quick');
+  assert.equal(await limit.inputValue(), '8');
+  await mode.selectOption('tracer');
+  assert.equal(await limit.inputValue(), '20');
+  await page.goto('/?batchSize=1920');
+  await strategy.selectOption('published');
+  await page.getByText(/本次预估 · SFT · 1920 条 · 240 步/).waitFor();
+  assert.equal(await limit.getAttribute('max'), '1920');
+  assert.equal(await limit.inputValue(), '1920');
+  assert.equal(await page.getByRole('button', {name: '改为直接运行 1920 条'}).count(), 0);
 });
 
 test('stop the current round from overview after viewing another round, and retry unconfirmed stops', async t => {

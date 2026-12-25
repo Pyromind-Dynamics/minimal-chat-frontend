@@ -35,9 +35,9 @@ export function PublicationSteps({current, canReview, ready, busy, onChange}: {
   </nav>;
 }
 
-export function DebugStrategy({quickSupported, strategy, setStrategy, limit, setLimit, disabled}: {
+export function DebugStrategy({quickSupported, strategy, setStrategy, recommended, limit, setLimit, disabled}: {
   quickSupported: boolean; strategy: TrainingStrategy; setStrategy: (value: TrainingStrategy) => void;
-  limit: string; setLimit: (text: string) => void; disabled: boolean;
+  recommended?: number | null; limit: string; setLimit: (text: string) => void; disabled: boolean;
 }) {
   return <fieldset disabled={disabled} className="mt-3 rounded-md bg-slate-50 p-3 text-xs">
     <div className="flex flex-wrap items-center gap-3">
@@ -51,7 +51,7 @@ export function DebugStrategy({quickSupported, strategy, setStrategy, limit, set
         className="ml-2 w-24 rounded border bg-white p-1.5" value={limit} onChange={event => setLimit(event.target.value)} /></label>}
     </div>
     <p className="mt-2 leading-relaxed text-slate-600">{strategy === 'quick'
-      ? '从输入中读取前 N 条，按有效训练量调整步数，仅评测末尾 checkpoint。样本不足时可调小条数。正式配置保持不变。'
+      ? <>{recommended && `建议读取前 ${recommended} 条，目标是完成 1 个有效训练步。`}样本不足时可调小条数。按实际训练量调整步数，仅保存并评测末步 checkpoint。正式配置保持不变。</>
       : '完整复现会使用方案中的训练步数和评测配置，请确认数据量与资源成本。'} 调试产物不会自动上线。</p>
   </fieldset>;
 }
