@@ -199,11 +199,15 @@ test('resource setup passes an Inference job ID and collection can seal without 
   } finally { await server.close(); }
 });
 
-test('resource proposals default to the approved base and model preparation shows merge progress', async () => {
+test('resource proposals request a reasoned Tracer batch size and show model merge progress', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
     server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   try {
     const {ModelPreparationStatus, RESOURCE_PROPOSAL_REQUEST} = await server.ssrLoadModule('/src/components/ProjectRuntimeResources.tsx');
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /propose_runtime_resources\(action='inspect'\).*tracer_batch_recommendation/);
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /我明确指定的每批条数.*否则优先采用 tracer_batch_recommendation\.batch_size.*save_steps.*约一个 checkpoint/);
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /reason.*筛选.*recommended_training_batch_size 不同.*对比说明/);
+    assert.match(RESOURCE_PROPOSAL_REQUEST, /propose_runtime_resources\(action='propose'\).*显式传入选定的 batch_size/);
     assert.match(RESOURCE_PROPOSAL_REQUEST, /默认使用已批准的基模，省略 model_path/);
     assert.match(RESOURCE_PROPOSAL_REQUEST, /仅当我在主对话明确指定 Train 模型/);
     assert.match(RESOURCE_PROPOSAL_REQUEST, /用 validate_workflow_dsl 校验/);
