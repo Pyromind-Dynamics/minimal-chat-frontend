@@ -267,6 +267,40 @@ test('Main Agent project activity groups related calls and keeps live work separ
   ]);
 });
 
+test('Prepare keeps the original text before tools, during callbacks and after reload', () => {
+  const first = 'Main Agent 先核对标注。';
+  const task_id = 'preparation-evidence:baseline';
+  const initial = snapshot([
+    message('user', 1, 'user', 'turn'),
+    { ...message('progress', 2, 'assistant', 'turn'), preparation_reply: first, content: [{ type: 'text', text: first }] },
+    operation('delegate', 3, 'turn', { name: 'platform_agent', status: 'completed' }),
+  ], { through_seq: 3 });
+  const frame = { schema_version: 1, conversation_id: 'session', task_id, run_id: 'callback',
+    occurred_at: '2026-12-03T09:23:44Z', type: 'message.delta' } as const;
+  const parts = ['两处漏检。', '建议先核查弱标签，再决定是否训练 `<think>`。'];
+  const deltas = parts.map((text, i) => ({ ...frame, seq: 4 + i, event_id: String(i),
+    payload: { role: 'assistant', message_id: 'analysis', text, preparation_reply_delta: text } }));
+  const partial = { ...projectTimelineEvents(initial, [deltas[0]]), through_seq: 4 };
+  const live = projectTimelineEvents(partial, deltas);
+  const text = parts.join('');
+  const completed = projectTimelineEvents(initial, [...deltas, {
+    ...frame, seq: 6, event_id: 'end', type: 'message.completed',
+    payload: { role: 'assistant', message_id: 'analysis', content: [{ type: 'text', text }], preparation_reply: text },
+  }]);
+  const loaded = snapshot([...initial.timeline, {
+    ...message('analysis', 4, 'assistant', 'callback'), task_id, content: [{ type: 'text', text }], preparation_reply: text,
+  }]);
+  for (const state of [partial, live, completed, loaded]) {
+    const events = snapshotToChatEvents(state);
+    const messages = preparationChatEvents(events);
+    const turn = groupEchoMindTurns(messages, visibleExecutionEvents(events), state).turns[0];
+    assert.deepEqual(turn.messages.map(e => e.id), ['user', 'progress', 'analysis']);
+    assert.deepEqual(turn.messages.slice(1).map(e => e.llm_message.content), [
+      [{ type: 'text', text: first }], [{ type: 'text', text: state === partial ? parts[0] : text }],
+    ]);
+  }
+});
+
 test('a public preparation callback ends the turn with a visible assistant message on stream and reload', () => {
   const task = 'preparation-evidence:baseline';
   const initial = snapshot([message('user', 1, 'user', 'turn')], { through_seq: 1 });

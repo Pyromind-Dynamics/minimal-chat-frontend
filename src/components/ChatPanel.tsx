@@ -241,8 +241,8 @@ export function ChatEventList({
       const observation = observationsByActionId.get(event.id);
       rendered.push(
         <div key={event.id}>
-          {event.category === 'subagent' ? (
-            <SubAgentBlock action={event} observation={observation} />
+          {event.category === 'subagent' || event.related_operations?.some(item => item.parent_operation_id) ? (
+            <SubAgentBlock action={event} observation={observation} requestOptions={requestOptions} />
           ) : (
             <ToolCallBlock
               action={event as ActionEvent}

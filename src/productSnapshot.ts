@@ -73,10 +73,16 @@ export function snapshotToChatEvents(
       continue;
     }
     if (item.kind === 'operation') {
-      if (hidden.has(item.item_id)) continue;
+      if (hidden.has(item.item_id)) {
+        const exchange = inputExchangeMessage(item);
+        if (exchange) events.push({ ...exchange, ...ownership });
+        continue;
+      }
       const history = runs.get(item.item_id);
       const { action, observation } = operationCard(item, history, related);
-      if (item.output_deferred) action.deferredOutputConversationId = snapshot.conversation_id;
+      if (item.output_deferred || action.related_operations?.some(child => child.output_deferred)) {
+        action.deferredOutputConversationId = snapshot.conversation_id;
+      }
       events.push({ ...action, ...ownership }, { ...observation, ...ownership });
       const exchange = inputExchangeMessage(item);
       if (exchange) events.push({ ...exchange, ...ownership });

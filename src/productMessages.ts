@@ -43,7 +43,9 @@ export function projectTimelineEvents(
       if (last?.type === 'text') blocks[blocks.length - 1] = { ...last, text: last.text + text };
       else blocks.push({ type: 'text', text });
       const projectDelta = event.payload.project_reply_delta;
+      const preparationDelta = event.payload.preparation_reply_delta;
       message = { ...message, content: blocks,
+        preparation_reply: typeof preparationDelta === 'string' ? (message.preparation_reply ?? '') + preparationDelta : message.preparation_reply,
         project_reply: typeof projectDelta === 'string' ? (message.project_reply ?? '') + projectDelta : message.project_reply };
     } else if (event.type === 'message.completed') {
       const projectReply = event.payload.project_reply;
@@ -79,6 +81,7 @@ function applyOperationEvent(timeline: TimelineItem[], event: ProductEvent) {
     && (starting || existing.category === 'subagent' || existing.status !== 'running'))) return;
   const operation: TimelineOperation & Pick<TimelineItem, 'turn_id' | 'task_id'> =
     existing?.kind === 'operation' ? { ...existing } : {
+      ...(typeof event.payload.parent_operation_id === 'string' ? { parent_operation_id: event.payload.parent_operation_id } : {}),
       kind: 'operation', item_id: id, started_seq: event.seq, name: typeof name === 'string' ? name : 'operation',
       started_at: starting ? event.occurred_at : undefined,
       category: starting && category !== 'observation' ? 'tool' : 'observation', status: 'running',

@@ -283,6 +283,7 @@ export interface TimelineMessage {
 }
 
 export interface TimelineOperation {
+  parent_operation_id?: string | null;
   activity?: {items: (TimelineMessage | TimelineOperation)[]; truncated: boolean} | null;
   execution?: import('./preparation').ExecutionBinding | null;
   kind: 'operation';

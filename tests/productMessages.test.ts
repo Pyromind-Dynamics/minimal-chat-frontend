@@ -157,3 +157,21 @@ test('Main Agent public reply is visible before completion and resumes without d
   withdrawn.payload.project_reply = null;
   assert.deepEqual(readMain(projectTimelineEvents(partial, [next, withdrawn])), []);
 });
+
+test('delegated tools remain inspectable in a single card after stream or snapshot replay', () => {
+  const start = (seq: number, name: string, parent?: string, run = 'run') => ({
+    ...event(seq, 'operation.started', ''), run_id: run,
+    payload: { operation_id: name, name, parent_operation_id: parent, category: 'tool' },
+  });
+  const state = projectTimelineEvents(snapshot, [
+    start(2, 'delegate'), start(3, 'gpu', 'delegate'), start(4, 'validate', 'delegate'),
+    { ...event(5, 'operation.failed', ''), payload: { operation_id: 'validate', error_code: 'invalid' } },
+    start(6, 'local'), start(7, 'other', 'delegate', 'unrelated'), start(8, 'orphan', 'absent'),
+  ]);
+  for (const view of [state, JSON.parse(JSON.stringify(state))]) {
+    const actions = snapshotToChatEvents(view).filter(item => item.kind === 'ActionEvent');
+    assert.deepEqual(actions.map(action => action.id), ['delegate', 'local', 'other', 'orphan']);
+    assert.deepEqual(actions[0].related_operations?.map(row => row.name), ['gpu', 'validate']);
+    assert.equal(actions[0].related_operations?.[1].error_code, 'invalid');
+  }
+});

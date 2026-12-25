@@ -21,7 +21,7 @@ export function hasVisibleMessage(event: ChatEvent): event is MessageEvent {
 }
 
 export function presentEchoMindMessage<T extends ChatEvent>(event: T): T {
-  if (event.kind !== 'MessageEvent' || event.source !== 'agent') return event;
+  if (event.kind !== 'MessageEvent' || event.source !== 'agent' || event.preparation_reply) return event;
   return {
     ...event,
     llm_message: {
@@ -60,7 +60,7 @@ export function preparationChatEvents(events: ChatEvent[], externalTasks: Extern
     )) return true;
     if (isImmediateMessage(event)) return false;
     if (event.task_id) {
-      const callback = event.task_id.startsWith('preparation-evidence:') || event.task_id.startsWith('preparation-review:');
+      const callback = event.task_id.startsWith('preparation-');
       return callback && ((event.kind === 'MessageEvent' && event.source === 'user' && Boolean(event.command_id))
         || (event.kind === 'ServerErrorEvent' && event.severity === 'error'));
     }

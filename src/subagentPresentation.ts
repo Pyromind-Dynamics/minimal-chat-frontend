@@ -91,5 +91,16 @@ export function groupSubagentOperations(operations: TimelineOperation[]) {
     matches.forEach(item => hidden.add(item.item_id));
     related.set(child.item_id, matches);
   }
+  const parents = new Map(operations.map(item => [item.item_id, item]));
+  for (const item of operations) {
+    if (!item.parent_operation_id) continue;
+    const parent = parents.get(item.parent_operation_id);
+    if (!parent || parent.run_id !== item.run_id || parent.started_seq >= item.started_seq
+      || parent.parent_operation_id || hidden.has(parent.item_id)) continue;
+    hidden.add(item.item_id);
+    const nested = related.get(parent.item_id) ?? [];
+    nested.push(item);
+    related.set(parent.item_id, nested);
+  }
   return { hidden, related, runs };
 }

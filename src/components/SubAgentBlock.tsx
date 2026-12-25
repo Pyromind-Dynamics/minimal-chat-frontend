@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
+import type { RequestOptions } from '../api';
+import { operationCard } from '../productSnapshot';
+import { ToolCallBlock } from './ToolCallBlock';
 import type { ActionEvent, ObservationEvent } from '../types';
 import { object, readableResult, subagentDisplay, subagentStatus, subagentStatusLabel } from '../subagentPresentation';
 import { toolInterval } from '../toolDuration';
 import { ToolDuration } from './ToolDuration';
 import { ContentList } from './ContentList';
 
-export function SubAgentBlock({ action, observation, initiallyExpanded = false, roleLabel, statusText }: {
+export function SubAgentBlock({ action, observation, initiallyExpanded = false, roleLabel, statusText, requestOptions }: {
+  requestOptions?: RequestOptions;
   action: ActionEvent; observation?: ObservationEvent; initiallyExpanded?: boolean; roleLabel?: string; statusText?: string;
 }) {
   const [expanded, setExpanded] = useState(initiallyExpanded);
@@ -17,7 +21,7 @@ export function SubAgentBlock({ action, observation, initiallyExpanded = false, 
   const phaseLabels: Record<string, string> = { execute: '执行任务', report: '整理结果' };
   const phase = display?.phase ? phaseLabels[display.phase] ?? display.phase : undefined;
   const args = object(action.tool_call.arguments);
-  const role = roleLabel ?? display?.role ?? (typeof args.agent === 'string' ? args.agent : action.tool_call.name);
+  const role = roleLabel ?? display?.role ?? (typeof args.agent === 'string' ? args.agent : action.tool_call.name.replaceAll('_', ' '));
   const task = display?.task ?? (typeof args.task === 'string' ? args.task : '未记录任务说明');
   const operationStatus = observation?.observation.operation_status;
   const status = subagentStatus(action.details, operationStatus, observation?.observation.error_code);
@@ -25,6 +29,7 @@ export function SubAgentBlock({ action, observation, initiallyExpanded = false, 
   const statusLabel = statusText ?? subagentStatusLabel(status);
   const failed = status === 'failed';
   const trace = display?.trace;
+  const steps = action.related_operations?.filter(item => item.parent_operation_id === action.id);
   const output = readableResult((observation?.observation.to_llm_content ?? [])
     .filter(item => item.type === 'text').map(item => item.text).join('\n'));
   const interval = toolInterval(display?.started_at ?? action.timestamp, running ? undefined : observation);
@@ -59,7 +64,14 @@ export function SubAgentBlock({ action, observation, initiallyExpanded = false, 
         })}
       </div>}
       {display?.previous_run_id && <p className="break-all text-slate-500">继续自运行 {display.previous_run_id}</p>}
-      <div><h4 className="mb-1 font-semibold">执行过程 <span className="font-normal text-slate-400">· 最近轨迹窗口</span></h4>
+      {steps?.length && requestOptions ? <div>
+        <h4 className="mb-1 font-semibold">执行过程 · {steps.length} 次工具调用</h4>
+        {steps.map(step => {
+          const card = operationCard(step, undefined, new Map());
+          if (step.output_deferred) card.action.deferredOutputConversationId = action.deferredOutputConversationId;
+          return <ToolCallBlock key={step.item_id} {...card} requestOptions={requestOptions} compact />;
+        })}
+      </div> : <div><h4 className="mb-1 font-semibold">执行过程 <span className="font-normal text-slate-400">· 最近轨迹窗口</span></h4>
         {trace?.truncated && <p className="mb-1 text-amber-700">轨迹已截断，仅展示最近的有界窗口。</p>}
         {trace?.text ? <div ref={scroll} onScroll={() => {
           const el = scroll.current;
@@ -68,11 +80,11 @@ export function SubAgentBlock({ action, observation, initiallyExpanded = false, 
           <pre className="whitespace-pre-wrap break-words font-mono text-[11px]">{trace.text}</pre>
         </div> : <p className="text-slate-400">{running ? '等待可展示轨迹…' : '该次运行未记录可展示轨迹'}</p>}
         {trace?.updated_at && <p className="mt-1 text-slate-400">更新于 {new Date(trace.updated_at).toLocaleTimeString()} · 最多 {trace.line_limit ?? 200} 行 / 32 KiB</p>}
-      </div>
+      </div>}
       <div><h4 className="mb-1 font-semibold">结果</h4>
         <ContentList content={[{ type: 'text', text: output || (running ? '任务进行中，尚无最终结果。' : '未记录最终文本结果。') }]} markdown />
       </div>
-      {!!action.related_operations?.length && <details className="text-slate-500"><summary className="cursor-pointer">委派与控制记录</summary>
+      {!steps?.length && !!action.related_operations?.length && <details className="text-slate-500"><summary className="cursor-pointer">委派与控制记录</summary>
         {action.related_operations.map(item => <div key={item.item_id} className="mt-2 border-l-2 border-slate-200 pl-2">
           <p>{String(object(item.arguments).action ?? '委派')} · {item.status}</p>
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{item.output.filter(block => block.type === 'text').map(block => readableResult(block.text)).join('\n')}</pre>
