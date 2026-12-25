@@ -246,7 +246,7 @@ function RuntimeWorkspace({
   const [sourceError, setSourceError] = useState('');
   const [resourceSlot, setResourceSlot] = useState<ProjectRuntimeSlot | null>(null);
   const [debugMode, setDebugMode] = useState<TrainingStrategy>('quick');
-  const [sampleLimit, setSampleLimit] = useState('20');
+  const [sampleEdit, setSampleEdit] = useState<{digest?: string; value: string}>();
   const progressKey = 'echomind-publication:' + JSON.stringify([
     requestOptions.userId, requestOptions.xCluster, projectId, planSequence,
   ]);
@@ -377,6 +377,8 @@ function RuntimeWorkspace({
     : progress.step === 4 && !resourcesReady ? 3 : progress.step;
   const quickSupported = supportsQuickDebug(draft?.nodes ?? []);
   const strategy = quickSupported ? debugMode : 'published';
+  const sampleLimit = sampleEdit && sampleEdit.digest === draft?.content_sha256
+    ? sampleEdit.value : String(draft?.quick_sample_limit ?? 20);
   const validLimit = strategy !== 'quick' ||
     (Number.isInteger(Number(sampleLimit)) && Number(sampleLimit) > 0 && Number(sampleLimit) <= 1000);
   const nextVersion = (history.versions.at(-1)?.version ?? 0) + 1;
@@ -1032,7 +1034,8 @@ function RuntimeWorkspace({
         {showRuns && <section ref={runDetailsSection} tabIndex={-1} aria-label="GraphRun 执行" className="rounded-lg border bg-white p-4">
           <h3 className="text-sm font-semibold">{productionTab ? '运行与产物' : '调试验证'}</h3>
           {!productionTab && <DebugStrategy quickSupported={quickSupported} strategy={strategy} setStrategy={setDebugMode}
-            limit={sampleLimit} setLimit={setSampleLimit} disabled={disabled || !!activeRun} />}
+            recommended={draft?.quick_sample_limit} limit={sampleLimit}
+            setLimit={value => setSampleEdit({digest: draft?.content_sha256, value})} disabled={disabled || !!activeRun} />}
           {!productionTab && !validLimit && <p className="mt-2 text-xs text-red-800">请输入 1 至 1000 的整数。</p>}
           {runHistoryError && <p role="alert" className="mt-2 text-xs text-red-800">运行记录读取失败。{runHistoryError}</p>}
           <div className="mt-3 grid gap-2">

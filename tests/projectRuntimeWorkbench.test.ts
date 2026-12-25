@@ -277,6 +277,11 @@ test('batch estimates show per-batch work and the total across sealed Tracer bat
     const full = renderToStaticMarkup(createElement(BatchTrainingEstimate, {batches: 1,
       plan: {...plan, training_strategy: 'published', steps: 960, save_steps: 120, checkpoints: 8}}));
     assert.match(full, /本次预估 · GRPO · 20 条 · 960 步 · 每 120 步保存 · 8 个 checkpoint/);
+    const short = renderToStaticMarkup(createElement(BatchTrainingEstimate, {batches: 24,
+      plan: {...plan, training_strategy: 'published', algorithm: 'SFT', steps: 4, save_steps: 240}}));
+    assert.match(short, /共 24 批，预计训练 96 步，评测 24 个 checkpoint/);
+    assert.match(short, /单轮步数未达到保存间隔/);
+    assert.doesNotMatch(full, /未达到保存间隔/);
   } finally { await server.close(); }
 });
 
@@ -311,20 +316,16 @@ test('production flywheel keeps the active release and shows live and final stag
       sourcePath: '/workspace/input', batchSize: 5, disabled: false, onStart: () => assert.fail('render must not submit'),
     }));
     assert.equal(form.match(/<input /g)?.length, 3);
-    assert.match(form, /name="source_path"[^>]*value=""/);
-    assert.match(form, /name="limit"[^>]*value="5"/);
+    assert.match(form, /name="source_path"[^>]*value="\/workspace\/input"/);
+    assert.match(form, /max="1000"[^>]*name="limit"[^>]*value="1"/);
     assert.match(form, /name="first_group"[^>]*value="1"/);
-    assert.match(form, /<option value="tracer" selected="">Tracer JSONL采集<\/option>/);
-    assert.match(form, /<option value="graph">直接运行已发布流程（跳过采集）<\/option>/);
+    assert.match(form, /<option value="tracer">Tracer JSONL采集<\/option>/);
+    assert.match(form, /<option value="graph" selected="">直接运行已发布流程（跳过采集）<\/option>/);
     assert.match(form, /<option value="quick" selected="">快速验收（推荐）<\/option>/);
     assert.match(form, /<option value="published">完整复现发布配置<\/option>/);
-    assert.match(form, /正在预估训练量.*验收模型不能上线/);
-    assert.match(form, /单个 JSONL 文件/);
-    assert.match(form, /每批 5 条，采集条数须为整批的倍数/);
-    assert.match(form, /system_prompt.*user_prompt.*images.*gt/);
-    assert.match(form, /images 可选，gt 必填/);
-    assert.match(form, /无需填写 Eval/);
-    assert.match(form, /采集并运行一轮/);
+    assert.match(form, /正在预估训练量.*仅保存并评测末步 checkpoint.*验收模型不能上线/);
+    assert.match(form, /跳过 Tracer 采集和封批/);
+    assert.match(form, /运行一次已发布流程/);
     assert.doesNotMatch(form, /<(?:fieldset|input|select)\b[^>]*\s(?:readonly|disabled)=|name="(?:eval|validation_dataset)"/i);
     assert.match(form, /<button type="submit" disabled=""/);
     const jsonlForm = renderToStaticMarkup(createElement(BatchSampleCollection, {
