@@ -444,6 +444,16 @@ export interface SubagentActivity {
   tool_started_at?: string | null;
 }
 
+export interface ContextUsage {
+  context_window: number;
+  tokens: number | null;
+}
+
+export interface ContextSample extends ContextUsage {
+  seq: number;
+  compacted: boolean;
+}
+
 export interface ConversationSnapshot {
   train_recheck_run_id?: string | null;
   project_identity?: { project_id: string; name: string | null; cluster: string | null } | null;
@@ -480,7 +490,8 @@ export interface ConversationSnapshot {
   pending_inputs?: PendingUserInput[];
   automatic_turns_suspended?: boolean;
   compaction_status?: 'started' | 'completed' | 'skipped' | 'failed' | null;
-  context_usage?: { context_window: number; tokens: number | null } | null;
+  context_usage?: ContextUsage | null;
+  context_history?: ContextSample[];
   run_timings?: Record<string, { started_at: string; completed_at?: string | null }>;
   usage: ProductUsage;
 }

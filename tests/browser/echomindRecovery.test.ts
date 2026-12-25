@@ -163,3 +163,39 @@ test('history opens before chat and fetches a tool result only on expansion', as
   await page.getByText('/workspace/example').waitFor();
   assert.equal(reads, 1);
 });
+
+test('the context chart follows snapshot refreshes, shows compaction gaps and closes on Escape', async t => {
+  const { page, open, writes } = await setup(t);
+  const readings: (number | null)[] = [41000, 95000, null];
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: readings.length,
+    context_usage: { context_window: 128000, tokens: readings.at(-1) },
+    context_history: readings.map((tokens, i) => ({
+      seq: i + 1, context_window: 128000, tokens, compacted: tokens === null,
+    })),
+  } }));
+  await open('available');
+  const meter = page.getByRole('button', { name: /查看上下文变化曲线/ });
+  await meter.click();
+  const dialog = page.getByRole('dialog', { name: '上下文变化曲线' });
+  const slider = dialog.getByRole('slider');
+  await dialog.getByText('压缩完成，等待下次测量').waitFor();
+  assert.equal(await slider.getAttribute('aria-valuenow'), '3');
+  await slider.press('ArrowLeft');
+  assert.match(await slider.getAttribute('aria-valuetext') ?? '', /95,000.*74%/);
+  await dialog.getByRole('button', { name: '定位压缩点' }).click();
+  assert.equal(await slider.getAttribute('aria-valuenow'), '3');
+  readings.push(22100);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await dialog.getByText(/当前 22,100/).waitFor();
+  await slider.press('End');
+  assert.equal(await slider.getAttribute('aria-valuenow'), '4');
+  await page.setViewportSize({ width: 375, height: 730 });
+  assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await slider.press('Home');
+  assert.match(await slider.getAttribute('aria-valuetext') ?? '', /41,000/);
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await meter.evaluate(el => document.activeElement === el), true);
+  assert.deepEqual(writes, []);
+});
