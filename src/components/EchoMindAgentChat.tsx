@@ -103,7 +103,7 @@ function AgentChat({
     if (event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
       dispatch({ type: 'APPLY_OPERATION_EVENT', event });
     }
-    if (event.type === 'status.changed' || event.type === 'notice.raised'
+    if (event.type === 'context_compaction.updated' || event.type === 'status.changed' || event.type === 'notice.raised'
       || (event.type === 'operation.completed' && event.payload.name === 'queue_echomind_requirement')) {
       void refresh().catch(failure => setError(String(failure)));
     }
@@ -195,7 +195,8 @@ function AgentChat({
   const replying = state.status === 'running' && !state.snapshot?.capabilities.read_only;
   return <ProjectChatDrawer
     history={expanded => <>
-      {state.snapshot?.context_usage && <div className="px-4 pt-1"><ContextMeter usage={state.snapshot.context_usage} /></div>}
+      {state.snapshot?.context_usage && <div className="px-4 pt-1"><ContextMeter key={state.snapshot.conversation_id}
+        usage={state.snapshot.context_usage} history={state.snapshot.context_history} /></div>}
       <ChatPanel active={expanded} autoScroll="follow" logLabel="EchoMind 对话记录" emptyText="可以继续提问或补充需求。"
         events={messages} requestOptions={options} status={state.status}
         timeline={(replying || events.length > 0) && <EchoMindConversationTimeline projectChat

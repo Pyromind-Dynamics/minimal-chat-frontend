@@ -3,7 +3,7 @@ import { test, type TestContext } from 'node:test';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
-async function setupOverview(t: TestContext, {withBaseline = false, needsConfirmation = false} = {}) {
+async function setupOverview(t: TestContext, {withBaseline = false, needsConfirmation = false, checkpoints = false, provisional = false} = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
   const page = await browser.newPage({ baseURL: server.resolvedUrls!.local[0] });
@@ -80,7 +80,22 @@ async function setupOverview(t: TestContext, {withBaseline = false, needsConfirm
         project_id: projectId, plan_sequence: 1, config_version: 'cfg', record_version: '5',
         nodes: stages.map(({id}) => ({
           id, type: id, title: id, business_status: id === 'train' && reads === 1 ? 'running' : 'succeeded',
-          current_run_ids: [], report_version_ids: id === 'eval' ? ['r'] : id === 'init' ? ['base-report'] : [],
+          ...(checkpoints && id === 'eval' ? {
+            business_status: provisional ? 'waiting_analysis' : 'pending',
+            evaluation_progress: [
+              {training_run:'train', stage:id, phase:'preflight', status:'completed', step:null, attempt:1,
+                started_at:1798272785, ended_at:1798272904, reason:'preflight_repaired_1'},
+              {training_run:'train', stage:id, phase:'execution', status:'completed', step:66, attempt:1,
+                started_at:1798273010, ended_at:1798273311, run_id:8, execution_breakdown_ms: {
+                  submit_to_worker:209500, inference:69550, worker_other:1750, worker_end_to_completion_observed:20200, finish_to_observed:4900,
+                }},
+              {training_run:'train', stage:id, phase:'publish', status:'completed', step:66, attempt:1,
+                started_at:1798273314, ended_at:1798273330, run_id:8},
+              {training_run:'train', stage:id, phase:'merge', status:'running', step:132, attempt:1,
+                started_at:1798273488, ended_at:null, reason:'model_merge'},
+            ],
+          } : {}),
+          current_run_ids: [], report_version_ids: id === 'eval' && (!checkpoints || provisional) ? ['r'] : id === 'init' ? ['base-report'] : [],
         })),
         config: {panels: []}, bindings: [], available_runs: [], stage_analyses: [],
       }});
@@ -476,5 +491,98 @@ test('published Eval reuses results on reopen and serves the bound report to the
     await overview.locator('iframe').waitFor({state:'detached'});
   }
   assert.deepEqual(reads, {views:1, task:0, report:1});
+  assert.deepEqual(errors, []);
+});
+
+test('checkpoint progress is visible during training before the selection task starts', async t => {
+  const {page, overview, expand, errors, pending} = await setupOverview(t, {checkpoints: true});
+  await expand.click();
+  const row = overview.getByRole('button', {name:/^Evaluation.*running.*模型合并中.*CK 132/});
+  await row.click();
+  const progress = overview.getByLabel('检查点评测进度');
+  await progress.locator('summary').filter({hasText: '脚本预检完成 · 自动修复 1 次'}).click();
+  await progress.getByText('CK 66').click();
+  const execution = progress.getByRole('group', {name: '平台执行耗时估算'});
+  assert.match(await execution.innerText(), /进程启动前\s*209.5 秒/);
+  assert.match(await execution.innerText(), /模型推理\s*69.5 秒/);
+  assert.match(await execution.innerText(), /进程结束至平台完成\s*15.3 秒/);
+  assert.match(await execution.innerText(), /平台完成至回读\s*4.9 秒/);
+  assert.equal(await execution.locator('i').count(), 5);
+  assert.match(await progress.innerText(), /301.0 秒/);
+  await progress.getByText('CK 132').click();
+  assert.match(await progress.innerText(), /\d{2}:\d{2}:\d{2} – 进行中/);
+  assert.equal(await progress.getByRole('alert').count(), 0);
+  await page.setViewportSize({width: 390, height: 820});
+  assert.equal(await progress.evaluate(element => element.scrollWidth <= element.clientWidth + 1), true);
+  pending.resolve();
+  assert.deepEqual(errors, []);
+});
+
+test('provisional evaluation report does not hide later checkpoints', async t => {
+  const {overview, expand, errors, pending} = await setupOverview(t, {checkpoints: true, provisional: true});
+  await expand.click();
+  await overview.getByRole('button', {name:/^Evaluation.*running.*模型合并中.*CK 132/}).waitFor();
+  pending.resolve();
+  assert.deepEqual(errors, []);
+});
+
+
+test('a registered checkpoint displays verified rank metrics before final selection', async t => {
+  const {page, overview, expand, errors, pending} = await setupOverview(t, {checkpoints: true, provisional: true});
+  await page.route('**/observations/report-details?**', route => route.fulfill({json:{
+    project_id:'project', project_node_id:'eval', report_version_ids:['r'], files:[], issues:[],
+    metrics:[{label:'micro_f1', value:0.08135, unit:'ratio'}, {label:'micro_recall', value:0.08266, unit:'ratio'}],
+  }}));
+  await expand.click();
+  const row = overview.getByRole('button', {name:/^Evaluation.*running.*模型合并中.*CK 132/});
+  await row.click();
+  pending.resolve();
+  await overview.getByText('检查点报告已发布，选模完成后将更新汇总').waitFor();
+  await overview.getByText('8.135%', {exact:true}).waitFor();
+  await overview.getByText('8.266%', {exact:true}).waitFor();
+  assert.equal(await overview.getByText(/归属校验|无法解析|产物校验提示/).count(), 0);
+  assert.ok(await row.isVisible());
+  assert.deepEqual(errors, []);
+});
+
+
+test('selection previews share the verified model and keep ordinary raw reports unchanged', async t => {
+  const {page, pending, errors} = await setupOverview(t, {checkpoints:true});
+  const path = '/workspace/models/deeppcb/plan-run/checkpoint-396/merged-model-0123456789abcdef';
+  const checkpoint = '/workspace/models/deeppcb/plan-run/checkpoint-396';
+  const model = {step:396, model_path:path, checkpoint};
+  const comparison = {selected_step:396, selected_model:path, selected_checkpoint:checkpoint, training_run:'train',
+    attempt_ids:['a'], ranking_order:['micro_f1'], failed_steps:[], summary:'已完成选模。',
+    reports:[{...model, status:'completed', attempt_id:'a', metrics:{micro_f1:0.7438645, num_samples:225},
+      verified_execution:{...model, run_id:817, training_run:'train'}}]};
+  await page.route('**/reports/*', route => route.fulfill({json:{
+    text: JSON.stringify(route.request().url().endsWith('/v2') ? comparison : {summary:'旧报告'}),
+  }}));
+  // Keep this test independent of browser grants and the user's clipboard.
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {configurable:true,
+    value:{writeText:async (value: string) => { document.body.dataset.copied = value; }}}));
+  const dialog = page.getByRole('dialog', {name:'报告预览'});
+  const chosen = dialog.getByRole('region', {name:'选中模型'});
+  for (const [view, width] of [['', 1440], ['&view=readable', 390]] as const) {
+    await page.setViewportSize({width, height:850});
+    await page.evaluate(hash => { window.location.hash = hash; }, 'echomind-report=v2' + view);
+    await chosen.waitFor();
+    assert.equal(await chosen.locator('code').innerText(), path);
+    assert.match(await chosen.innerText(), /第 396 步/);
+    assert.match(await chosen.innerText(), /74.39%/);
+    assert.equal(await chosen.locator('a').count(), 0);
+    assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+    await chosen.getByRole('button', {name:'复制路径'}).click();
+    assert.equal(await page.locator('body').getAttribute('data-copied'), path);
+    await dialog.getByText('报告原文（JSON）').click();
+    assert.match(await dialog.locator('pre').innerText(), /selected_model/);
+    await dialog.getByRole('button',{name:'关闭'}).click();
+    await dialog.waitFor({state:'hidden'});
+  }
+  await page.evaluate(() => { window.location.hash = 'echomind-report=v1'; });
+  await dialog.locator('pre').waitFor();
+  assert.equal(await chosen.count(), 0);
+  assert.equal(await dialog.locator('pre').innerText(), JSON.stringify({summary:'旧报告'}, null, 2));
+  pending.resolve();
   assert.deepEqual(errors, []);
 });

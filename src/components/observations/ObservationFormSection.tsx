@@ -5,7 +5,7 @@ import type {
   PanelConfig, RunBinding, StageAnalysis,
 } from '../../observationsContract';
 import { useObservationReport } from '../../hooks/useProjectObservations';
-import { matchesObservationReportVersions, observationReportMessage } from '../../observationsPresentation';
+import { awaitingCheckpointSelection, matchesObservationReportVersions, observationReportMessage, observationReportReadError } from '../../observationsPresentation';
 import type { ProductClient } from '../../productClient';
 import { ReportMetrics } from './ReportMetrics';
 import { DatasetResultPanel } from './DatasetResultPanel';
@@ -206,8 +206,11 @@ export function ObservationFormSection(props: SectionProps) {
             {statusText('暂时无法读取已登记的报告')}
             <button type="button" className="observation-report-retry" onClick={source.retry}>重试</button>
           </>;
-          if (!registeredReport) return statusText('已登记的报告未通过当前执行归属校验');
+          if (!registeredReport) return statusText(observationReportReadError(issues));
           if (analysis?.status === 'failed') return statusText(`${block.subject}报告已登记，阶段分析暂不可用`);
+          if (!analysis && awaitingCheckpointSelection(node)) {
+            return statusText('检查点报告已发布，选模完成后将更新汇总');
+          }
           if (analysis?.status === 'queued' || status === 'report_ready_pending_analysis') {
             return statusText('报告已交付，等待阶段分析');
           }
@@ -221,7 +224,7 @@ export function ObservationFormSection(props: SectionProps) {
           </>;
           if (report) return status === 'report_ready_pending_analysis'
             ? statusText('报告已交付，等待阶段分析') : null;
-          if (source.report) return statusText('已登记的报告未通过当前执行归属校验');
+          if (source.report) return statusText(observationReportReadError(issues));
         }
         return deliveryNotice ? null : statusText(observationReportMessage(block.subject, status, analysis?.status));
       case 'metrics': {

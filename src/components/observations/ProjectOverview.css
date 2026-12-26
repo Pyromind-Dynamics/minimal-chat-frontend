@@ -161,6 +161,20 @@
   background: #fff;
   color: var(--rsi-ink);
 }
+.checkpoint-selection {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px;
+  border: 1px solid #dce5f6;
+  border-radius: 8px;
+  background: #f7f9ff;
+  color: #243047;
+  overflow-wrap: anywhere;
+}
+.checkpoint-selection code { font-family: ui-monospace, monospace; line-height: 1.55; }
+.baseline-report-dialog .checkpoint-selection button { cursor: pointer; color: #354ca8; background: #e7edff; }
+.baseline-report-dialog .checkpoint-selection button:hover { background: #dbe4ff; }
 .baseline-report-dialog::backdrop { background: #0f172a70; }
 .baseline-report-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .baseline-report-dialog h2 { font-weight: 600; }
@@ -177,3 +191,29 @@
 .rsi-dashboard-authoring textarea { width: 100%; min-height: 80px; padding: 8px; resize: vertical; border: 1px solid var(--rsi-line); border-radius: 4px; background: transparent; color: var(--rsi-ink); font: inherit; }
 .rsi-dashboard-authoring textarea:focus-visible { outline: 2px solid var(--rsi-accent); outline-offset: 2px; }
 .rsi-dashboard-authoring-actions { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+
+.rsi-checkpoints { margin: 10px 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.rsi-checkpoints details { border-bottom: 1px solid var(--rsi-line); }
+.rsi-checkpoints summary, .rsi-checkpoints li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 9px; padding: 7px 2px; }
+.rsi-checkpoints summary { cursor: pointer; color: var(--rsi-ink); }
+.rsi-checkpoints summary::before { content: '›'; color: var(--rsi-muted); font-weight: 600; }
+.rsi-checkpoints details[open] summary::before { transform: rotate(90deg); }
+.rsi-checkpoints summary strong { min-width: 52px; }
+.rsi-checkpoints summary span { flex: 1; min-width: 100px; color: var(--rsi-accent); }
+.rsi-checkpoints summary[data-state=failed] span { color: #be123c; }
+.rsi-checkpoints summary[data-state=complete] span { color: #13765b; }
+.rsi-checkpoints ol, .rsi-checkpoints small { color: var(--rsi-muted); font-size: 11px; }
+.rsi-checkpoints ol { padding: 0 0 6px 16px; }
+.rsi-checkpoints li { padding: 3px 0; justify-content: space-between; }
+.rsi-checkpoints time { white-space: nowrap; }
+.rsi-execution { width: 100%; min-width: 0; margin: 3px 0; padding: 10px; border-radius: 6px; background: #f6f8fc; }
+.rsi-execution > div { display: flex; height: 5px; border-radius: 3px; overflow: hidden; }
+.rsi-execution dl { margin: 6px 0; display: grid; gap: 3px; }
+.rsi-execution dl div { display: flex; align-items: center; gap: 5px; }
+.rsi-execution dl div::before { content: ''; width: 7px; height: 7px; border-radius: 2px; }
+.rsi-execution dd { margin: 0 0 0 auto; color: var(--rsi-ink); }
+.rsi-execution i:first-child, .rsi-execution dl div:first-child::before { background: #546eb2; }
+.rsi-execution i:nth-child(2), .rsi-execution dl div:nth-child(2)::before { background: #159881; }
+.rsi-execution i:nth-child(3), .rsi-execution dl div:nth-child(3)::before { background: #8e9caf; }
+.rsi-execution i:nth-child(4):not(:last-child), .rsi-execution dl div:nth-child(4):not(:last-child)::before { background: #9673b6; }
+.rsi-execution i:last-child, .rsi-execution dl div:last-child::before { background: #cd8c36; }

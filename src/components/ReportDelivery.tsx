@@ -41,11 +41,7 @@ export function ReportDeliveryPreview({ managerId, projectId, client, projectCli
           if (!signal.aborted) setPreview({ html: text });
           return;
         }
-        let body = text;
-        if (!readable) {
-          try { body = JSON.stringify(JSON.parse(text), null, 2); } catch { /* Keep text reports intact. */ }
-        }
-        if (!signal.aborted) setPreview({ text: body });
+        if (!signal.aborted) setPreview({ text });
       }
     }
     void load(report).catch(() => { if (!signal.aborted) setPreview({ error: true }); });
@@ -69,7 +65,7 @@ export function ReportDeliveryPreview({ managerId, projectId, client, projectCli
         {preview.task_source_markdown ? <MarkdownContent imageClassName="max-w-full">{preview.task_source_markdown}</MarkdownContent>
           : <RegisteredReportContent attribution text={preview.task_source_text} />}
         <details><summary className="cursor-pointer">查看已登记版本 {report}</summary><pre>{preview.text}</pre></details>
-      </div> : preview.text !== undefined ? (readable ? <RegisteredReportContent attribution={!!attributionNode} text={preview.text} /> : <pre>{preview.text}</pre>)
+      </div> : preview.text !== undefined ? <RegisteredReportContent rawUnlessSelection={!readable} attribution={!!attributionNode} text={preview.text} />
       : <p role="status">{preview.error ? '暂时无法读取这份报告。' : '正在读取报告…'}</p>}
   </dialog>;
 }

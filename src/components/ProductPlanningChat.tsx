@@ -964,7 +964,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     <span className="flex flex-wrap items-center gap-2 text-sm text-slate-700" role="status">
       {(state.status === 'running' || (platformTaskRunning && !executionSuspended)) && <span aria-hidden="true" className="size-2 rounded-full bg-blue-500" />}
       <span>{recoveryAction === 'recheckTrain' ? '训练提交待复查，继续前将核对平台回执' : executionStatus}</span>
-      <ContextMeter usage={state.snapshot.context_usage} />
+      <ContextMeter key={state.snapshot.conversation_id}
+        usage={state.snapshot.context_usage} history={state.snapshot.context_history} />
       {queuedCount > 0 && <span className="text-xs text-slate-500">待处理 {queuedCount} 项</span>}
       {pendingCount > 0 && <span className="text-xs text-amber-700">待确认 {pendingCount} 项</span>}
       {!loading && progressConnection === 'connecting' && <span className="text-xs text-slate-500">正在同步进度</span>}

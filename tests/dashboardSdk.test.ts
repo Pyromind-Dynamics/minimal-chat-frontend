@@ -155,6 +155,24 @@ test('research history keeps its selector and never falls back to the current na
   } finally {await server.close();}
 });
 
+test('checkpoint progress stays live without advertising a dashboard for a provisional comparison', async () => {
+  const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
+  try {
+    const {ResearchStageDashboard} = await server.ssrLoadModule('/src/components/observations/ResearchStageDashboard.tsx');
+    const render = (business_status: string, report_version_ids: string[]) =>
+      renderToStaticMarkup(createElement(ResearchStageDashboard, {
+        node:{id:'eval', type:'eval', current_run_ids:['current-run'], evaluation_progress:[{step:42}], business_status, report_version_ids},
+        bindings:[], reports:[], client:{}, projectId:'project-a', options:{}, visible:true, onRequestDashboard:async () => false,
+      }, createElement('p', {}, '检查点评测进度')));
+    for (const interim of [render('waiting_platform', []), render('waiting_analysis', ['interim'])]) {
+      assert.match(interim, /检查点评测进度/);
+      assert.match(interim, /调整展示/);
+      assert.doesNotMatch(interim, /展示正在生成/);
+    }
+    assert.match(render('succeeded', ['final']), /展示正在生成，完成后自动更新/);
+  } finally {await server.close();}
+});
+
 test('reader detects changed task scope and media routing uses registered identifiers', async () => {
   const server = await createServer({server:{middlewareMode:true, ws:false}, optimizeDeps:{noDiscovery:true, include:[]}, appType:'custom'});
   try {
