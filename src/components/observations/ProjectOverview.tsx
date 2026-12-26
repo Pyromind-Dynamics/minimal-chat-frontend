@@ -5,13 +5,18 @@ import { FlywheelDashboard } from '../FlywheelDashboard';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../../api';
 import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery } from '../../dashboardContract';
-import type { ObservationNode, ObservationOverview } from '../../observationsContract';
+import type { CheckpointProgress, ObservationNode, ObservationOverview } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import type { ConversationSnapshot } from '../../types';
 import { projectAtRound, projectPlanRounds, rewardApprovals } from '../../preparation';
 import { executionProgressLabel } from '../../experimentExecutions';
 import { useObservationReport, useProjectObservations } from '../../hooks/useProjectObservations';
 import {
+  checkpointDuration,
+  checkpointExecutionParts,
+  checkpointProgressLabel,
+  checkpointProgressRows,
+  checkpointProgressSummary,
   evaluationSubmissionBlockers,
   formatMetric,
   matchesObservationReportVersions,
@@ -95,6 +100,38 @@ export function EvaluationTaskProgress({snapshot, stageId}: {snapshot?: Conversa
   </ul>;
 }
 
+const phaseClock = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+function ExecutionBreakdown({event}: {event: CheckpointProgress}) {
+  const parts = checkpointExecutionParts(event);
+  if (!parts.length) return null;
+  return <div className="rsi-execution" role="group" aria-label="平台执行耗时估算">
+    <div aria-hidden="true">{parts.map(({label, share}) =>
+      <i key={label} style={{width: (share * 100) + '%'}} />)}</div>
+    <dl>{parts.map(({label, ms}) => <div key={label}><dt>{label}</dt><dd>{checkpointDuration(ms)}</dd></div>)}</dl>
+    <small>按回执估算，启动前含调度和推理服务准备。</small>
+  </div>;
+}
+
+export function CheckpointProgressList({node}: {node: ObservationNode}) {
+  const rows = checkpointProgressRows(node);
+  if (!rows.length) return null;
+  return <section className="rsi-checkpoints" aria-label="检查点评测进度">
+    {rows.map(row => <details key={row.key}>
+      <summary data-state={row.failed ? 'failed' : row.complete ? 'complete' : 'active'}>
+        <strong>{row.name}</strong><span>{row.label}</span>{row.runId != null && <small>#{row.runId}</small>}
+      </summary>
+      <ol>{row.history.map(event => <li key={event.phase + '-' + event.attempt}>
+        <span>{event.attempt > 1 && '第 ' + event.attempt + ' 次 · '}{checkpointProgressLabel(event)}</span>
+        <time>{phaseClock.format(event.started_at * 1000)} – {event.ended_at ? phaseClock.format(event.ended_at * 1000) : '进行中'}
+          {event.ended_at != null && event.ended_at >= event.started_at &&
+            ' · ' + checkpointDuration((event.ended_at - event.started_at) * 1000)}
+        </time>
+        <ExecutionBreakdown event={event} />
+      </li>)}</ol>
+    </details>)}
+  </section>;
+}
+
 function RegisteredReportMetric({ client, projectId, options, node, historical = false }: {
   client: ProductClient; projectId: string; options: RequestOptions; node: ObservationNode; historical?: boolean;
 }) {
@@ -103,7 +140,11 @@ function RegisteredReportMetric({ client, projectId, options, node, historical =
   const expected = selected ? [selected] : versions;
   const { report } = useObservationReport(client, projectId, { project_node_id: node.id, report_version_id: selected }, expected, options);
   const metric = matchesObservationReportVersions(expected, report?.report_version_ids)
-    ? observationHeadlineMetric(node.type, report?.metrics) : undefined;
+    ? observationHeadlineMetric(node.type, report?.metrics, report?.primary_metric) : undefined;
+  if (!metric && node.type === 'eval') {
+    const progress = checkpointProgressSummary(node);
+    if (progress?.detail) return <><strong>{progress.label}</strong><small>{progress.detail}</small></>;
+  }
   return <><strong>{formatMetric(metric?.value, metric?.unit)}</strong>{metric && <small>{metric.label}</small>}</>;
 }
 
@@ -251,10 +292,18 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
         const detail = details.length === 1 ? details[0] : undefined;
         const current = detail?.currentReport;
         const metric = module.id !== 'baseline' && current?.status === 'ready' ? observationHeadlineMetric(module.stageType, current.result?.metrics) : undefined;
-        const status = overview && (!baseline || details.length) ? moduleStatus(details.map(item => item.status)) : undefined;
+        const business = overview && (!baseline || details.length) ? moduleStatus(details.map(item => item.status)) : undefined;
+        // The first report is provisional. Keep showing outstanding checkpoints
+        // while the comparison is waiting for the rest of the training run.
+        const progress = module.id === 'eval' && detail &&
+          (business === 'pending' || business === 'running' || business === 'waiting')
+          ? checkpointProgressSummary(detail.stage) : undefined;
+        const status = progress && business !== 'running' ? progress.status : business;
         const runCount = new Set(details.flatMap(detail => detail.bindings.map(binding => binding.task_id))).size;
         let keyMetric = baseline ? null : <><strong>{formatMetric(metric?.value, metric?.unit)}</strong>{metric && <small>{metric.label}</small>}</>;
-        if (module.id === 'dataset' && stages.length) {
+        if (progress && !metric) {
+          keyMetric = <><strong>{progress.label}</strong>{progress.detail && <small>{progress.detail}</small>}</>;
+        } else if (module.id === 'dataset' && stages.length) {
           const completed = details.filter(item => observationBusinessStatus(item.status) === 'completed').length;
           keyMetric = prep && stages.length > 1 ? <strong>{completed}/{stages.length} 已完成</strong>
             : <strong>{stages.length} {stages.length === 1 ? 'node' : 'nodes'}</strong>;
@@ -281,6 +330,7 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
               label={details.length > 1 ? `${stage.title} · ${observationBusinessStatus(status)}` : undefined}
               initialOpen={index === details.length - 1 || observationBusinessStatus(status) !== 'completed'}>
               {stage.type === 'eval' && <EvaluationTaskProgress snapshot={snapshot} stageId={stage.id} />}
+              {stage.type === 'eval' && <CheckpointProgressList node={stage} />}
               {evaluationSubmissionBlockers(stage).map(({ reason, steps }) =>
                 <p key={reason} className="observation-error" role="alert">
                   <strong>评测提交受阻</strong>{steps.length > 0 && ` · Checkpoint ${steps.join('、')}`}<br />{reason}

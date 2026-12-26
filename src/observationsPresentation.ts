@@ -1,4 +1,5 @@
-import type { MetricConfig, MetricPoint, ObservationNode, ObservationOverview, StageAnalysis } from './observationsContract.ts';
+import type { CheckpointProgress, MetricConfig, MetricPoint, ObservationNode, ObservationOverview, ObservationReportIssue, StageAnalysis } from './observationsContract.ts';
+import { isRecord } from './echomindRuntime.ts';
 import { executionLabel, type ExperimentExecution } from './experimentExecutions.ts';
 import type { ConversationSnapshot } from './types.ts';
 
@@ -18,6 +19,17 @@ export function observationMessage(value: string | null | undefined): string {
 
 export function matchesObservationReportVersions(expected: string[], received?: string[]): boolean {
   return !!received?.length && received.every(id => expected.includes(id));
+}
+
+export function observationReportReadError(issues: ObservationReportIssue[]) {
+  if (issues.some(issue => issue.code === 'unreadable_report')) return '暂时无法读取已登记的报告';
+  if (issues.some(issue => issue.code === 'invalid_report')) return '报告已登记，暂时无法解析报告或指标';
+  return '已登记的报告未通过当前执行归属校验';
+}
+
+export function awaitingCheckpointSelection(node: Pick<ObservationNode, 'type' | 'business_status' | 'evaluation_progress'>) {
+  return node.type === 'eval' && !!node.evaluation_progress?.length &&
+    ['waiting_analysis', 'report_ready_pending_analysis'].includes(node.business_status);
 }
 
 export interface StageReportLink {
@@ -82,8 +94,8 @@ export function evaluationSubmissionBlockers(node: ObservationNode) {
     if (!previous || previous.attempt <= attempt.attempt) latest.set(key, attempt);
   }
   const blockers = new Map<string, Set<number>>();
-  for (const { submission_blocker: reason, step } of latest.values()) {
-    if (!reason) continue;
+  for (const { submission_blocker: reason, step, pilot_step, error } of latest.values()) {
+    if (!reason || (pilot_step != null && error === 'awaiting_checkpoint_script_verification')) continue;
     const steps = blockers.get(reason) ?? new Set<number>();
     if (step !== null) steps.add(step);
     blockers.set(reason, steps);
@@ -91,8 +103,172 @@ export function evaluationSubmissionBlockers(node: ObservationNode) {
   return Array.from(blockers, ([reason, steps]) => ({ reason, steps: [...steps].sort((a, b) => a - b) }));
 }
 
-export function observationHeadlineMetric(stageType: string, metrics?: NonNullable<StageAnalysis['result']>['metrics']) {
+// Read the persisted winner. Do not re-rank or infer a model from a report summary.
+export function checkpointSelection(report: Record<string, unknown>) {
+  const {selected_step: step, selected_model: model, selected_checkpoint: checkpoint, training_run: training} = report;
+  if (typeof step !== 'number' || !Number.isSafeInteger(step) || step <= 0 ||
+      typeof training !== 'string' || !training || typeof checkpoint !== 'string' || !checkpoint ||
+      typeof model !== 'string' || !model.startsWith('/workspace/') || /[\\\p{C}]/u.test(model) ||
+      model.split('/').slice(1).some(part => !part || part === '.' || part === '..') ||
+      report.error || !Array.isArray(report.failed_steps) || report.failed_steps.length ||
+      !Array.isArray(report.attempt_ids) || !Array.isArray(report.reports)) return;
+  const matches = report.reports.filter(isRecord).filter(row => row.step === step);
+  const winner = matches[0];
+  if (matches.length !== 1 || winner.status !== 'completed' || winner.model_path !== model ||
+      winner.checkpoint !== checkpoint || typeof winner.attempt_id !== 'string' ||
+      !report.attempt_ids.includes(winner.attempt_id)) return;
+  const identity = winner.verified_execution;
+  if (!isRecord(identity) || identity.training_run !== training || identity.step !== step ||
+      identity.checkpoint !== checkpoint || identity.model_path !== model ||
+      typeof identity.run_id !== 'number' || !Number.isSafeInteger(identity.run_id) || identity.run_id <= 0) return;
+  const metrics = isRecord(winner.metrics) ? winner.metrics : {};
+  const order = Array.isArray(report.ranking_order) ? report.ranking_order : [];
+  const labels = order.slice(0, 3).flatMap(term =>
+    typeof term === 'string' ? [term.replace(/^-/, '')] : []);
+  const scores = [...new Set([...labels, 'num_samples'])].flatMap(key => {
+    if (!key || key.length > 96) return [];
+    let value: unknown = metrics;
+    for (const part of Object.hasOwn(metrics, key) ? [key] : key.split('.')) {
+      if (!part || !isRecord(value) || !Object.hasOwn(value, part)) return [];
+      value = value[part];
+    }
+    if (typeof value !== 'number' || !Number.isFinite(value)) return [];
+    const label = key === 'num_samples' ? '样本数' : key === 'micro_f1' ? 'micro-F1' : key;
+    const text = key === 'micro_f1' && value >= 0 && value <= 1
+      ? (100 * value).toFixed(2) + '%' : formatMetric(value);
+    return [{key, label, text}];
+  });
+  return { step, model, runId: identity.run_id, scores };
+}
+
+const checkpointPhases = {
+  preflight: '脚本预检', merge: '模型合并', pilot: '等待首评', capacity: '等待评测名额', submission: '提交评测',
+  execution: '平台执行', verified: '评分核验', publish: '报告发布',
+} as const;
+
+const checkpointReasons: Record<string, string> = {
+  gpu_unavailable: '等待评测 GPU',
+  'Job submission awaits reconciliation': '确认评测任务是否已创建',
+  'Run submission awaits reconciliation': '确认评测是否已启动',
+  preflight_authentication: '等待恢复登录',
+  preflight_workspace_unavailable: '等待沙箱恢复',
+  preflight_storage_unavailable: '等待评测数据可读',
+  preflight_model_unavailable: '等待脚本生成服务恢复',
+  preflight_generation_retry: '评分脚本生成中断，正在重试',
+  preflight_input_invalid: '评测输入校验失败',
+  preflight_repair_1: '首次校验未通过，正在自动修复（1/3）',
+  preflight_repair_2: '正在自动修复评分脚本（2/3）',
+  preflight_repair_3: '正在自动修复评分脚本（3/3）',
+  preflight_repair_exhausted: '自动修复 3 次后，脚本预检仍未通过',
+  script_validation_failed: '评分脚本校验失败',
+  checkpoint_script_repair_required: '首评失败，等待修复',
+  'Update the platform login to publish the evaluation report': '等待恢复登录',
+  'Report HTML validation failed': '等待报告校验重试',
+  'ATIF not available': '等待平台轨迹文件',
+  'Storage report upload failed': '等待存储恢复',
+  'Storage report ready; platform HTML update pending': '等待平台更新报告',
+};
+
+export function checkpointDuration(ms: number) {
+  return ms < 1000 ? Math.round(ms) + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒';
+}
+
+export function checkpointExecutionParts(item: CheckpointProgress) {
+  const times = item.execution_breakdown_ms;
+  if (!times || item.phase !== 'execution' || item.status !== 'completed') return [];
+  const parts = [
+    { label: '进程启动前', ms: times.submit_to_worker },
+    { label: '模型推理', ms: times.inference },
+    { label: '进程内其他工作', ms: times.worker_other },
+    { label: '等待结果回读', ms: times.worker_end_to_completion_observed },
+  ];
+  if (!parts.every(({ms}) => Number.isSafeInteger(ms) && ms >= 0)) return [];
+  const observed = times.finish_to_observed;
+  const tail = times.worker_end_to_completion_observed;
+  if (observed != null && Number.isSafeInteger(observed) && observed >= 0 && observed <= tail) {
+    parts.pop();
+    parts.push(
+      { label: '进程结束至平台完成', ms: tail - observed },
+      { label: '平台完成至回读', ms: observed },
+    );
+  }
+  const total = parts.reduce((sum, part) => sum + part.ms, 0);
+  return total ? parts.map(part => ({ ...part, share: part.ms / total })) : [];
+}
+
+export function checkpointProgressLabel(item: CheckpointProgress) {
+  const title = item.reason === 'model_ready_check' ? '模型就绪检查' : checkpointPhases[item.phase];
+  const reason = item.reason && Object.hasOwn(checkpointReasons, item.reason) ? checkpointReasons[item.reason] : '';
+  if (item.status === 'failed') return reason || title + '失败';
+  if (item.phase === 'preflight' && item.status === 'completed') {
+    if (item.reason === 'preflight_generation_retried') return '脚本预检完成 · 已重试生成';
+    const repairs = /^preflight_repaired_([1-3])$/.exec(item.reason ?? '');
+    return repairs ? `脚本预检完成 · 自动修复 ${repairs[1]} 次` : '脚本预检完成';
+  }
+  if (item.phase === 'capacity') return item.status === 'completed' ? '已获得评测名额' : title;
+  if (item.status === 'completed') return item.phase === 'verified' ? '评分已核验'
+    : item.phase === 'publish' ? '报告已发布' : title + '完成';
+  if (item.phase === 'submission' && item.status === 'waiting') return reason || '等待提交评测';
+  if (item.phase === 'pilot' && item.pilot_step != null) return reason || '等待第 ' + item.pilot_step + ' 步首评通过';
+  if (item.phase === 'publish') return '评分已核验 · ' + (reason || '报告待发布');
+  return reason || title + '中';
+}
+
+export function checkpointProgressRows(node: ObservationNode) {
+  const groups = new Map<string, CheckpointProgress[]>();
+  const attempts = node.evaluation_attempts ?? [];
+  const events = [...(node.evaluation_progress ?? [])].sort((a, b) => a.started_at - b.started_at);
+  for (const item of events) {
+    const key = JSON.stringify([item.training_run, item.step]);
+    const previous = groups.get(key) ?? [];
+    if (!previous.length) groups.set(key, previous);
+    previous.push(item);
+  }
+  const runs = [...new Set(events.map(item => item.training_run))];
+  return Array.from(groups, ([key, history]) => {
+    const last = history.at(-1)!;
+    const current = attempts.filter(attempt => attempt.kind === 'checkpoint' &&
+      attempt.training_run_id === last.training_run && attempt.step === last.step)
+      .sort((a, b) => b.attempt - a.attempt)[0];
+    let label = checkpointProgressLabel(last);
+    if (current?.status === 'failed') label = '评测失败';
+    else if (current?.status === 'completed') label = '报告已发布';
+    else if (current && (current.attempt > last.attempt || last.phase === 'merge')) {
+      label = current.run_id != null ? '平台执行中' : '等待提交';
+    } else if (current?.phase === 'waiting_report' && !current.scoring_verified) label = '等待评分核验';
+    const prefix = runs.length > 1 ? '训练 ' + (runs.indexOf(last.training_run) + 1) + ' · ' : '';
+    return { key, history, label, name: prefix + (last.step == null ? '脚本' : 'CK ' + last.step),
+      failed: current ? current.status === 'failed' : last.status === 'failed',
+      complete: current ? current.status === 'completed'
+        : last.status === 'completed' && (last.phase === 'preflight' || last.phase === 'publish'),
+      runId: current?.run_id ?? last.run_id };
+  });
+}
+
+export function checkpointProgressSummary(node: ObservationNode) {
+  const rows = checkpointProgressRows(node);
+  if (!rows.length) return;
+  const latest = rows.at(-1)!.history[0].training_run;
+  const current = rows.filter(row => row.history[0].training_run === latest);
+  const focus = current.find(row => row.failed) ?? current.find(row => !row.complete) ?? current.at(-1)!;
+  const event = focus.history.at(-1)!;
+  const count = current.filter(row => row.history[0].step != null && row.complete).length;
+  return {
+    label: focus.label,
+    detail: focus.complete && count ? count + ' 份报告'
+      : event.step != null ? focus.name : undefined,
+    status: focus.failed ? 'failed' : focus.complete || event.status === 'waiting' ? 'waiting' : 'running',
+  };
+}
+
+export function observationHeadlineMetric(
+  stageType: string, metrics?: NonNullable<StageAnalysis['result']>['metrics'], primaryMetric?: string,
+) {
   const available = metrics?.filter(metric => Number.isFinite(metric.value));
+  if (stageType === 'eval' && primaryMetric) {
+    const matching = available?.filter(metric => metric.label === primaryMetric);
+    if (matching?.length === 1) return matching[0];
+  }
   const result = available?.find(metric => metric.label === 'result_accuracy');
   if (stageType !== 'init' && stageType !== 'eval') return result ?? available?.[0];
   const headline = result ?? available?.find(metric => metric.label === 'label_accuracy')

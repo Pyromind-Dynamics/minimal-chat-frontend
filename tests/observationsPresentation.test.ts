@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ObservationsConfig } from '../src/observationsContract.ts';
 import { observationSections } from '../src/observationForms.ts';
-import { evaluationSubmissionBlockers, stageReportLinks, formatMetric, formatTrainingMetric, matchesObservationReportVersions, mergePoints, pointAxis, trainingCurvePath, observationStatusTone, observationBusinessStatus, trainingPanelBindings, observationHeadlineMetric, observationMessage, observationStageMessage, observationReportMessage, observationNodeStatus } from '../src/observationsPresentation.ts';
+import { awaitingCheckpointSelection, observationReportReadError, checkpointSelection, checkpointDuration, checkpointExecutionParts, checkpointProgressLabel, checkpointProgressRows, checkpointProgressSummary, evaluationSubmissionBlockers, stageReportLinks, formatMetric, formatTrainingMetric, matchesObservationReportVersions, mergePoints, pointAxis, trainingCurvePath, observationStatusTone, observationBusinessStatus, trainingPanelBindings, observationHeadlineMetric, observationMessage, observationStageMessage, observationReportMessage, observationNodeStatus } from '../src/observationsPresentation.ts';
 
 test('detail forms use the published block order and tolerate an older or unsupported layout', () => {
   const config: ObservationsConfig = { schema_version: 1, panels: [], detail_forms: { schema_version: 1, forms: [
@@ -42,6 +42,19 @@ test('a readable subset of the registered reports remains visible', () => {
   assert.equal(matchesObservationReportVersions(['v2', 'v3'], []), false);
 });
 
+test('report read errors stay distinct from execution attribution and pending checkpoint selection', () => {
+  const field = 'reports.v2';
+  assert.match(observationReportReadError([]), /归属校验/);
+  assert.match(observationReportReadError([{field, code: 'invalid_report'}]), /无法解析/);
+  assert.match(observationReportReadError([{field, code: 'unreadable_report'}]), /无法读取/);
+  const progress = [{phase: 'publish', status: 'completed', stage: 'eval', training_run: 'sft', step: 66, attempt: 1, started_at: 5}] as const;
+  const node = {type: 'eval', business_status: 'waiting_analysis', evaluation_progress: [...progress]};
+  assert.equal(awaitingCheckpointSelection(node), true);
+  assert.equal(awaitingCheckpointSelection({...node, type: 'train'}), false);
+  assert.equal(awaitingCheckpointSelection({...node, business_status: 'succeeded'}), false);
+  assert.equal(awaitingCheckpointSelection({...node, evaluation_progress: []}), false);
+});
+
 test('the Baseline headline shows accuracy independently of report order', () => {
   const samples = { label: 'evaluated_samples', value: 120, unit: 'count' };
   const resultAccuracy = { label: 'result_accuracy', value: 0.81, unit: 'ratio' };
@@ -52,6 +65,12 @@ test('the Baseline headline shows accuracy independently of report order', () =>
   assert.equal(observationHeadlineMetric('init', [samples, accuracy]), accuracy);
   assert.equal(observationHeadlineMetric('init', [samples]), undefined);
   assert.equal(observationHeadlineMetric('eval', [samples]), samples);
+  const micro = { label: 'micro_f1', value: 0, unit: 'ratio' };
+  const macro = { label: 'macro_f1', value: 0.556, unit: 'ratio' };
+  assert.equal(observationHeadlineMetric('eval', [macro, accuracy, micro], 'micro_f1'), micro);
+  assert.equal(observationHeadlineMetric('eval', [macro, accuracy, micro], 'macro_f1'), macro);
+  assert.equal(observationHeadlineMetric('eval', [macro, accuracy, micro], 'absent'), accuracy);
+  assert.equal(observationHeadlineMetric('init', [macro, accuracy, micro], 'micro_f1'), accuracy);
   const distance = { label: 'hausdorff_distance', value: 0, unit: 'mm' };
   assert.equal(observationHeadlineMetric('init', [samples, distance]), distance);
   assert.equal(observationHeadlineMetric('eval', [{...samples, unit: 'number'}, distance]), distance);
@@ -214,4 +233,107 @@ test('Eval blockers include attempts without a platform link and clear after ret
   assert.deepEqual(evaluationSubmissionBlockers({ ...node, evaluation_attempts: [
     { ...attempt, id: 'retry', attempt: 2, status: 'running', submission_blocker: null }, ...attempts,
   ] }), [{ reason, steps: [98] }]);
+});
+
+test('checkpoint details distinguish the pilot gate from scoring and publication failures', () => {
+  const node = { id: 'eval', title: 'Eval', type: 'eval', current_run_ids: [], business_status: 'running' };
+  const first = { phase: 'preflight', stage: 'eval', training_run: 'train', step: null, attempt: 1,
+    status: 'completed', started_at: 1, ended_at: 4 } as const;
+  const waiting = { ...first, phase: 'pilot', step: 20, status: 'waiting', pilot_step: 10,
+    started_at: 12, ended_at: null } as const;
+  const attempt = { id: 'attempt', training_run_id: 'train', kind: 'checkpoint', step: 20, attempt: 1,
+    status: 'waiting', model: 'model', dataset: 'data', metrics: [], run_id: null, platform_url: null, report_path: null,
+    pilot_step: 10, error: 'awaiting_checkpoint_script_verification', submission_blocker: '等待首评' } as const;
+  const current = { ...node, evaluation_attempts: [attempt], evaluation_progress: [waiting, first] };
+  assert.deepEqual(evaluationSubmissionBlockers(current), []);
+  assert.deepEqual(checkpointProgressRows(current).map(row => row.label), ['脚本预检完成', '等待第 10 步首评通过']);
+  assert.equal(checkpointProgressLabel({ ...first, reason: 'preflight_generation_retried' }), '脚本预检完成 · 已重试生成');
+  assert.equal(checkpointProgressLabel({ ...first, status: 'running', reason: 'preflight_generation_retry' }), '评分脚本生成中断，正在重试');
+  assert.equal(checkpointProgressLabel({ ...first, reason: 'preflight_repaired_1' }), '脚本预检完成 · 自动修复 1 次');
+  assert.equal(checkpointProgressLabel({ ...first, reason: 'preflight_repair_1' }), '脚本预检完成');
+  assert.equal(checkpointProgressLabel({ ...first, status: 'failed', reason: 'preflight_repair_exhausted' }),
+    '自动修复 3 次后，脚本预检仍未通过');
+  assert.equal(checkpointProgressLabel({ ...first, status: 'running', reason: 'preflight_repair_1' }), '首次校验未通过，正在自动修复（1/3）');
+  assert.equal(checkpointProgressLabel({ ...first, status: 'running', reason: 'preflight_repair_3' }), '正在自动修复评分脚本（3/3）');
+  assert.equal(checkpointProgressLabel({ ...waiting, phase: 'publish' }), '评分已核验 · 报告待发布');
+  assert.equal(checkpointProgressLabel({ ...waiting, phase: 'publish', reason: 'ATIF not available' }), '评分已核验 · 等待平台轨迹文件');
+  assert.equal(checkpointProgressLabel({ ...waiting, reason: 'checkpoint_script_repair_required' }), '首评失败，等待修复');
+  assert.equal(checkpointProgressRows({ ...node, evaluation_progress: [waiting, {...waiting, training_run: 'other'}] }).length, 2);
+  assert.equal(checkpointProgressLabel({ ...waiting, phase: 'capacity', reason: 'evaluation_capacity' }), '等待评测名额');
+  assert.equal(checkpointProgressLabel({ ...waiting, phase: 'capacity', status: 'completed' }), '已获得评测名额');
+  assert.equal(checkpointProgressLabel({ ...waiting, phase: 'submission', reason: 'gpu_unavailable' }), '等待评测 GPU');
+  assert.deepEqual(checkpointProgressRows(node), []);
+  assert.equal(checkpointProgressSummary(node), undefined);
+  const merged = { ...first, phase: 'merge', step: 10 } as const;
+  assert.deepEqual(checkpointProgressSummary({ ...node, evaluation_progress: [merged] }),
+    {label:'模型合并完成', detail:'CK 10', status:'running'});
+  assert.deepEqual(checkpointProgressSummary({
+    ...node, evaluation_progress: [{ ...merged, phase: 'publish' }],
+  }), {label:'报告已发布', detail:'1 份报告', status:'waiting'});
+  assert.deepEqual(checkpointProgressSummary(current),
+    {label:'等待第 10 步首评通过', detail:'CK 20', status:'waiting'});
+  const ready = {...first, training_run:'new', started_at:30, ended_at:31};
+  assert.deepEqual(checkpointProgressSummary({...current, evaluation_progress:[waiting,ready]}),
+    {label:'脚本预检完成', detail:undefined, status:'waiting'});
+});
+
+
+test('only the verified comparison can promote a workspace model path into the report', () => {
+  const model = '/workspace/board/checkpoint-396/merged';
+  const execution = {run_id: 817, step: 396, model_path: model, training_run: 'train', checkpoint: '/workspace/board/checkpoint-396'};
+  const winner = {attempt_id: 'a', step: 396, status: 'completed', model_path: model, checkpoint: execution.checkpoint,
+    verified_execution: execution, metrics: {micro_f1: 0.7438645, num_samples: 225, private: 'hidden'}};
+  const report = {attempt_ids: ['a'], selected_model: model, selected_step: 396, selected_checkpoint: winner.checkpoint,
+    training_run: 'train', ranking_order: ['micro_f1'], reports: [winner], failed_steps: []};
+  assert.deepEqual(checkpointSelection(report), {step: 396, model, runId: 817, scores: [
+    {key: 'micro_f1', label: 'micro-F1', text: '74.39%'}, {key:'num_samples', label:'样本数', text:'225'},
+  ]});
+  for (const change of [
+    {attempt_ids: []}, {selected_step: 330}, {selected_model:'/workspace/other'}, {failed_steps: [330]},
+    {reports: [winner, winner]}, {reports: [{...winner, status: 'failed'}]}, {reports: [{...winner, verified_execution: null}]},
+    {training_run: 'another'}, {reports: [null, 'malformed']}, {selected_checkpoint: '/workspace/other'},
+  ]) assert.equal(checkpointSelection({...report, ...change}), undefined);
+  for (const path of ['/workspace/../another', '/workspace//other', 'https://example.org', '/target-workspace/model']) {
+    assert.equal(checkpointSelection({...report, selected_model: path, reports: [{...winner, model_path:path,
+      verified_execution: {...execution, model_path:path}}]}), undefined);
+  }
+});
+
+test('checkpoint selection preserves a zero metric and ignores unranked metadata', () => {
+  const model = '/workspace/model';
+  const report = {training_run: 'train', selected_step: 1, selected_model: model, selected_checkpoint: '/workspace/ck',
+    failed_steps: [], attempt_ids:['a'], ranking_order:['score','absent'], reports:[{step:1, status:'completed',
+      model_path:model, checkpoint:'/workspace/ck', attempt_id:'a', metrics: {score:0, secret:'hidden'},
+      verified_execution: {run_id:1, step:1, model_path:model, checkpoint:'/workspace/ck', training_run:'train'}}]};
+  assert.deepEqual(checkpointSelection(report)?.scores, [{key:'score', label:'score', text:'0'}]);
+  const scores = checkpointSelection({...report, ranking_order:['-errors', 'group.a', '-group.b'],
+    reports: [{ ...report.reports[0], metrics: { errors: 0, group: { a: 1, b: 3 }, 'group.b': 2 }}]})?.scores;
+  assert.deepEqual(scores?.map(item => [item.key, item.text]), [['errors','0'],['group.a','1'],['group.b','2']]);
+  assert.equal(checkpointSelection({summary:'Ordinary report'}), undefined);
+});
+
+
+test('execution costs require a complete numeric sample from a completed Run', () => {
+  const event = { phase:'execution', status:'completed', attempt:1, stage:'eval', step:66,
+    training_run:'train', started_at:1, ended_at:101 } as const;
+  assert.deepEqual(checkpointExecutionParts(event), []);
+  const valid = { ...event, execution_breakdown_ms: {
+    submit_to_worker: 74000, inference: 21000, worker_other:250, worker_end_to_completion_observed:4750,
+  } };
+  assert.deepEqual(checkpointExecutionParts(valid).map(v => v.share), [.74, .21, .0025, .0475]);
+  const withRead = (gap: number) => checkpointExecutionParts({
+    ...valid, execution_breakdown_ms: { ...valid.execution_breakdown_ms, finish_to_observed: gap },
+  });
+  assert.deepEqual(withRead(1250).map(v => v.ms), [74000, 21000, 250, 3500, 1250]);
+  assert.equal(withRead(0).length, 5);
+  for (const gap of [4751, NaN, -1, Infinity, 1.2]) {
+    assert.deepEqual(withRead(gap), checkpointExecutionParts(valid));
+  }
+  assert.equal(checkpointDuration(250), '250 毫秒');
+  assert.equal(checkpointDuration(74000), '74.0 秒');
+  for (const inference of [NaN, Infinity, -1]) {
+    assert.deepEqual(checkpointExecutionParts({ ...event, execution_breakdown_ms: { ...valid.execution_breakdown_ms, inference } }), []);
+  }
+  assert.deepEqual(checkpointExecutionParts({ ...valid, phase:'publish' }), []);
+  assert.deepEqual(checkpointExecutionParts({ ...valid, status:'running' }), []);
 });

@@ -63,7 +63,7 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
       maxAttempts: updating ? DASHBOARD_AUTHORING_MAX_ATTEMPTS : undefined,
       isComplete: updating ? view => !!jobFailure || (authoringJob?.status === 'succeeded' &&
         (!authoringJob.template_id || view?.template?.id === authoringJob.template_id))
-        : query.graph_run_id ? view => !!view : undefined,
+        : query.graph_run_id || !automaticGeneration ? view => !!view : undefined,
       onExhausted: () => setNotice({identity, message: '展示尚未更新，稍后可重新检查。当前内容已保留。', retry: true}),
       read: async signal => {
         if (updating) {
@@ -94,7 +94,7 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
     notifyDiscoveryVisibility.current = poller.visibilityChanged;
     document.addEventListener('visibilitychange', poller.visibilityChanged);
     return () => {poller.stop(); notifyDiscoveryVisibility.current = () => {}; document.removeEventListener('visibilitychange', poller.visibilityChanged);};
-  }, [enabled, identity, retry, client, projectId, query, options, updateRequest]);
+  }, [enabled, identity, retry, client, projectId, query, options, updateRequest, automaticGeneration]);
   useEffect(() => {notifyDiscoveryVisibility.current();}, [visible]);
   if (!enabled) return <>{children}</>;
   const view = loaded?.identity === identity ? loaded.view : undefined;

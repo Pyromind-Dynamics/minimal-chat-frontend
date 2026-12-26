@@ -53,9 +53,33 @@ export interface PlatformEvaluationAttempt {
   run_id: number | string | null; platform_url: string | null; report_path: string | null; error: string | null;
   training_run_id?: string;
   submission_blocker?: string | null;
+  phase?: string | null;
+  pilot_step?: number | null;
+  scoring_verified?: boolean;
+}
+export interface CheckpointProgress {
+  training_run: string;
+  stage: string;
+  step: number | null;
+  attempt: number;
+  phase: 'preflight' | 'merge' | 'pilot' | 'capacity' | 'submission' | 'execution' | 'verified' | 'publish';
+  status: 'running' | 'waiting' | 'completed' | 'failed';
+  started_at: number;
+  ended_at?: number | null;
+  reason?: string | null;
+  pilot_step?: number | null;
+  run_id?: number | null;
+  execution_breakdown_ms?: {
+    submit_to_worker: number;
+    inference: number;
+    worker_other: number;
+    worker_end_to_completion_observed: number;
+    finish_to_observed?: number;
+  };
 }
 export interface ObservationNode {
   evaluation_attempts?: PlatformEvaluationAttempt[];
+  evaluation_progress?: CheckpointProgress[];
   id: string; title: string; type: string; business_status: string; current_run_ids: string[];
   report_version_ids?: string[];
   analysis_report_version_ids?: string[];
@@ -84,6 +108,7 @@ export interface ObservationReportIssue {
 export interface ObservationReportDetails {
   graph_run_id?: string;
   project_id: string; project_node_id: string; report_version_ids: string[];
+  primary_metric?: string;
   metrics: NonNullable<StageAnalysis['result']>['metrics'];
   files: ObservationDatasetFile[];
   summaries?: string[];

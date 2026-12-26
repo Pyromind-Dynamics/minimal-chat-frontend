@@ -4,6 +4,7 @@ import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery }
 import type { ObservationNode, RunBinding, StageAnalysis } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import { ArtifactDeliveryNotice } from './ObservationFormSection';
+import { awaitingCheckpointSelection } from '../../observationsPresentation';
 import { researchSelection } from '../../dashboardSelection';
 import { StageDashboardSlot } from './StageDashboardFrame';
 
@@ -20,6 +21,12 @@ export function ResearchStageDashboard({node, bindings, reports, currentReport, 
   const currentSelection = query.run_id ? node.current_run_ids.includes(query.run_id)
     : query.report_version_id ? !!node.report_version_ids?.includes(query.report_version_id)
     : query.analysis_job_id ? query.analysis_job_id === currentReport?.job_id : true;
+  // An interim checkpoint comparison is replaced when the selected model is registered.
+  // Keep reading the live progress panel, but don't poll for a template until a report exists.
+  const pendingEvaluation = node.type === 'eval' && (
+    !(node.report_version_ids?.length || node.analysis_report_version_ids?.length) ||
+    awaitingCheckpointSelection(node)
+  );
   const selectionControl = choices.length > 1 && <label className="observation-field">执行／报告
     <select value={selected?.value ?? ''} onChange={event => setChoice(event.target.value)}>
       {choices.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
@@ -28,7 +35,7 @@ export function ResearchStageDashboard({node, bindings, reports, currentReport, 
   const controls = currentSelection && <ArtifactDeliveryNotice {...{node, client, projectId, options}} onRegistered={onDeliveryRetry} />;
   if (!['dataset', 'train', 'eval'].includes(node.type)) return <>{children}</>;
   return <>{selectionControl}<StageDashboardSlot {...{client, projectId, options, query, visible, controls, revision}}
-    automaticGeneration={currentSelection}
+    automaticGeneration={currentSelection && !pendingEvaluation}
     authoringJob={authoringJobs?.[JSON.stringify([projectId, dashboardQueryString(query)])]}
     dashboardDisabledReason={currentSelection ? dashboardDisabledReason : '历史执行只供回看，请选择当前执行后修订看板。'}
     onRequestDashboard={onRequestDashboard && (direction => onRequestDashboard(query, direction))}
