@@ -1,3 +1,4 @@
+import { BaselineReport } from './observations/BaselineReport';
 import { BaselineSummary } from './observations/BaselineSummary';
 import './ProductPlanningChat.css';
 import { ProjectResourceLineage } from './ProjectResourceLineage';
@@ -1236,7 +1237,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}
             contentKey={state.snapshot.preparation?.revision}>
-            {state.snapshot.preparation?.baseline && <BaselineSummary run={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence} />}
+            {state.snapshot.preparation?.baseline && <BaselineSummary
+              run={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence}
+              report={<BaselineReport run={state.snapshot.preparation.baseline} conversationId={state.snapshot.conversation_id}
+                client={client} options={options} readOnly={state.snapshot.capabilities.read_only} />} />}
             {state.snapshot.preparation?.plan && <PreparationPlanMessage snapshot={state.snapshot} busy={busy}
               onCreate={createProject} onReview={() => { void reviewPreparation(); }} />}
           </ChatPanel>}

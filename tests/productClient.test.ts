@@ -16,6 +16,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'analysisReportUrl',
       'applyConsolidation',
       'applyRuntimeContract',
+      'baselineReport',
       'cancelGraphRun',
       'command',
       'compileConsolidation',
@@ -187,6 +188,26 @@ test('workbench client exposes conversation, project, publication, and graph-run
     const queries = fetch.mock.calls.map(call => Object.fromEntries(new URL(String(call.arguments[0]), 'http://localhost').searchParams));
     assert.deepEqual(queries, [{project_node_id: 'dataset', graph_run_id: 'round/a'},
       {project_node_id: 'train', graph_run_id: 'round/a', run_id: 'task-run', limit: '1000'}]);
+    fetch.mock.resetCalls();
+    const signal = new AbortController().signal;
+    const timeouts = t.mock.method(AbortSignal, 'timeout');
+    const layoutId = 'a'.repeat(64);
+    for (const params of [{}, {rebuild:true}, {preview:true}, {layoutId}, {preview:true, layoutId}]) {
+      await client.baselineReport('chat/a', 'run/a', params, {}, signal);
+    }
+    assert.deepEqual(timeouts.mock.calls.map(call => call.arguments[0]), [90_000, 240_000, 240_000, 240_000, 240_000]);
+    timeouts.mock.restore();
+    assert.deepEqual(fetch.mock.calls.map(({arguments: args}) => args[1].method), ['GET', 'POST', 'GET', 'POST', 'POST']);
+    assert.deepEqual(fetch.mock.calls.map(({arguments: args}) => new URL(args[0], 'http://localhost').search), [
+      '?run_id=run%2Fa', '?run_id=run%2Fa', '?run_id=run%2Fa&preview=true',
+      '?run_id=run%2Fa&layout_id=' + layoutId, '?run_id=run%2Fa&layout_id=' + layoutId + '&preview=true',
+    ]);
+    for (const {arguments: args} of fetch.mock.calls) {
+      const url = new URL(args[0], 'http://localhost');
+      assert.equal(url.pathname, `${ECHOMIND_CONVERSATIONS_PATH}/chat%2Fa/preparation/baseline-report`);
+      assert.equal(url.searchParams.get('run_id'), 'run/a');
+      assert.equal(args[1].body, undefined);
+    }
     fetch.mock.resetCalls();
     const reviewed = {expected_contract_sha256: 'sha256:reviewed', validation_project_id: 'recipe'};
     await client.startDebugGraphRun('original', 'round-1', {data: '/workspace/data'}, reviewed, {});

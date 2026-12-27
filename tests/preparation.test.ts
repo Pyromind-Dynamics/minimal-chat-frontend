@@ -219,6 +219,14 @@ test('preparation card and workspace render the current plan, creation and stage
     assert.match(revised, /当前生效的 Reward.*approved-old/);
     assert.match(revised, /已批准待切换的 Reward.*approved-new/);
     assert.match(revised, /复用基模预测.*3232.*原预测重评分任务 3248/);
+    const {BaselineSummary} = await server.ssrLoadModule('/src/components/observations/BaselineSummary.tsx');
+    const initial = {...baseline, sample_count: 408, scoring:{...revision.preparation.baseline.scoring, run_id:'original', task_id:'3232'}};
+    const summary = renderToStaticMarkup(createElement(BaselineSummary, {run:initial}));
+    assert.match(summary, /共 408 条样本/);
+    assert.match(summary, /基模评分 · 已完成/);
+    assert.doesNotMatch(summary, /原预测重评分/);
+    const sameRun = {...revision, preparation:{...revision.preparation, baseline:initial}};
+    assert.doesNotMatch(renderToStaticMarkup(createElement(PreparationPlanMessage, {...props, snapshot:sameRun})), /原预测重评分/);
     assert.equal(preparationPlanStatus({...revision, preparation: {...revision.preparation, phase: 'active'}}), null);
     assert.equal(preparationPlanStatus({...revision, project: {...revision.project, plan_sequence: 2}}), null);
     assert.equal(preparationPlanStatus({...revision, project: {...revision.project, project_id: 'other'}}), null);

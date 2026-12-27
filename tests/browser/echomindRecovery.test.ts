@@ -51,6 +51,83 @@ async function setup(t: TestContext) {
   return { page, input, notice, writes, open };
 }
 
+const preparingBaseline = {
+  ...snapshot('available'),
+  preparation:{phase:'planning', revision:3, plan:null, review_pending:false, project_id:null,
+    policy:{allowed_roles:[],workflow_nodes:[]}, baseline:{status:'completed', run_id:'base', sample_ids:['1'],
+      failed_samples:0, output_dir:'/results/base'}},
+};
+
+test('baseline layout is confirmed explicitly and preview errors preserve the previous report', async t => {
+  const {page, open} = await setup(t);
+  await page.route(snapshotUrl('available'), route => route.fulfill({json:preparingBaseline}));
+  const first = 'a'.repeat(64), adjusted = 'b'.repeat(64);
+  let revision = 0, previews = 0;
+  const writes: string[] = [];
+  await page.route('**/available/preparation/baseline-report?**', route => {
+    const {searchParams} = new URL(route.request().url());
+    const preview = searchParams.get('preview') === 'true';
+    if (route.request().method() === 'POST') {
+      writes.push(searchParams.toString());
+      revision++;
+    } else if (preview && !previews++) {
+      return route.fulfill({status:409, json:{detail:'暂无调整稿'}});
+    }
+    const draft = preview || revision === 2;
+    return route.fulfill({json:{run_id:'base', scored:true, layout_id:draft ? adjusted : first,
+      layout_revision:revision, html:draft ? '调整稿内容' : '原稿内容'}});
+  });
+  await open('available');
+  await page.getByRole('button', {name:'查看基模评测报告'}).click();
+  const dialog = page.getByRole('dialog', {name:'基模评测报告'});
+  const button = (name: string) => dialog.getByRole('button', {name, exact:true});
+  const frame = dialog.frameLocator('iframe');
+  await frame.getByText('原稿内容').waitFor();
+  await dialog.getByText(/应用于本项目后续评测/).waitFor();
+  assert.doesNotMatch(await dialog.innerText(), /a{64}/);
+  assert.deepEqual(writes, []);
+  await button('确认并复用').click();
+  await dialog.getByText(/展示 V1/).waitFor();
+  await button('预览调整').click();
+  await dialog.getByRole('alert').waitFor();
+  await frame.getByText('原稿内容').waitFor();
+  await button('预览调整').click();
+  await frame.getByText('调整稿内容').waitFor();
+  await button('返回当前版').click();
+  await frame.getByText('原稿内容').waitFor();
+  assert.deepEqual(writes, ['run_id=base&layout_id=' + first]);
+  await button('预览调整').click();
+  await button('采用调整').click();
+  await dialog.getByText(/展示 V2/).waitFor();
+  assert.equal(await button('采用调整').count(), 0);
+  assert.deepEqual(writes, ['run_id=base&layout_id=' + first, 'run_id=base&layout_id=' + adjusted + '&preview=true']);
+});
+
+test('preparation baseline preview remains isolated and rejects a stale report', async t => {
+  const {page, open} = await setup(t);
+  await page.route(snapshotUrl('available'), route => route.fulfill({json:preparingBaseline}));
+  const calls: string[] = [];
+  await page.route('**/available/preparation/baseline-report?run_id=base', route => {
+    calls.push(route.request().method());
+    return route.fulfill({json:{run_id:calls.length === 1 ? 'other' : 'base', scored:false,
+      html:'<!DOCTYPE html><html><body><script>document.body.textContent=document.compatMode</script></body></html>'}});
+  });
+  await open('available');
+  const button = page.getByRole('button', {name:'查看基模评测报告'});
+  await button.waitFor();
+  assert.deepEqual(calls, []);
+  await button.click();
+  const dialog = page.getByRole('dialog', {name:'基模评测报告'});
+  await dialog.getByText(/与当前基模运行不匹配/).waitFor();
+  assert.equal(await dialog.locator('iframe').count(), 0);
+  await dialog.getByRole('button', {name:'重新读取'}).click();
+  await dialog.frameLocator('iframe').getByText('CSS1Compat').waitFor();
+  await dialog.getByText(/待评分/).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(calls, ['GET','GET']);
+});
+
 test('a stale deep link opens a writable new chat, with no automatic send or selection', async t => {
   const { page, input, notice, writes, open } = await setup(t);
   await page.addInitScript(key => {

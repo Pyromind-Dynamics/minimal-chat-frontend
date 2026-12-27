@@ -1,5 +1,5 @@
 import type { ConversationSnapshot } from '../types';
-import { pendingProjectPlan, preparationPlanStatus, rewardApprovals } from '../preparation';
+import { baselinePresentation, pendingProjectPlan, preparationPlanStatus, rewardApprovals } from '../preparation';
 import { WorkflowPlanPreview } from './WorkflowPlanPreview';
 
 const planStatus = {
@@ -44,7 +44,7 @@ export function PreparationPlanMessage({snapshot, busy, onCreate, onReview}: {
   const reward = rewardApprovals(snapshot);
   const original = snapshot.project?.baseline;
   const reused = original && original.run_id === view.baseline?.run_id;
-  const score = view.baseline?.scoring;
+  const rescoreTaskId = view.baseline && baselinePresentation(view.baseline).rescoreTaskId;
   const [label, detail] = status === 'ready' && revised
     ? ['本轮修订待确认', '确认后按修订范围执行，保留原计划和已有任务记录。']
     : planStatus[status];
@@ -55,7 +55,7 @@ export function PreparationPlanMessage({snapshot, busy, onCreate, onReview}: {
       {reward.active && <p>当前生效的 Reward <code>{reward.active}</code></p>}
       {reward.pending && <p>已批准待切换的 Reward <code>{reward.pending}</code></p>}
       {reused && original.task_id && <p>复用基模预测 · 任务 {original.task_id}
-        {score?.task_id && score.task_id !== original.scoring?.task_id && <> · 原预测重评分任务 {score.task_id}</>}</p>}
+        {rescoreTaskId && rescoreTaskId !== original.scoring?.task_id && <> · 原预测重评分任务 {rescoreTaskId}</>}</p>}
     </div>}
     <WorkflowPlanPreview plan={view.plan} entryTaskId={view.entry_task?.request_id} catalog={view.policy.workflow_nodes} />
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4">

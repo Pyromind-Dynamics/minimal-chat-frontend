@@ -111,6 +111,17 @@ export function createProductClient(path: string) {
     }, options),
     list: (options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSummary[]>(`${base}/summaries`, options, '对话列表', signal),
     snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot?compact_tools=true`, options, '对话', signal),
+    baselineReport: (id: string, runId: string, {rebuild, preview, layoutId}: {rebuild?: boolean; preview?: boolean; layoutId?: string},
+      options: RequestOptions, signal: AbortSignal) => {
+      const query = new URLSearchParams({run_id: runId});
+      if (layoutId) query.set('layout_id', layoutId);
+      if (preview) query.set('preview', 'true');
+      const method = rebuild || layoutId ? 'POST' : 'GET';
+      const timeout = AbortSignal.timeout(method === 'POST' || preview ? 240_000 : 90_000);
+      return productRequest<{run_id: string; html: string; scored: boolean; layout_id?: string; layout_revision?: number}>(
+        `${base}/${encodeURIComponent(id)}/preparation/baseline-report?${query}`,
+        {method, cache: 'no-store', signal: AbortSignal.any([signal, timeout])}, options);
+    },
     deleteConversation: (id: string, options: RequestOptions) =>
       productRequest<{ deleted: boolean }>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' }, options),
     previewConversationDeletion: (id: string, options: RequestOptions, signal?: AbortSignal) =>
