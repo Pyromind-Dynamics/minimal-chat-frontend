@@ -5,6 +5,7 @@ import { ProjectResourceLineage } from './ProjectResourceLineage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ProductApiError, type RequestOptions } from '../api';
 import { useChatContext } from '../ChatContext';
+import { TurnRecovery } from './TurnRecovery';
 import { useProductEventStream } from '../hooks/useProductEventStream';
 import type {
   ConversationStorageCleanupStatus,
@@ -974,7 +975,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     </span>
     {canRestart && snapshot.preparation && <RestartPreparation key={snapshot.conversation_id + ':' + snapshot.preparation.revision}
       canReuse={snapshot.preparation.baseline?.status === 'completed'} busy={busy} onConfirm={restartPreparation} />}
-    {!state.snapshot.capabilities.read_only && (canInterruptExecution || (!pendingCount && (state.status === 'error' || state.status === 'stuck' || executionSuspended || recoveryAction))) && (
+    <TurnRecovery snapshot={state.snapshot} refresh={refresh}
+      submit={action => client.recovery(state.snapshot!.conversation_id, action, options)} />
+    {!state.snapshot.capabilities.read_only && (!state.snapshot.recovery || state.snapshot.recovery.phase === 'executing') && (canInterruptExecution || (!pendingCount && (state.status === 'error' || state.status === 'stuck' || executionSuspended || recoveryAction))) && (
       <button type="button" disabled={busy} className="rounded border bg-white px-3 py-1 text-xs disabled:opacity-50"
         onClick={() => void controlManager(controlAction)}>
         {{cancel: '中断执行', recheckTrain: '复查并继续训练', reask: '重新提问', resumeQueue: '执行待办', continue: '继续执行'}[controlAction]}

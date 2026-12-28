@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ProductApiError,
   getProductRequestHeaders,
   parseProductEvent,
   prepareProductRequest,
@@ -20,7 +21,7 @@ interface ProductEventStreamOptions {
   eventsUrl?: typeof productEventsUrl;
 }
 
-const RECONNECT_DELAY_MS = 3_000;
+const IDLE_MS = 45_000;
 
 export function useProductEventStream({
   conversationId,
@@ -45,33 +46,58 @@ export function useProductEventStream({
 
     let stopped = false;
     let cursor = afterSeq;
-    const controller = new AbortController();
+    let controller: AbortController | undefined;
+    let wake: (() => void) | undefined;
+    let immediate = false;
+    const reconnect = () => {
+      if (document.hidden || stopped) return;
+      immediate = true;
+      controller?.abort();
+      wake?.();
+    };
+    document.addEventListener('visibilitychange', reconnect);
+    window.addEventListener('online', reconnect);
 
     async function consume(): Promise<void> {
+      let failures = 0;
+      let resync = false;
       while (!stopped) {
+        immediate = false;
+        const stream = controller = new AbortController();
+        let timer: number | undefined;
+        const heartbeat = () => {
+          window.clearTimeout(timer);
+          if (!document.hidden) timer = window.setTimeout(() => stream.abort(), IDLE_MS);
+        };
         try {
           setConnectionState('connecting');
-          if (stopped) return;
+          if (resync) cursor = Math.max(cursor, await onGapRef.current());
+          if (stopped || stream.signal.aborted) continue;
+          resync = true;
           await prepareProductRequest(requestOptions);
-          if (stopped) return;
+          if (stopped || stream.signal.aborted) continue;
+          heartbeat();
           const response = await fetch(eventsUrl(conversationId!, cursor), {
             credentials: 'include',
             headers: getProductRequestHeaders(requestOptions),
-            signal: controller.signal,
+            signal: stream.signal,
           });
           if (!response.ok || !response.body) {
-            throw new Error(`Event stream failed: ${response.status}`);
+            throw new ProductApiError(response.status, `Event stream failed: ${response.status}`);
           }
           setConnectionState('open');
-          for await (const data of readSseData(response.body)) {
-            if (stopped) return;
+          for await (const data of readSseData(response.body, () => {
+            failures = 0;
+            heartbeat();
+          })) {
+            if (stopped || stream.signal.aborted) break;
             const event = parseProductEvent(data);
             if (event.conversation_id !== conversationId) continue;
             let disposition = classifyProductSequence(cursor, event.seq);
             if (disposition === 'ignore') continue;
             if (disposition === 'gap') {
               const throughSeq = await onGapRef.current();
-              if (stopped) return;
+              if (stopped || stream.signal.aborted) break;
               cursor = Math.max(cursor, throughSeq);
               disposition = classifyProductSequence(cursor, event.seq);
               if (disposition === 'ignore') continue;
@@ -85,18 +111,34 @@ export function useProductEventStream({
             cursor = event.seq;
           }
         } catch (error) {
-          if (stopped || controller.signal.aborted) return;
-          console.error('Product event stream disconnected:', error);
+          if (stopped) return;
+          if (error instanceof ProductApiError && [401, 403, 404, 410].includes(error.status)) {
+            setConnectionState('closed');
+            return;
+          }
+        } finally {
+          window.clearTimeout(timer);
+          stream.abort();
         }
+        if (stopped) return;
         setConnectionState('closed');
-        await delay(RECONNECT_DELAY_MS);
+        if (immediate) continue;
+        const backoff = Math.min(30_000, 1000 * 2 ** Math.min(5, failures++) * (0.8 + Math.random() * 0.4));
+        await new Promise<void>(resolve => {
+          const timeout = window.setTimeout(resolve, backoff);
+          wake = () => { window.clearTimeout(timeout); resolve(); };
+        });
+        wake = undefined;
       }
     }
 
     void consume();
     return () => {
       stopped = true;
-      controller.abort();
+      document.removeEventListener('visibilitychange', reconnect);
+      window.removeEventListener('online', reconnect);
+      controller?.abort();
+      wake?.();
       setConnectionState('closed');
     };
   }, [afterSeq, conversationId, requestOptions, eventsUrl]);
@@ -106,6 +148,7 @@ export function useProductEventStream({
 
 async function* readSseData(
   stream: ReadableStream<Uint8Array>,
+  heartbeat: () => void,
 ): AsyncGenerator<string> {
   const reader = stream.getReader();
   const decoder = new TextDecoder();
@@ -113,6 +156,7 @@ async function* readSseData(
   try {
     while (true) {
       const { done, value } = await reader.read();
+      if (value?.length) heartbeat();
       buffer += decoder.decode(value, { stream: !done });
       const frames = buffer.split(/\r?\n\r?\n/);
       buffer = frames.pop() ?? '';
@@ -133,8 +177,4 @@ async function* readSseData(
       reader.releaseLock();
     }
   }
-}
-
-function delay(milliseconds: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
 }

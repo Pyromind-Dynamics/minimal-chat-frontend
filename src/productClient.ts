@@ -2,7 +2,7 @@ import { dashboardQueryString, type DashboardQuery, type DashboardView, type Das
 import type { DebugSettings, PublicationHistory, ReleaseDraft, ReleaseReview } from './echomindPublication';
 import type { LineageRunDetail, LineageRunPage } from './projectLineage';
 import type { ObservationOverview, ObservationReportDetails, ObservationReportQuery, SeriesPage, SeriesQuery } from './observationsContract';
-import { productRequest, type RequestOptions } from './api';
+import { ProductApiError, productRequest, type RequestOptions } from './api';
 import { BACKEND_URL, LLM_API_KEY, LLM_BASE_URL, LLM_MODEL } from './config';
 import { ECHOMIND_CONVERSATIONS_PATH, PROJECTS_PATH, type ProjectSummary } from './echomindContract';
 import type {
@@ -94,6 +94,21 @@ export function readEchoMindOperation(id: string, operationId: string, options: 
   return readProduct<TimelineOperation>(`${url}?operation_id=${encodeURIComponent(operationId)}`, options, '工具详情', signal);
 }
 
+async function sendCommand(url: string, command: Record<string, unknown>, options: RequestOptions) {
+  const body = JSON.stringify(command);
+  const send = () => productRequest<CommandReceipt>(url, { method: 'POST', body }, options);
+  try {
+    return await send();
+  } catch (error) {
+    if (command.type !== 'user_message' || !command.command_id ||
+        !(error instanceof TypeError || error instanceof SyntaxError ||
+          (error instanceof ProductApiError && [502, 503, 504].includes(error.status)))) throw error;
+    // Only reconcile the exact intent whose acknowledgement was lost.
+    await new Promise(resolve => window.setTimeout(resolve, 1000));
+    return send();
+  }
+}
+
 export function createProductClient(path: string) {
   const base = `${BACKEND_URL}${path}`;
   const projectBase = (projectId: string) => `${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(projectId)}`;
@@ -127,7 +142,8 @@ export function createProductClient(path: string) {
     getConversationDeletionStatus: (id: string, options: RequestOptions, signal?: AbortSignal) =>
       readProduct<ConversationStorageCleanupStatus>(`${base}/${encodeURIComponent(id)}/deletion`, options, '清理进度', signal),
     project: (id: string, options: RequestOptions, signal?: AbortSignal) => productRequest<{ project: Pick<ProjectSummary, 'project_id' | 'conversation_id' | 'cluster'> }>(`${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(id)}`, { signal }, options),
-    command: (id: string, command: Record<string, unknown>, options: RequestOptions) => productRequest<CommandReceipt>(`${base}/${encodeURIComponent(id)}/commands`, { method: 'POST', body: JSON.stringify(command) }, options),
+    command: (id: string, command: Record<string, unknown>, options: RequestOptions) => sendCommand(`${base}/${encodeURIComponent(id)}/commands`, command, options),
+    recovery: (id: string, action: Record<string, unknown>, options: RequestOptions) => productRequest(`${base}/${encodeURIComponent(id)}/recovery`, { method: 'POST', body: JSON.stringify(action) }, options),
     listProjects: (options: RequestOptions, signal?: AbortSignal) => readProduct<ProjectSummary[]>(`${BACKEND_URL}${PROJECTS_PATH}`, options, '项目列表', signal),
     getProject: (projectId: string, options: RequestOptions, signal?: AbortSignal) => readProduct<FullProjectInfo>(projectBase(projectId), options, '项目', signal),
     runtimeContractDraft: (projectId: string, options: RequestOptions, validationProjectId?: string) => {
@@ -322,14 +338,15 @@ export function createEchoMindChatClient(path: string) {
       method: 'POST',
       body: JSON.stringify({ model: LLM_MODEL || undefined, api_key: LLM_API_KEY || undefined, base_url: LLM_BASE_URL || undefined }),
     }, options),
-    snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => productRequest<ConversationSnapshot | null>(`${chatUrl(id)}/snapshot`, { signal }, options),
+    snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot | null>(`${chatUrl(id)}/snapshot`, options, '聊天记录', signal),
     reportFile: (id: string, report: string, file: string, options: RequestOptions, signal?: AbortSignal) => productRequest<{url: string}>(
       `${chatUrl(id)}/reports/${encodeURIComponent(report)}/files/${encodeURIComponent(file)}/preview`, {signal, cache: 'no-store'}, options,
     ),
     report: (id: string, artifactId: string, options: RequestOptions, signal?: AbortSignal) => productRequest<{text: string}>(
       `${chatUrl(id)}/reports/${encodeURIComponent(artifactId)}`, { signal, cache: 'no-store' }, options,
     ),
-    command: (id: string, command: Record<string, unknown>, options: RequestOptions) => productRequest<CommandReceipt>(`${chatUrl(id)}/commands`, { method: 'POST', body: JSON.stringify(command) }, options),
+    command: (id: string, command: Record<string, unknown>, options: RequestOptions) => sendCommand(`${chatUrl(id)}/commands`, command, options),
+    recovery: (id: string, action: Record<string, unknown>, options: RequestOptions) => productRequest(`${chatUrl(id)}/recovery`, { method: 'POST', body: JSON.stringify(action) }, options),
     eventsUrl: (id: string, afterSeq: number) => `${chatUrl(id)}/events?afterSeq=${afterSeq}`,
   };
 }
