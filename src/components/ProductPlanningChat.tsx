@@ -1240,7 +1240,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             {state.snapshot.preparation?.baseline && <BaselineSummary
               run={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence}
               report={<BaselineReport run={state.snapshot.preparation.baseline} conversationId={state.snapshot.conversation_id}
-                client={client} options={options} readOnly={state.snapshot.capabilities.read_only} />} />}
+                client={client} options={options} />} />}
             {state.snapshot.preparation?.plan && <PreparationPlanMessage snapshot={state.snapshot} busy={busy}
               onCreate={createProject} onReview={() => { void reviewPreparation(); }} />}
           </ChatPanel>}

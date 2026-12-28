@@ -66,8 +66,7 @@ function projectBaseline(snapshot: Props['snapshot'], projectId: string, client:
   if (!project?.baseline || project.project_id.replaceAll('-', '') !== projectId.replaceAll('-', '')) return;
   return {
     run: project.baseline, evidence: project.route_evidence,
-    report: <BaselineReport run={project.baseline} conversationId={project.conversation_id ?? snapshot.conversation_id} client={client} options={options}
-      readOnly={historical || snapshot.capabilities.read_only} />,
+    report: <BaselineReport run={project.baseline} conversationId={project.conversation_id ?? snapshot.conversation_id} client={client} options={options} />,
     rewards: historical ? undefined : rewardApprovals(snapshot),
   };
 }

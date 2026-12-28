@@ -200,7 +200,7 @@ test('research chat grows to the composer as the workspace resizes', async t => 
   assert.deepEqual(errors, []);
 });
 
-test('baseline without an Init node loads its own dashboard, then opens or rebuilds the standalone report on demand', async t => {
+test('baseline without an Init node loads its own dashboard, then opens a read-only report on demand', async t => {
   const {page, expand, overview, pending, errors} = await setupOverview(t, {withBaseline:true, withInit:false});
   pending.resolve();
   const baselineRequests: string[] = [];
@@ -223,7 +223,7 @@ test('baseline without an Init node loads its own dashboard, then opens or rebui
     if (method === 'OPTIONS') return route.fulfill({status:204});
     baselineRequests.push(method);
     if (baselineRequests.length === 1) return route.fulfill({status:409, json:{detail:'基模结果暂不可用'}});
-    return route.fulfill({json:{run_id:'base-run', html:'<html><body>报告 ' + method + '</body></html>', scored:method === 'POST'}});
+    return route.fulfill({json:{run_id:'base-run', html:'<html><body>报告 ' + method + '</body></html>', scored:true}});
   });
   await expand.click();
   await overview.getByRole('button', {name:/Train.*running/}).waitFor();
@@ -241,12 +241,11 @@ test('baseline without an Init node loads its own dashboard, then opens or rebui
   const frame = dialog.frameLocator('iframe');
   await frame.getByText('报告 GET').waitFor();
   assert.equal(await dialog.locator('iframe').getAttribute('sandbox'), 'allow-scripts');
-  await dialog.getByRole('button', {name:'重新生成展示'}).click();
-  await frame.getByText('报告 POST').waitFor();
+  assert.deepEqual(await dialog.getByRole('button').allTextContents(), ['关闭']);
   await dialog.getByText(/已评分/).waitFor();
   await dialog.getByRole('button', {name:'关闭'}).click();
   assert.equal(await dialog.isVisible(), false);
-  assert.deepEqual(baselineRequests, ['GET','GET','POST']);
+  assert.deepEqual(baselineRequests, ['GET','GET']);
   assert.deepEqual(errors, []);
 });
 

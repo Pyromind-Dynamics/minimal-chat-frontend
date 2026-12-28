@@ -58,49 +58,27 @@ const preparingBaseline = {
       failed_samples:0, output_dir:'/results/base'}},
 };
 
-test('baseline layout is confirmed explicitly and preview errors preserve the previous report', async t => {
+test('baseline report is read-only and reopens with the latest layout version', async t => {
   const {page, open} = await setup(t);
   await page.route(snapshotUrl('available'), route => route.fulfill({json:preparingBaseline}));
-  const first = 'a'.repeat(64), adjusted = 'b'.repeat(64);
-  let revision = 0, previews = 0;
-  const writes: string[] = [];
+  const calls: string[] = [];
   await page.route('**/available/preparation/baseline-report?**', route => {
-    const {searchParams} = new URL(route.request().url());
-    const preview = searchParams.get('preview') === 'true';
-    if (route.request().method() === 'POST') {
-      writes.push(searchParams.toString());
-      revision++;
-    } else if (preview && !previews++) {
-      return route.fulfill({status:409, json:{detail:'暂无调整稿'}});
-    }
-    const draft = preview || revision === 2;
-    return route.fulfill({json:{run_id:'base', scored:true, layout_id:draft ? adjusted : first,
-      layout_revision:revision, html:draft ? '调整稿内容' : '原稿内容'}});
+    const request = route.request();
+    calls.push(request.method() + new URL(request.url()).search);
+    return route.fulfill({json:{run_id:'base', scored:true, layout_id:'a'.repeat(64),
+      layout_revision:calls.length === 1 ? 0 : 2, html:'基模报告 ' + calls.length}});
   });
   await open('available');
-  await page.getByRole('button', {name:'查看基模评测报告'}).click();
   const dialog = page.getByRole('dialog', {name:'基模评测报告'});
-  const button = (name: string) => dialog.getByRole('button', {name, exact:true});
-  const frame = dialog.frameLocator('iframe');
-  await frame.getByText('原稿内容').waitFor();
-  await dialog.getByText(/应用于本项目后续评测/).waitFor();
-  assert.doesNotMatch(await dialog.innerText(), /a{64}/);
-  assert.deepEqual(writes, []);
-  await button('确认并复用').click();
-  await dialog.getByText(/展示 V1/).waitFor();
-  await button('预览调整').click();
-  await dialog.getByRole('alert').waitFor();
-  await frame.getByText('原稿内容').waitFor();
-  await button('预览调整').click();
-  await frame.getByText('调整稿内容').waitFor();
-  await button('返回当前版').click();
-  await frame.getByText('原稿内容').waitFor();
-  assert.deepEqual(writes, ['run_id=base&layout_id=' + first]);
-  await button('预览调整').click();
-  await button('采用调整').click();
-  await dialog.getByText(/展示 V2/).waitFor();
-  assert.equal(await button('采用调整').count(), 0);
-  assert.deepEqual(writes, ['run_id=base&layout_id=' + first, 'run_id=base&layout_id=' + adjusted + '&preview=true']);
+  for (const n of [1, 2]) {
+    await page.getByRole('button', {name:'查看基模评测报告'}).click();
+    await dialog.frameLocator('iframe').getByText('基模报告 ' + n).waitFor();
+    assert.equal(await dialog.getByRole('heading').innerText(), '基模评测报告 · 已评分' + (n === 2 ? ' · 展示 V2' : ''));
+    assert.deepEqual(await dialog.getByRole('button').allTextContents(), ['关闭']);
+    assert.doesNotMatch(await dialog.innerText(), /a{64}|Main Agent|确认并复用|预览调整|采用调整|重新生成展示/);
+    await dialog.getByRole('button', {name:'关闭'}).click();
+  }
+  assert.deepEqual(calls, ['GET?run_id=base', 'GET?run_id=base']);
 });
 
 test('preparation baseline preview remains isolated and rejects a stale report', async t => {
