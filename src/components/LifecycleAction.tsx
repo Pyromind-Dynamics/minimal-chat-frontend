@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
 import type { CleanupPreview, LifecycleKind, ProductClient } from '../productClient';
+import { cleanupErrorMessage } from '../apiError';
 
 export interface LifecycleControl {
   client: ProductClient;
@@ -74,7 +75,7 @@ export function LifecycleAction({ control, kind, target, label, onHistory }: {
       } else setPreview(result);
     } catch (failure) {
       setPreview(undefined);
-      setError(failure instanceof Error ? failure.message : '操作失败，请重新预览。');
+      setError(cleanupErrorMessage(failure));
     } finally { setBusy(false); }
   };
   const open = () => {

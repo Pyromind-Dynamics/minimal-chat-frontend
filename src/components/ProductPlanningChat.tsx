@@ -4,6 +4,7 @@ import './ProductPlanningChat.css';
 import { ProjectResourceLineage } from './ProjectResourceLineage';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ProductApiError, type RequestOptions } from '../api';
+import { cleanupErrorMessage } from '../apiError';
 import { useChatContext } from '../ChatContext';
 import { useProductEventStream } from '../hooks/useProductEventStream';
 import type {
@@ -596,7 +597,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         .then(result => { if (!controller.signal.aborted) setDeletePreview(result); });
     void request
       .catch(failure => {
-        if (!controller.signal.aborted) setDeletePreviewError(messageOf(failure));
+        if (!controller.signal.aborted) setDeletePreviewError(cleanupErrorMessage(failure));
       })
       .finally(() => {
         if (!controller.signal.aborted) setDeletePreviewLoading(false);
@@ -643,7 +644,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         })
         .catch(failure => {
           if (controller.signal.aborted) return;
-          setDeleteError(`查询清理进度失败（将自动重试）：${messageOf(failure)}`);
+          setDeleteError(`查询清理进度失败（将自动重试）：${cleanupErrorMessage(failure)}`);
           setDeletePollTick(tick => tick + 1);
         });
     }, delayMs);
@@ -662,10 +663,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       const result = await client.deleteConversationWithStorage(id, deletionOptions, deletePreview?.confirmation);
       setDeleteCleanupStatus(result);
     } catch (failure) {
-      if (failure instanceof ProductApiError && failure.status === 409 && deletePreview) {
+      if (failure instanceof ProductApiError && failure.status === 409 && deletePreview && !deleteCleanupStatus) {
         setDeletePreview({ ...deletePreview, blocked: failure.message });
       } else {
-        setDeleteError(messageOf(failure));
+        setDeleteError(cleanupErrorMessage(failure));
       }
     } finally {
       setBusy(false);

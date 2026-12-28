@@ -121,6 +121,24 @@ test('deleted development rounds leave gaps and the dialog requires a fresh prev
   } finally { await server.close(); }
 });
 
+test('cleanup shows the latest Storage failure as text even after a failed retry', async () => {
+  const server = await createServer({server: {middlewareMode: true, ws: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {DeleteConversationDialog} = await server.ssrLoadModule('/src/components/DeleteConversationDialog.tsx');
+    const render = (error: string | null) => renderToStaticMarkup(createElement(DeleteConversationDialog, {
+      title: 'Test', projectNames: [], pending: false, error,
+      cleanupStatus: {status: 'failed', deleted_count: 0, failed_count: 1,
+        error: 'Storage 删除目录失败（delete，HTTP 403）AccessDenied'},
+    }));
+    assert.match(render(null), /删除目录失败.*HTTP 403.*AccessDenied/);
+    const retry = render('Storage 查询目录失败（file_list，HTTP 502）<gateway>');
+    assert.match(retry, /查询目录失败.*HTTP 502.*&lt;gateway&gt;/);
+    assert.doesNotMatch(retry, /AccessDenied|<gateway>/);
+    assert.match(retry, /重试清理/);
+  } finally { await server.close(); }
+});
+
 test('a disabled Train placeholder alone does not merge independent rounds', async () => {
   const server = await createServer({server: {middlewareMode: true, ws: false},
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});

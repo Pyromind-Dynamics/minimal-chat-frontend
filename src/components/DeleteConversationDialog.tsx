@@ -125,14 +125,14 @@ export function DeleteConversationDialog({
             {cleanupStatus.unverified_count > 0 && ` · 未确认归属已保留 ${cleanupStatus.unverified_count} 项`}
             {cleanupStatus.failed_count > 0 && ` · 失败 ${cleanupStatus.failed_count} 项`}
           </div>
-          {cleanupStatus.error && (
+          {!error && cleanupStatus.error && (
             <p className="echomind-delete-error mt-1" role="alert">
               {cleanupStatus.error}
             </p>
           )}
         </div>
       )}
-      {error && !cleanupStatus?.error && (
+      {error && (
         <p className="echomind-delete-error" role="alert">
           {error}
         </p>
