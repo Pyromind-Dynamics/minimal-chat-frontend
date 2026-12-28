@@ -178,6 +178,9 @@
   min-height: 32px; padding: 0 8px; border-radius: 5px; cursor: pointer; color: #354ca8; background: #e7edff;
 }
 :is(.baseline-report-dialog, .rsi-module-body) .checkpoint-selection button:hover { background: #dbe4ff; }
+.baseline-report-dialog.baseline-eval { width: min(1100px, calc(100% - 32px)); }
+.baseline-eval header { flex-wrap: wrap; }
+.baseline-eval h2 { margin-right: auto; }
 .baseline-report-dialog::backdrop { background: #0f172a70; }
 .baseline-report-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .baseline-report-dialog h2 { font-weight: 600; }

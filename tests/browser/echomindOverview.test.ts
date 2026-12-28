@@ -3,7 +3,9 @@ import { test, type TestContext } from 'node:test';
 import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
-async function setupOverview(t: TestContext, {withBaseline = false, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = ''} = {}) {
+async function setupOverview(t: TestContext, {
+  withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '',
+} = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
   const page = await browser.newPage({ baseURL: server.resolvedUrls!.local[0] });
@@ -22,12 +24,13 @@ async function setupOverview(t: TestContext, {withBaseline = false, needsConfirm
   const release = {project_id: projectId, ...graph, release_id:'rel', publication_mode:'production',
     promotion_policy: {metric:'score', direction:'maximize'}, content_sha256:'digest', published_at:'2026-12-01T10:00:00Z'};
   const base = '/api/v2/echomind/conversations';
-  const stages = (withBaseline ? ['init', 'train', 'eval'] : ['train', 'eval'])
+  const stages = (withInit ? ['init', 'train', 'eval'] : ['train', 'eval'])
     .map(kind => ({id: kind, name: kind, kind, enabled: true, description: ''}));
   const baseline = withBaseline ? {
-    status: 'completed', run_id: 'base-run', task_id: '3334', sample_ids: ['s1', 's2'], failed_samples: 1,
-    output_dir: '/results/base', scoring: {status: 'completed', task_id: '3586', reward_manifest_sha256: 'f'.repeat(64),
-      differences: [{case_id: 's1', reviewed: 1, observed: 0.8}]},
+    status: 'completed', run_id: 'base-run', task_id: '3334', failed_samples: 1, output_dir: '/results/base',
+    sample_ids: withInit ? ['s1', 's2'] : [], sample_count: withInit ? undefined : 408,
+    scoring: {status: 'completed', task_id: withInit ? '3586' : '3334', run_id: withInit ? 'rescore' : 'base-run',
+      reward_manifest_sha256: 'f'.repeat(64), differences: [{case_id: 's1', reviewed: 1, observed: 0.8}]},
   } : null;
   const snapshot = {
     conversation_id: 'c', status: withBaseline ? 'paused' : 'idle', through_seq: 5, capabilities: {}, timeline: [],
@@ -194,6 +197,55 @@ test('research chat grows to the composer as the workspace resizes', async t => 
   await page.locator('.project-chat-composer textarea').fill('保留输入');
   const mobileInput = await composer.boundingBox();
   assert.ok(mobileInput && mobileInput.y + mobileInput.height <= 681);
+  assert.deepEqual(errors, []);
+});
+
+test('baseline without an Init node loads its own dashboard, then opens a read-only report on demand', async t => {
+  const {page, expand, overview, pending, errors} = await setupOverview(t, {withBaseline:true, withInit:false});
+  pending.resolve();
+  const baselineRequests: string[] = [];
+  const dashboardRequests: string[] = [];
+  await page.route('**/observations/dashboard?**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    dashboardRequests.push(query.toString());
+    const nodeId = query.get('project_node_id');
+    return route.fulfill({json:{
+      context:{project_id:'project', conversation_id:'c', phase:'research', stage_type:'init',
+        config_version:'cfg', project_node_id:nodeId, metrics:[], execution_status:'succeeded',
+        report_ready:true, capabilities:['getTask']},
+      template:{id:'base-v1', project_node_id:nodeId, sdk_version:'rsi-html-v1',
+        html:'<html><head></head><body><script>pyromind.getTask().then(t=>document.body.textContent=t.project_node_id)</script></body></html>'},
+      catalog:{},
+    }});
+  });
+  await page.route('**/api/v2/echomind/conversations/c/preparation/baseline-report?run_id=base-run', route => {
+    const method = route.request().method();
+    if (method === 'OPTIONS') return route.fulfill({status:204});
+    baselineRequests.push(method);
+    if (baselineRequests.length === 1) return route.fulfill({status:409, json:{detail:'基模结果暂不可用'}});
+    return route.fulfill({json:{run_id:'base-run', html:'<html><body>报告 ' + method + '</body></html>', scored:true}});
+  });
+  await expand.click();
+  await overview.getByRole('button', {name:/Train.*running/}).waitFor();
+  const row = overview.getByRole('button', {name:/^Baseline/});
+  assert.match(await row.innerText(), /408 条样本/);
+  assert.doesNotMatch(await row.innerText(), /原预测重评分/);
+  await row.click();
+  await page.frameLocator('iframe[title="init · 节点展示"]').getByText('baseline:base-run').waitFor();
+  assert.deepEqual(dashboardRequests, ['project_node_id=baseline%3Abase-run']);
+  assert.deepEqual(baselineRequests, []);
+  await overview.getByRole('button', {name:'查看基模评测报告'}).click();
+  const dialog = page.getByRole('dialog', {name:'基模评测报告'});
+  await dialog.getByRole('alert').waitFor();
+  await dialog.getByRole('button', {name:'重新读取'}).click();
+  const frame = dialog.frameLocator('iframe');
+  await frame.getByText('报告 GET').waitFor();
+  assert.equal(await dialog.locator('iframe').getAttribute('sandbox'), 'allow-scripts');
+  assert.deepEqual(await dialog.getByRole('button').allTextContents(), ['关闭']);
+  await dialog.getByText(/已评分/).waitFor();
+  await dialog.getByRole('button', {name:'关闭'}).click();
+  assert.equal(await dialog.isVisible(), false);
+  assert.deepEqual(baselineRequests, ['GET','GET']);
   assert.deepEqual(errors, []);
 });
 

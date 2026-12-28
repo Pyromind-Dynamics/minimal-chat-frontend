@@ -1,8 +1,17 @@
+import type { PreparationBaseline } from './preparation';
 import type { DashboardQuery } from './dashboardContract';
 import type { LineageRunDetail } from './projectLineage';
 import type { ObservationNode, RunBinding, StageAnalysis } from './observationsContract';
 
 type Node = LineageRunDetail['nodes'][number];
+
+export function baselineSelection(run: PreparationBaseline | undefined, historical: boolean, hasInit: boolean) {
+  if (historical || hasInit || run?.status !== 'completed' || !run.run_id) return;
+  return {
+    query: {project_node_id: `baseline:${run.run_id}`},
+    revision: JSON.stringify([run.run_id, run.scoring?.run_id, run.scoring?.status, run.scoring?.reward_manifest_sha256]),
+  };
+}
 
 export function researchSelection(node: ObservationNode, bindings: RunBinding[], reports: StageAnalysis[], currentReport?: StageAnalysis, choice = '') {
   const runs = Array.from(new Map(bindings.map(binding => [binding.run_id, binding])).values());

@@ -16,6 +16,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'analysisReportUrl',
       'applyConsolidation',
       'applyRuntimeContract',
+      'baselineReport',
       'cancelGraphRun',
       'command',
       'compileConsolidation',
@@ -187,6 +188,16 @@ test('workbench client exposes conversation, project, publication, and graph-run
     const queries = fetch.mock.calls.map(call => Object.fromEntries(new URL(String(call.arguments[0]), 'http://localhost').searchParams));
     assert.deepEqual(queries, [{project_node_id: 'dataset', graph_run_id: 'round/a'},
       {project_node_id: 'train', graph_run_id: 'round/a', run_id: 'task-run', limit: '1000'}]);
+    fetch.mock.resetCalls();
+    await client.baselineReport('chat/a', 'run/a', {}, new AbortController().signal);
+    assert.equal(fetch.mock.calls.length, 1);
+    const [target, request] = fetch.mock.calls[0].arguments;
+    const baselineUrl = new URL(target, 'http://localhost');
+    assert.equal(baselineUrl.pathname, `${ECHOMIND_CONVERSATIONS_PATH}/chat%2Fa/preparation/baseline-report`);
+    assert.equal(baselineUrl.search, '?run_id=run%2Fa');
+    assert.equal(request.method, 'GET');
+    assert.equal(request.cache, 'no-store');
+    assert.equal(request.body, undefined);
     fetch.mock.resetCalls();
     const reviewed = {expected_contract_sha256: 'sha256:reviewed', validation_project_id: 'recipe'};
     await client.startDebugGraphRun('original', 'round-1', {data: '/workspace/data'}, reviewed, {});

@@ -14,9 +14,19 @@ export interface PreparationBaseline {
   task_id?: string | null;
   output_dir: string;
   sample_ids: string[];
+  sample_count?: number | null;
   failed_samples: number;
-  scoring?: {differences?: {case_id: string; reviewed: number; observed: number}[]; error?: string | null; status: PreparationBaseline['status']; task_id?: string | null; reward_manifest_sha256: string} | null;
+  scoring?: {run_id?: string; differences?: {case_id: string; reviewed: number; observed: number}[]; error?: string | null; status: PreparationBaseline['status']; task_id?: string | null; reward_manifest_sha256: string} | null;
   error?: string | null;
+}
+
+export function baselinePresentation(run: PreparationBaseline) {
+  const initial = run.run_id && run.scoring?.run_id === run.run_id;
+  return {
+    sampleCount: run.sample_count ?? run.sample_ids?.length ?? 0,
+    scoringLabel: initial ? '基模评分' : '原预测重评分',
+    rescoreTaskId: initial ? undefined : run.scoring?.task_id,
+  };
 }
 
 export interface PreparationView {

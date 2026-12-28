@@ -33,12 +33,14 @@ import {
 } from '../../observationsPresentation';
 import { observationSections } from '../../observationForms';
 import { ModuleGrid, ModuleRow } from './ModuleGrid';
-import type { BaselineInfo } from './BaselineSummary';
+import { BaselineDetails, type BaselineInfo } from './BaselineSummary';
+import { BaselineReport } from './BaselineReport';
+import { StageDashboardSlot } from './StageDashboardFrame';
 import { isDirectTrainingGraph } from '../../echomindRuntime';
 import { ObservationFormSection } from './ObservationFormSection';
 import { StageReportLinks } from './StageReportLinks';
 import { loadDashboard } from '../../dashboardReads';
-import { researchSelection } from '../../dashboardSelection';
+import { baselineSelection, researchSelection } from '../../dashboardSelection';
 import { ResearchStageDashboard } from './ResearchStageDashboard';
 
 type Props = {
@@ -58,12 +60,13 @@ const stageSubjects: Record<Module['id'], string> = {
   train: '训练', inference: '推理', eval: '评估',
 };
 
-function projectBaseline(snapshot: Props['snapshot'], projectId: string, historical = false): BaselineInfo | undefined {
+function projectBaseline(snapshot: Props['snapshot'], projectId: string, client: ProductClient, options: RequestOptions, historical = false): BaselineInfo | undefined {
   if (!snapshot) return;
   const project = snapshot.project;
   if (!project?.baseline || project.project_id.replaceAll('-', '') !== projectId.replaceAll('-', '')) return;
   return {
     run: project.baseline, evidence: project.route_evidence,
+    report: <BaselineReport run={project.baseline} conversationId={project.conversation_id ?? snapshot.conversation_id} client={client} options={options} />,
     rewards: historical ? undefined : rewardApprovals(snapshot),
   };
 }
@@ -187,7 +190,7 @@ export function ProjectOverview({ hidden, inert, lineage, production = false, ..
   return <aside className={`rsi-sidebar${expanded ? '' : ' is-collapsed'}`} aria-label="RSI Overview" hidden={hidden} inert={inert}>
     {production ? <ProductionPanels key={props.projectId} {...{lineage, visible, expanded, setOpen, toggle}}>
       <FlywheelLineagePanel projectId={props.projectId} client={props.client} options={props.options} lineage={lineage}
-        baseline={projectBaseline(props.snapshot, props.projectId)} visible={visible} showRoundSelector={false} />
+        baseline={projectBaseline(props.snapshot, props.projectId, props.client, props.options)} visible={visible} showRoundSelector={false} />
     </ProductionPanels> : <>
       <header>{expanded && <h2>RSI Overview</h2>}{toggle}</header>
       {expanded && visible && <ProjectObservationContent key={props.projectId} {...props}
@@ -289,7 +292,8 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
     <ModuleGrid notice={(error || (prep && prior.error)) && <p role="alert" className="observation-error">Unable to load project observations</p>}>
       {(module, expanded, toggle) => {
         if (directTraining && module.id === 'dataset') return null;
-        const baseline = module.id === 'baseline' ? projectBaseline(snapshot, projectId, snapshot?.project?.plan_sequence !== sourceSnapshot?.project?.plan_sequence) : undefined;
+        const historical = snapshot?.project?.plan_sequence !== sourceSnapshot?.project?.plan_sequence;
+        const baseline = module.id === 'baseline' ? projectBaseline(snapshot, projectId, client, options, historical) : undefined;
         const sources = [
           {overview: prior.overview, ids: new Set(prep?.stageIds), refresh: prior.refresh},
           {overview, ids: stageIds, refresh},
@@ -307,6 +311,7 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
           const checkpoint = registeredCheckpointSelection(sourceSnapshot, overview, stage);
           return { stage, status, bindings, reports, currentReport, overview, refresh, revision, checkpoint };
         });
+        const selection = overview && baselineSelection(baseline?.run, historical, details.length > 0);
         const detail = details.length === 1 ? details[0] : undefined;
         const current = detail?.currentReport;
         const metric = module.id !== 'baseline' && current?.status === 'ready' ? observationHeadlineMetric(module.stageType, current.result?.metrics) : undefined;
@@ -338,7 +343,12 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
           : `当前计划没有${stageSubjects[module.id]}阶段`;
         return <ModuleRow key={module.id} module={module} status={status} baseline={baseline}
           expanded={expanded} metric={keyMetric} toggle={toggle}
-          onIntent={visible && detail && ['dataset', 'train', 'eval'].includes(module.id) ? () => {
+          baselinePanel={expanded && baseline && selection ? <StageDashboardSlot
+            {...{client, projectId, options, visible, dashboardDisabledReason, ...selection}} automaticGeneration
+            authoringJob={authoringJobs[JSON.stringify([projectId, dashboardQueryString(selection.query)])]}
+            onRequestDashboard={onRequestDashboard && (direction => onRequestDashboard(selection.query, direction))}
+          ><BaselineDetails {...baseline} /></StageDashboardSlot> : undefined}
+          onIntent={visible && detail && ['baseline', 'dataset', 'train', 'eval'].includes(module.id) ? () => {
             const {query} = researchSelection(detail.stage, detail.bindings, detail.reports, detail.currentReport);
             void loadDashboard({client, projectId, query, options, revision: detail.revision}).catch(() => {});
           } : undefined}>

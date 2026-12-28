@@ -111,6 +111,10 @@ export function createProductClient(path: string) {
     }, options),
     list: (options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSummary[]>(`${base}/summaries`, options, '对话列表', signal),
     snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot?compact_tools=true`, options, '对话', signal),
+    baselineReport: (id: string, runId: string, options: RequestOptions, signal: AbortSignal) =>
+      productRequest<{run_id: string; html: string; scored: boolean; layout_revision?: number}>(
+        `${base}/${encodeURIComponent(id)}/preparation/baseline-report?run_id=${encodeURIComponent(runId)}`,
+        {method: 'GET', cache: 'no-store', signal: AbortSignal.any([signal, AbortSignal.timeout(90_000)])}, options),
     deleteConversation: (id: string, options: RequestOptions) =>
       productRequest<{ deleted: boolean }>(`${base}/${encodeURIComponent(id)}`, { method: 'DELETE' }, options),
     previewConversationDeletion: (id: string, options: RequestOptions, signal?: AbortSignal) =>

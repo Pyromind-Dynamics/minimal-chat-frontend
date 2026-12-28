@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { observationModules as modules, observationStatusTone, type ObservationModule as Module } from '../../observationsPresentation';
+import { baselinePresentation } from '../../preparation';
 import { BaselineDetails, BaselineTitle, type BaselineInfo } from './BaselineSummary';
 
 const moduleIcons: Record<Module['id'], ReactNode> = {
@@ -11,9 +12,9 @@ const moduleIcons: Record<Module['id'], ReactNode> = {
   eval: <path d="m2 5 1.5 1.5L6 3M8 5h10M2 11h4M8 11h10M2 16h4M8 16h10" />,
 };
 
-export function ModuleRow({ module, status, statusTone, expanded, toggle, metric, children, baseline, onIntent }: {
+export function ModuleRow({ module, status, statusTone, expanded, toggle, metric, children, baseline, baselinePanel, onIntent }: {
   module: Module; status?: string; statusTone?: string; expanded: boolean; toggle: () => void; metric: ReactNode; children: ReactNode;
-  baseline?: BaselineInfo; onIntent?: () => void;
+  baseline?: BaselineInfo; baselinePanel?: ReactNode; onIntent?: () => void;
 }) {
   const id = useId();
   const intent = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -37,11 +38,12 @@ export function ModuleRow({ module, status, statusTone, expanded, toggle, metric
       </span>
       <span className={label ? `rsi-status rsi-status--${tone}` : 'rsi-status'}>{label ?? '—'}</span>
       <span className="rsi-overview-value">{metric ?? <strong>{baseline?.run.status === 'completed'
-        ? `${baseline.run.sample_ids.length} 条样本` : '—'}</strong>}</span>
+        ? `${baselinePresentation(baseline.run).sampleCount} 条样本` : '—'}</strong>}</span>
       {baseline && <span className="col-span-full text-xs text-slate-600 [overflow-wrap:anywhere]"><BaselineTitle {...baseline} /></span>}
     </button>
     {expanded && <div id={id} className="rsi-module-body">
-      {baseline && <BaselineDetails {...baseline} />}
+      {baseline?.report}
+      {baseline && (baselinePanel ?? <BaselineDetails {...baseline} />)}
       {children}
     </div>}
   </section>;

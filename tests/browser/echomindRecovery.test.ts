@@ -51,6 +51,61 @@ async function setup(t: TestContext) {
   return { page, input, notice, writes, open };
 }
 
+const preparingBaseline = {
+  ...snapshot('available'),
+  preparation:{phase:'planning', revision:3, plan:null, review_pending:false, project_id:null,
+    policy:{allowed_roles:[],workflow_nodes:[]}, baseline:{status:'completed', run_id:'base', sample_ids:['1'],
+      failed_samples:0, output_dir:'/results/base'}},
+};
+
+test('baseline report is read-only and reopens with the latest layout version', async t => {
+  const {page, open} = await setup(t);
+  await page.route(snapshotUrl('available'), route => route.fulfill({json:preparingBaseline}));
+  const calls: string[] = [];
+  await page.route('**/available/preparation/baseline-report?**', route => {
+    const request = route.request();
+    calls.push(request.method() + new URL(request.url()).search);
+    return route.fulfill({json:{run_id:'base', scored:true, layout_id:'a'.repeat(64),
+      layout_revision:calls.length === 1 ? 0 : 2, html:'基模报告 ' + calls.length}});
+  });
+  await open('available');
+  const dialog = page.getByRole('dialog', {name:'基模评测报告'});
+  for (const n of [1, 2]) {
+    await page.getByRole('button', {name:'查看基模评测报告'}).click();
+    await dialog.frameLocator('iframe').getByText('基模报告 ' + n).waitFor();
+    assert.equal(await dialog.getByRole('heading').innerText(), '基模评测报告 · 已评分' + (n === 2 ? ' · 展示 V2' : ''));
+    assert.deepEqual(await dialog.getByRole('button').allTextContents(), ['关闭']);
+    assert.doesNotMatch(await dialog.innerText(), /a{64}|Main Agent|确认并复用|预览调整|采用调整|重新生成展示/);
+    await dialog.getByRole('button', {name:'关闭'}).click();
+  }
+  assert.deepEqual(calls, ['GET?run_id=base', 'GET?run_id=base']);
+});
+
+test('preparation baseline preview remains isolated and rejects a stale report', async t => {
+  const {page, open} = await setup(t);
+  await page.route(snapshotUrl('available'), route => route.fulfill({json:preparingBaseline}));
+  const calls: string[] = [];
+  await page.route('**/available/preparation/baseline-report?run_id=base', route => {
+    calls.push(route.request().method());
+    return route.fulfill({json:{run_id:calls.length === 1 ? 'other' : 'base', scored:false,
+      html:'<!DOCTYPE html><html><body><script>document.body.textContent=document.compatMode</script></body></html>'}});
+  });
+  await open('available');
+  const button = page.getByRole('button', {name:'查看基模评测报告'});
+  await button.waitFor();
+  assert.deepEqual(calls, []);
+  await button.click();
+  const dialog = page.getByRole('dialog', {name:'基模评测报告'});
+  await dialog.getByText(/与当前基模运行不匹配/).waitFor();
+  assert.equal(await dialog.locator('iframe').count(), 0);
+  await dialog.getByRole('button', {name:'重新读取'}).click();
+  await dialog.frameLocator('iframe').getByText('CSS1Compat').waitFor();
+  await dialog.getByText(/待评分/).waitFor();
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(calls, ['GET','GET']);
+});
+
 test('a stale deep link opens a writable new chat, with no automatic send or selection', async t => {
   const { page, input, notice, writes, open } = await setup(t);
   await page.addInitScript(key => {

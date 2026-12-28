@@ -35,7 +35,7 @@ export function ResearchStageDashboard({node, bindings, reports, currentReport, 
     </select>
   </label>;
   const controls = currentSelection && <ArtifactDeliveryNotice {...{node, client, projectId, options}} onRegistered={onDeliveryRetry} />;
-  if (!['dataset', 'train', 'eval'].includes(node.type)) return <>{children}</>;
+  if (!['init', 'dataset', 'train', 'eval'].includes(node.type)) return <>{children}</>;
   return <>{selectionControl}<StageDashboardSlot {...{client, projectId, options, query, visible, controls, revision}}
     preview={currentSelection && !pendingEvaluation && checkpoint && query.report_version_id === checkpoint.reportId &&
       <SelectedModel key={checkpoint.reportId} selection={checkpoint} />}

@@ -4,6 +4,7 @@ import { runInNewContext } from 'node:vm';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
+import { baselineSelection } from '../src/dashboardSelection.ts';
 import { dashboardQueryString, sameDashboardScope, requiresStandardTrainingDetails, type DashboardContext, type DashboardTemplate, type DashboardView } from '../src/dashboardContract.ts';
 
 const context: DashboardContext = {
@@ -12,6 +13,21 @@ const context: DashboardContext = {
   capabilities:['getTask','getMetrics','getReport'], execution_status:'running', report_ready:false,
 };
 const flush = async () => {for (let i = 0; i < 8; i++) await Promise.resolve();};
+
+test('baseline dashboard follows completed run and latest scoring, without duplicating Init or historical nodes', () => {
+  const run = {status:'completed' as const, run_id:'base-1', output_dir:'/base', sample_ids:['a'], failed_samples:0};
+  assert.equal(baselineSelection(undefined, false, false), undefined);
+  assert.equal(baselineSelection({...run, status:'submitted'}, false, false), undefined);
+  assert.equal(baselineSelection(run, true, false), undefined);
+  assert.equal(baselineSelection(run, false, true), undefined);
+  const selection = baselineSelection(run, false, false);
+  assert.deepEqual(selection?.query, {project_node_id:'baseline:base-1'});
+  const scoring = {run_id:'score-1', status:'completed' as const, reward_manifest_sha256:'approved'};
+  const rescored = baselineSelection({...run, scoring}, false, false);
+  assert.notEqual(selection?.revision, rescored?.revision);
+  const again = baselineSelection({...run, scoring:{...scoring, run_id:'score-2'}}, false, false);
+  assert.notEqual(again?.revision, rescored?.revision);
+});
 
 test('dashboard query preserves selected attempts and cannot include arbitrary caller fields', () => {
   const query = dashboardQueryString({project_node_id:'node/a', run_id:'run/b', graph_run_id:'graph/a', report_version_id:'version/1', stage_run_id:'attempt/1', candidate_id:'checkpoint/1'});
