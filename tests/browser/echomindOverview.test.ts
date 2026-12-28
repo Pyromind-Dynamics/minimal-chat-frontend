@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
 async function setupOverview(t: TestContext, {
-  withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false,
+  withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '',
 } = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
@@ -34,6 +34,12 @@ async function setupOverview(t: TestContext, {
   } : null;
   const snapshot = {
     conversation_id: 'c', status: withBaseline ? 'paused' : 'idle', through_seq: 5, capabilities: {}, timeline: [],
+    experiment_executions: selectedModel ? [{
+      project_id: projectId, plan_sequence: 1, run_id: 'select', task_id: 'eval', stage_id: 'eval',
+      stage_snapshot: {kind:'eval'}, role_id: 'main', state: 'succeeded', report_state: 'ready',
+      report_evidence_key: 'verified', artifacts: [{artifact_id:'r'}], delivery_outputs:{model:selectedModel},
+      metrics:{checkpoint_comparison:{selected_step:396, selected_model:selectedModel, selected_checkpoint:'/workspace/board/checkpoint-396'}},
+    }] : undefined,
     automatic_turns_suspended: withBaseline, project_identity: {project_id:projectId, name:'请用 /workspace/datasets/benchs_dataset/hq'},
     pending_inputs: [], pending_permissions: needsConfirmation ? [{
       permission_id: 'check-1', description: '核对测试任务', choices: ['allow_once', 'deny'],
@@ -84,13 +90,16 @@ async function setupOverview(t: TestContext, {
         nodes: stages.map(({id}) => ({
           id, type: id, title: id, business_status: id === 'train' && reads === 1 ? 'running' : 'succeeded',
           ...(checkpoints && id === 'eval' ? {
-            business_status: provisional ? 'waiting_analysis' : 'pending',
+            business_status: selectedModel && reads > 1 ? 'succeeded' : provisional ? 'waiting_analysis' : 'pending',
             evaluation_progress: [
               {training_run:'train', stage:id, phase:'preflight', status:'completed', step:null, attempt:1,
                 started_at:1798272785, ended_at:1798272904, reason:'preflight_repaired_1'},
               {training_run:'train', stage:id, phase:'execution', status:'completed', step:66, attempt:1,
                 started_at:1798273010, ended_at:1798273311, run_id:8, execution_breakdown_ms: {
                   submit_to_worker:209500, inference:69550, worker_other:1750, worker_end_to_completion_observed:20200, finish_to_observed:4900,
+                }, platform_timings_ms: {
+                  created_to_start:2000, task:293000, start_to_node_18:3000, node_18:191000,
+                  node_18_to_10:10000, node_10:83000, node_10_to_finish:6000,
                 }},
               {training_run:'train', stage:id, phase:'publish', status:'completed', step:66, attempt:1,
                 started_at:1798273314, ended_at:1798273330, run_id:8},
@@ -98,7 +107,9 @@ async function setupOverview(t: TestContext, {
                 started_at:1798273488, ended_at:null, reason:'model_merge'},
             ],
           } : {}),
-          current_run_ids: [], report_version_ids: id === 'eval' && (!checkpoints || provisional) ? ['r'] : id === 'init' ? ['base-report'] : [],
+          current_run_ids: id === 'eval' && selectedModel ? ['select'] : [],
+          historical_report_version_ids: id === 'eval' && selectedModel ? ['old'] : [],
+          report_version_ids: id === 'eval' && (!checkpoints || provisional) ? ['r'] : id === 'init' ? ['base-report'] : [],
         })),
         config: {panels: []}, bindings: [], available_runs: [], stage_analyses: [],
       }});
@@ -561,6 +572,16 @@ test('checkpoint progress is visible during training before the selection task s
   assert.match(await execution.innerText(), /进程结束至平台完成\s*15.3 秒/);
   assert.match(await execution.innerText(), /平台完成至回读\s*4.9 秒/);
   assert.equal(await execution.locator('i').count(), 5);
+  const studio = progress.getByRole('group', {name: 'Studio 任务计时'});
+  const timing = await studio.innerText();
+  assert.match(timing, /创建至开始\s*2\.0 秒/);
+  assert.match(timing, /任务执行\s*293\.0 秒/);
+  assert.match(timing, /开始至节点 18\s*3\.0 秒/);
+  assert.match(timing, /节点 18\s*191\.0 秒/);
+  assert.match(timing, /节点间隔\s*10\.0 秒/);
+  assert.match(timing, /节点 10\s*83\.0 秒/);
+  assert.match(timing, /节点 10 结束至任务完成\s*6\.0 秒/);
+  assert.doesNotMatch(timing, /排队|加载/);
   assert.match(await progress.innerText(), /301.0 秒/);
   await progress.getByText('CK 132').click();
   assert.match(await progress.innerText(), /\d{2}:\d{2}:\d{2} – 进行中/);
@@ -598,6 +619,86 @@ test('a registered checkpoint displays verified rank metrics before final select
   assert.deepEqual(errors, []);
 });
 
+
+test('Eval keeps expanded checkpoint timings open when the selected model moves ahead of progress', async t => {
+  const {page, overview, expand, pending, errors} = await setupOverview(t, {
+    checkpoints: true, provisional: true, selectedModel: '/workspace/board/checkpoint-396/merged',
+  });
+  await page.clock.install();
+  await expand.click();
+  await overview.getByRole('button', {name:/^Evaluation/}).click();
+  const progress = overview.getByLabel('检查点评测进度');
+  await progress.getByText('CK 66').click();
+  const timings = progress.getByRole('group', {name:'Studio 任务计时'});
+  assert.ok(await timings.isVisible());
+  const card = overview.getByRole('region', {name:'选中模型'});
+  assert.equal(await card.count(), 0);
+  pending.resolve();
+  await page.clock.fastForward(5100);
+  await card.waitFor();
+  assert.ok(await timings.isVisible());
+  assert.ok(await card.evaluate(el => el.getBoundingClientRect().top) < await progress.evaluate(el => el.getBoundingClientRect().top));
+  assert.deepEqual(errors, []);
+});
+
+test('Eval shows the selected model before dashboard discovery and until the matching template reads its report', async t => {
+  const selectedModel = '/workspace/board/checkpoint-396/merged-model-0123456789abcdef';
+  const {page, overview, expand, errors, pending} = await setupOverview(t, {selectedModel});
+  const reportGate = Promise.withResolvers<void>();
+  t.after(() => reportGate.resolve());
+  const details = {project_id:'project', project_node_id:'eval', report_version_ids:['r'], files:[], issues:[],
+    primary_metric:'micro_f1', metrics:[{label:'micro_f1', value:0.08135, unit:'ratio'}]};
+  let ready = false;
+  let reads = 0;
+  let templateReads = 0;
+  await page.route('**/observations/report-details?**', async route => {
+    reads++;
+    await pending.promise;
+    await route.fulfill({json:details});
+  });
+  await page.route('**/observations/dashboard?**', async route => {
+    const version = new URL(route.request().url()).searchParams.get('report_version_id');
+    await pending.promise;
+    const context = {phase:'research', project_id:'project', conversation_id:'c', plan_sequence:1, config_version:'cfg',
+      project_node_id:'eval', stage_type:'eval', run_id:'select', report_version_id:version, execution_status:'succeeded',
+      report_ready:true, metrics:[], capabilities:['getTask','getReport']};
+    await route.fulfill({json:{context, catalog:{}, template: ready && version === 'r' ? {
+      id:'final', project_node_id:'eval', sdk_version:'rsi-html-v1',
+      html:'<html><head></head><body><script>(async()=>{await pyromind.getTask(); const r=await pyromind.getReport(); document.body.textContent="Final "+r.data.primary_metric;})();</script></body></html>',
+    } : null}});
+  });
+  await page.route('**/observations/dashboard-report?**', async route => {
+    templateReads++;
+    await reportGate.promise;
+    await route.fulfill({json:{kind:'observation', data:details}});
+  });
+  await expand.click();
+  const row = overview.getByRole('button', {name:/^Evaluation.*已选模型.*CK 396/});
+  await row.click();
+  const card = overview.getByRole('region', {name:'选中模型'});
+  await card.getByText('选中模型 · 第 396 步').waitFor();
+  assert.equal(await card.locator('code').innerText(), selectedModel);
+  assert.equal(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
+  pending.resolve();
+  await overview.locator('[data-module="eval"] .rsi-module-body').getByText('8.135%', {exact:true}).waitFor();
+  assert.ok(await card.isVisible());
+  assert.equal(templateReads, 0);
+  const choice = overview.getByLabel('执行／报告');
+  await choice.selectOption('report:old');
+  await overview.getByText(/此历史执行动态看板不可用/).waitFor();
+  assert.equal(await card.count(), 0);
+  ready = true;
+  const request = page.waitForRequest('**/observations/dashboard-report?**');
+  await choice.selectOption('report:r');
+  await request;
+  assert.ok(await card.isVisible());
+  reportGate.resolve();
+  await page.frameLocator('aside iframe').getByText('Final micro_f1').waitFor();
+  await card.waitFor({state:'detached'});
+  assert.equal(reads, 1);
+  assert.equal(templateReads, 1);
+  assert.deepEqual(errors, []);
+});
 
 test('selection previews share the verified model and keep ordinary raw reports unchanged', async t => {
   const {page, pending, errors} = await setupOverview(t, {checkpoints:true});

@@ -10,7 +10,8 @@ interface ScopeProps extends DashboardTarget {
   visible?: boolean;
 }
 
-export function StageDashboardSlot({children, controls, onRequestDashboard, dashboardDisabledReason, authoringJob, automaticGeneration = false, enabled = true, ...scope}: ScopeProps & {
+export function StageDashboardSlot({children, controls, preview, onRequestDashboard, dashboardDisabledReason, authoringJob, automaticGeneration = false, enabled = true, ...scope}: ScopeProps & {
+  preview?: ReactNode;
   children: ReactNode; controls?: ReactNode; onRequestDashboard?: (direction: string) => Promise<DashboardAuthoringJob | false>; dashboardDisabledReason?: string; automaticGeneration?: boolean; enabled?: boolean;
   authoringJob?: DashboardAuthoringJob;
 }) {
@@ -114,15 +115,19 @@ export function StageDashboardSlot({children, controls, onRequestDashboard, dash
     {notice.message}{notice.retry && <button type="button" className="rsi-dashboard-adjust" onClick={retryDiscovery}>重新检查</button>}
   </p>;
   const automaticNotice = automaticGeneration && !view?.template && !discoveryNotice && <p className="rsi-detail-help">
-    展示正在生成，完成后自动更新；当前先显示标准详情。
+    {preview ? '选模看板就绪后将自动更新。' : '展示正在生成，完成后自动更新；当前先显示标准详情。'}
   </p>;
   const showStandardTraining = !!view && requiresStandardTrainingDetails(view);
   if (view?.template?.sdk_version === 'rsi-html-v1' && !failed && !showStandardTraining) {
-    return <>{controls}{authoring}{discoveryNotice}<StageDashboardFrame key={view.template.id} {...scope} view={view} onFailure={setFailed} /></>;
+    return <>{controls}{authoring}{discoveryNotice}
+      <StageDashboardFrame key={JSON.stringify([view.template.id, dashboardQueryString(query)])}
+        {...scope} preview={preview} view={view} onFailure={setFailed} />
+    </>;
   }
   return <>
+    {preview}
     {authoring}
-    {view === undefined && <p className="rsi-detail-help" role="status">正在读取节点看板…</p>}
+    {!preview && view === undefined && <p className="rsi-detail-help" role="status">正在读取节点看板…</p>}
     {failed && <DashboardFailureNotice message={failed} onReload={retryDiscovery} />}
     {showStandardTraining && <p className="rsi-detail-help" role="status">当前看板未包含训练指标，已显示标准训练详情。</p>}
     {discoveryNotice}{automaticNotice}
@@ -181,12 +186,12 @@ export function DashboardAuthoringAction({onRequest, revision, disabledReason}: 
   </div>;
 }
 
-export function StageDashboardFrame({client, projectId, query, options, revision, visible = true, view, onFailure}: ScopeProps & {
-  view: DashboardView; onFailure: (message:string) => void;
+export function StageDashboardFrame({client, projectId, query, options, revision, visible = true, view, preview, onFailure}: ScopeProps & {
+  view: DashboardView; preview?: ReactNode; onFailure: (message:string) => void;
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(360);
-  const [missingSource, setMissingSource] = useState(false);
+  const [reportStatus, setReportStatus] = useState<'pending' | 'read' | 'missing-source'>('pending');
   const current = useRef({client, projectId, query, options, visible, view, onFailure});
   current.current = {client, projectId, query, options, visible, view, onFailure};
   const template = view.template!;
@@ -246,7 +251,7 @@ export function StageDashboardFrame({client, projectId, query, options, revision
             data = null;
           } else data = await read(method, args);
           if (lifecycle.signal.aborted) return;
-          if (method === 'getReport') setMissingSource(missingSourceWithReceipt(data));
+          if (method === 'getReport') setReportStatus(missingSourceWithReceipt(data) ? 'missing-source' : 'read');
           const binary = method === 'getAsset' ? data as {buffer:ArrayBuffer; mime:string} : null;
           port?.postMessage({id, ok:true, data}, binary ? [binary.buffer] : []);
           if (method !== 'notify' && method !== 'getContext') {hasData = true; clearTimeout(timer);}
@@ -275,7 +280,8 @@ export function StageDashboardFrame({client, projectId, query, options, revision
   }, [template.id, scopeKey]);
   useEffect(() => {notifyVisibility.current();}, [visible]);
   return <div className="rsi-dashboard">
-    {missingSource && <p role="status" className="rsi-detail-help">原始评测文件缺失。以下候选指标来自本轮已核验的平台评测回执。</p>}
+    {reportStatus === 'pending' && preview}
+    {reportStatus === 'missing-source' && <p role="status" className="rsi-detail-help">原始评测文件缺失。以下候选指标来自本轮已核验的平台评测回执。</p>}
     <iframe ref={frameRef} title={`${view.context.stage_type} · 节点展示`} style={{height}} sandbox="allow-scripts" referrerPolicy="no-referrer" />
   </div>;
 }

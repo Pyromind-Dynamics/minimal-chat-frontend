@@ -17,6 +17,7 @@ import {
   checkpointProgressLabel,
   checkpointProgressRows,
   checkpointProgressSummary,
+  checkpointStudioTiming,
   evaluationSubmissionBlockers,
   formatMetric,
   matchesObservationReportVersions,
@@ -26,6 +27,7 @@ import {
   observationNodeStatus,
   observationModules as modules,
   type ObservationModule as Module,
+  registeredCheckpointSelection,
   stageReportLinks,
   trainingPanelBindings,
 } from '../../observationsPresentation';
@@ -107,13 +109,26 @@ export function EvaluationTaskProgress({snapshot, stageId}: {snapshot?: Conversa
 const phaseClock = new Intl.DateTimeFormat('zh-CN', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 function ExecutionBreakdown({event}: {event: CheckpointProgress}) {
   const parts = checkpointExecutionParts(event);
-  if (!parts.length) return null;
-  return <div className="rsi-execution" role="group" aria-label="平台执行耗时估算">
-    <div aria-hidden="true">{parts.map(({label, share}) =>
-      <i key={label} style={{width: (share * 100) + '%'}} />)}</div>
-    <dl>{parts.map(({label, ms}) => <div key={label}><dt>{label}</dt><dd>{checkpointDuration(ms)}</dd></div>)}</dl>
-    <small>按回执估算，启动前含调度和推理服务准备。</small>
-  </div>;
+  const studio = checkpointStudioTiming(event);
+  if (!parts.length && !studio) return null;
+  return <>
+    {parts.length > 0 && <div className="rsi-execution" role="group" aria-label="平台执行耗时估算">
+      <div aria-hidden="true">{parts.map(({label, share}) =>
+        <i key={label} style={{width: (share * 100) + '%'}} />)}</div>
+      <dl>{parts.map(({label, ms}) => <div key={label}><dt>{label}</dt><dd>{checkpointDuration(ms)}</dd></div>)}</dl>
+      <small>按回执估算，启动前含调度和推理服务准备。</small>
+    </div>}
+    {studio && <div className="rsi-studio-timing" role="group" aria-label="Studio 任务计时">
+      <strong>Studio 任务计时</strong>
+      <dl>
+        {studio.createdToStart != null && <div><dt>创建至开始</dt><dd>{checkpointDuration(studio.createdToStart)}</dd></div>}
+        <div><dt>任务执行</dt><dd>{checkpointDuration(studio.task)}</dd></div>
+        {studio.parts.map(({label, ms}) =>
+          <div className="rsi-studio-interval" key={label}><dt>{label}</dt><dd>{checkpointDuration(ms)}</dd></div>)}
+      </dl>
+      {parts.length > 0 && <small>与上方进程计时有重叠，请勿相加。</small>}
+    </div>}
+  </>;
 }
 
 export function CheckpointProgressList({node}: {node: ObservationNode}) {
@@ -136,8 +151,9 @@ export function CheckpointProgressList({node}: {node: ObservationNode}) {
   </section>;
 }
 
-function RegisteredReportMetric({ client, projectId, options, node, historical = false }: {
+function RegisteredReportMetric({ client, projectId, options, node, historical = false, selectedStep }: {
   client: ProductClient; projectId: string; options: RequestOptions; node: ObservationNode; historical?: boolean;
+  selectedStep?: number;
 }) {
   const versions = node.report_version_ids ?? [];
   const selected = historical ? versions.at(-1) : undefined;
@@ -146,6 +162,7 @@ function RegisteredReportMetric({ client, projectId, options, node, historical =
   const metric = matchesObservationReportVersions(expected, report?.report_version_ids)
     ? observationHeadlineMetric(node.type, report?.metrics, report?.primary_metric) : undefined;
   if (!metric && node.type === 'eval') {
+    if (selectedStep) return <><strong>已选模型</strong><small>CK {selectedStep}</small></>;
     const progress = checkpointProgressSummary(node);
     if (progress?.detail) return <><strong>{progress.label}</strong><small>{progress.detail}</small></>;
   }
@@ -292,7 +309,8 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
           const currentReport = reports.findLast(report => report.plan_sequence === overview?.plan_sequence &&
             stage.current_run_ids.length === report.run_ids.length && report.run_ids.every(runId => stage.current_run_ids.includes(runId)));
           const revision = JSON.stringify([overview.plan_sequence, overview.config_version, stage.business_status, stage.report_version_ids, currentReport?.status]);
-          return { stage, status, bindings, reports, currentReport, overview, refresh, revision };
+          const checkpoint = registeredCheckpointSelection(sourceSnapshot, overview, stage);
+          return { stage, status, bindings, reports, currentReport, overview, refresh, revision, checkpoint };
         });
         const selection = overview && baselineSelection(baseline?.run, historical, details.length > 0);
         const detail = details.length === 1 ? details[0] : undefined;
@@ -317,7 +335,8 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
           keyMetric = <strong>{runCount} {runCount === 1 ? 'run' : 'runs'}</strong>;
         } else if ((module.id === 'baseline' || module.id === 'eval') && !metric &&
           detail?.stage.report_version_ids?.length) {
-          keyMetric = <RegisteredReportMetric client={client} projectId={projectId} options={options} node={detail.stage} historical={planSequence !== sourceSnapshot?.project?.plan_sequence} />;
+          keyMetric = <RegisteredReportMetric client={client} projectId={projectId} options={options} node={detail.stage}
+            selectedStep={detail.checkpoint?.step} historical={planSequence !== sourceSnapshot?.project?.plan_sequence} />;
         }
         const emptyMessage = error ? '暂时无法读取模块状态'
           : !overview ? '正在读取模块状态'
@@ -334,25 +353,26 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
             const {query} = researchSelection(detail.stage, detail.bindings, detail.reports, detail.currentReport);
             void loadDashboard({client, projectId, query, options, revision: detail.revision}).catch(() => {});
           } : undefined}>
-          {expanded && (details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport, overview, refresh, revision }, index) => {
+          {expanded && (details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport, overview, refresh, revision, checkpoint }, index) => {
             const panel = overview.config.panels.find(item => item.project_node_id === stage.id);
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
             return <StageDetails key={`${overview.plan_sequence}:${stage.id}`}
               label={details.length > 1 ? `${stage.title} · ${observationBusinessStatus(status)}` : undefined}
               initialOpen={index === details.length - 1 || observationBusinessStatus(status) !== 'completed'}>
               {stage.type === 'eval' && <EvaluationTaskProgress snapshot={snapshot} stageId={stage.id} />}
-              {stage.type === 'eval' && <CheckpointProgressList node={stage} />}
+              {stage.type === 'eval' && !checkpoint && <CheckpointProgressList key="progress" node={stage} />}
               {evaluationSubmissionBlockers(stage).map(({ reason, steps }) =>
                 <p key={reason} className="observation-error" role="alert">
                   <strong>评测提交受阻</strong>{steps.length > 0 && ` · Checkpoint ${steps.join('、')}`}<br />{reason}
                 </p>)}
-              <ResearchStageDashboard node={stage} revision={revision} {...{bindings, reports, currentReport, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
+              <ResearchStageDashboard node={stage} revision={revision} {...{bindings, reports, currentReport, checkpoint, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
                 onDeliveryRetry={refresh}>
               {sections.map(section => <ObservationFormSection key={`${section.id}:${section.selection}`}
                 section={section} node={stage} status={status} reports={reports} currentReport={currentReport}
                 bindings={bindings} panel={panel} configVersion={overview.config_version}
                 client={client} projectId={projectId} options={options} onDeliveryRetry={refresh} />)}
               </ResearchStageDashboard>
+              {checkpoint && <CheckpointProgressList key="progress" node={stage} />}
               <StageReportLinks nodeId={stage.id}
                 links={stageReportLinks(projectId, stage, stageSubjects[module.id], snapshot?.experiment_executions?.filter(run => run.plan_sequence === overview.plan_sequence || (run.plan_sequence == null && !sourceSnapshot?.project?.plan_history?.length)) ?? [], reports, currentReport)} />
             </StageDetails>;

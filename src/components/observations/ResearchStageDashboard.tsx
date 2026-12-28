@@ -4,12 +4,14 @@ import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery }
 import type { ObservationNode, RunBinding, StageAnalysis } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import { ArtifactDeliveryNotice } from './ObservationFormSection';
-import { awaitingCheckpointSelection } from '../../observationsPresentation';
+import { awaitingCheckpointSelection, type registeredCheckpointSelection } from '../../observationsPresentation';
 import { researchSelection } from '../../dashboardSelection';
+import { SelectedModel } from '../RegisteredReportContent';
 import { StageDashboardSlot } from './StageDashboardFrame';
 
-export function ResearchStageDashboard({node, bindings, reports, currentReport, client, projectId, options, visible, children, onDeliveryRetry, onRequestDashboard, dashboardDisabledReason, authoringJobs, revision}: {
+export function ResearchStageDashboard({node, bindings, reports, currentReport, checkpoint, client, projectId, options, visible, children, onDeliveryRetry, onRequestDashboard, dashboardDisabledReason, authoringJobs, revision}: {
   node: ObservationNode; bindings: RunBinding[]; reports: StageAnalysis[]; currentReport?: StageAnalysis;
+  checkpoint?: ReturnType<typeof registeredCheckpointSelection>;
   client: ProductClient; projectId: string; options: RequestOptions; visible: boolean; children: ReactNode;
   onDeliveryRetry?: () => void; onRequestDashboard?: (query: DashboardQuery, direction: string) => Promise<DashboardAuthoringJob | false>;
   dashboardDisabledReason?: string;
@@ -35,6 +37,8 @@ export function ResearchStageDashboard({node, bindings, reports, currentReport, 
   const controls = currentSelection && <ArtifactDeliveryNotice {...{node, client, projectId, options}} onRegistered={onDeliveryRetry} />;
   if (!['init', 'dataset', 'train', 'eval'].includes(node.type)) return <>{children}</>;
   return <>{selectionControl}<StageDashboardSlot {...{client, projectId, options, query, visible, controls, revision}}
+    preview={currentSelection && !pendingEvaluation && checkpoint && query.report_version_id === checkpoint.reportId &&
+      <SelectedModel key={checkpoint.reportId} selection={checkpoint} />}
     automaticGeneration={currentSelection && !pendingEvaluation}
     authoringJob={authoringJobs?.[JSON.stringify([projectId, dashboardQueryString(query)])]}
     dashboardDisabledReason={currentSelection ? dashboardDisabledReason : '历史执行只供回看，请选择当前执行后修订看板。'}
