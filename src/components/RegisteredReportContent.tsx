@@ -2,7 +2,10 @@ import { useState } from 'react';
 import { checkpointSelection, formatMetric } from '../observationsPresentation';
 import { MarkdownContent } from './MarkdownContent';
 
-function SelectedModel({ selection }: {selection: NonNullable<ReturnType<typeof checkpointSelection>>}) {
+type Selection = NonNullable<ReturnType<typeof checkpointSelection>>;
+export function SelectedModel({ selection }: {
+  selection: Pick<Selection, 'step' | 'model'> & Partial<Pick<Selection, 'runId' | 'scores'>>;
+}) {
   const [copied, setCopied] = useState<boolean>();
   async function copy() {
     try {
@@ -15,9 +18,9 @@ function SelectedModel({ selection }: {selection: NonNullable<ReturnType<typeof 
   return <section className="checkpoint-selection" aria-label="选中模型">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <h3 className="font-semibold">选中模型 · 第 {selection.step} 步</h3>
-      <span className="text-xs text-slate-500">Run #{selection.runId}</span>
+      {selection.runId != null && <span className="text-xs text-slate-500">Run #{selection.runId}</span>}
     </div>
-    {selection.scores.length > 0 && <dl className="flex flex-wrap gap-x-6 gap-y-1">
+    {!!selection.scores?.length && <dl className="flex flex-wrap gap-x-6 gap-y-1">
       {selection.scores.map(score => <div key={score.key} className="flex items-baseline gap-2">
         <dt className="text-slate-600">{score.label}</dt>
         <dd className="font-semibold tabular-nums">{score.text}</dd>

@@ -173,8 +173,11 @@
   overflow-wrap: anywhere;
 }
 .checkpoint-selection code { font-family: ui-monospace, monospace; line-height: 1.55; }
-.baseline-report-dialog .checkpoint-selection button { cursor: pointer; color: #354ca8; background: #e7edff; }
-.baseline-report-dialog .checkpoint-selection button:hover { background: #dbe4ff; }
+.rsi-module-body .checkpoint-selection { margin: 8px 0; }
+:is(.baseline-report-dialog, .rsi-module-body) .checkpoint-selection button {
+  min-height: 32px; padding: 0 8px; border-radius: 5px; cursor: pointer; color: #354ca8; background: #e7edff;
+}
+:is(.baseline-report-dialog, .rsi-module-body) .checkpoint-selection button:hover { background: #dbe4ff; }
 .baseline-report-dialog::backdrop { background: #0f172a70; }
 .baseline-report-dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .baseline-report-dialog h2 { font-weight: 600; }
@@ -217,3 +220,9 @@
 .rsi-execution i:nth-child(3), .rsi-execution dl div:nth-child(3)::before { background: #8e9caf; }
 .rsi-execution i:nth-child(4):not(:last-child), .rsi-execution dl div:nth-child(4):not(:last-child)::before { background: #9673b6; }
 .rsi-execution i:last-child, .rsi-execution dl div:last-child::before { background: #cd8c36; }
+.rsi-studio-timing { width: 100%; min-width: 0; margin-bottom: 3px; padding: 8px 10px; border: 1px solid var(--rsi-line); border-radius: 6px; }
+.rsi-studio-timing strong { color: var(--rsi-ink); }
+.rsi-studio-timing dl { margin: 4px 0; }
+.rsi-studio-timing dl div { display: flex; gap: 6px; padding-block: 2px; }
+.rsi-studio-timing dd { margin: 0 0 0 auto; color: var(--rsi-ink); white-space: nowrap; }
+.rsi-studio-interval { padding-left: 9px; border-left: 2px solid var(--rsi-line); }

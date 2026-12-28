@@ -103,13 +103,45 @@ export function evaluationSubmissionBlockers(node: ObservationNode) {
   return Array.from(blockers, ([reason, steps]) => ({ reason, steps: [...steps].sort((a, b) => a - b) }));
 }
 
+function workspaceModel(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('/workspace/') && value === value.trimEnd() &&
+    !/[\\:?#\p{C}]|[^\S ]/u.test(value) &&
+    !value.split('/').slice(1).some(part => !part || part === '.' || part === '..');
+}
+
+// Mirror the registered model binding. The overview and conversation can refresh
+// separately, so never join a new report to a previous execution's selection.
+export function registeredCheckpointSelection(
+  snapshot: ConversationSnapshot | null | undefined,
+  overview: Pick<ObservationOverview, 'project_id' | 'plan_sequence'>, node: ObservationNode,
+) {
+  if (node.type !== 'eval' || node.business_status !== 'succeeded' || node.delivery_status ||
+      node.current_run_ids.length !== 1 || node.report_version_ids?.length !== 1 || node.analysis_report_version_ids?.length ||
+      !snapshot?.project || snapshot.project.project_id !== overview.project_id ||
+      overview.plan_sequence == null || snapshot.project.plan_sequence !== overview.plan_sequence) return;
+  const reportId = node.report_version_ids[0];
+  const runs = snapshot.experiment_executions?.filter(run => run.project_id === overview.project_id &&
+    run.plan_sequence === overview.plan_sequence && run.stage_id === node.id && run.role_id === 'main') ?? [];
+  const run = runs.find(item => item.run_id === node.current_run_ids[0]);
+  if (!reportId || !run || snapshot.project.superseded_task_ids?.includes(run.task_id) ||
+      runs.some(other => other !== run && (other.run_id === run.run_id ||
+        (other.task_id === run.task_id && (other.plan_attempt ?? 1) >= (run.plan_attempt ?? 1))))) return;
+  const comparison = run.metrics?.checkpoint_comparison;
+  if (run.stage_snapshot?.kind !== 'eval' || run.state !== 'succeeded' ||
+      run.report_state !== 'ready' || !run.report_evidence_key || run.artifacts?.length !== 1 ||
+      run.artifacts[0].artifact_id !== reportId || !isRecord(comparison)) return;
+  const {selected_step: step, selected_model: model} = comparison;
+  if (typeof step !== 'number' || !Number.isSafeInteger(step) || step <= 0 || !workspaceModel(model) ||
+      !Object.values(run.delivery_outputs ?? {}).includes(model)) return;
+  return { step, model, reportId };
+}
+
 // Read the persisted winner. Do not re-rank or infer a model from a report summary.
 export function checkpointSelection(report: Record<string, unknown>) {
   const {selected_step: step, selected_model: model, selected_checkpoint: checkpoint, training_run: training} = report;
   if (typeof step !== 'number' || !Number.isSafeInteger(step) || step <= 0 ||
       typeof training !== 'string' || !training || typeof checkpoint !== 'string' || !checkpoint ||
-      typeof model !== 'string' || !model.startsWith('/workspace/') || /[\\\p{C}]/u.test(model) ||
-      model.split('/').slice(1).some(part => !part || part === '.' || part === '..') ||
+      !workspaceModel(model) ||
       report.error || !Array.isArray(report.failed_steps) || report.failed_steps.length ||
       !Array.isArray(report.attempt_ids) || !Array.isArray(report.reports)) return;
   const matches = report.reports.filter(isRecord).filter(row => row.step === step);
@@ -162,6 +194,8 @@ const checkpointReasons: Record<string, string> = {
   preflight_repair_exhausted: '自动修复 3 次后，脚本预检仍未通过',
   script_validation_failed: '评分脚本校验失败',
   checkpoint_script_repair_required: '首评失败，等待修复',
+  checkpoint_save: '检查点保存失败',
+  model_preparation: '模型准备失败',
   'Update the platform login to publish the evaluation report': '等待恢复登录',
   'Report HTML validation failed': '等待报告校验重试',
   'ATIF not available': '等待平台轨迹文件',
@@ -171,6 +205,30 @@ const checkpointReasons: Record<string, string> = {
 
 export function checkpointDuration(ms: number) {
   return ms < 1000 ? Math.round(ms) + ' 毫秒' : (ms / 1000).toFixed(1) + ' 秒';
+}
+
+const studioIntervals = [
+  ['start_to_node_18', '开始至节点 18'],
+  ['node_18', '节点 18'],
+  ['node_18_to_10', '节点间隔'],
+  ['node_10', '节点 10'],
+  ['node_10_to_finish', '节点 10 结束至任务完成'],
+] as const;
+
+export function checkpointStudioTiming(item: CheckpointProgress) {
+  const times = item.platform_timings_ms;
+  if (!times || item.phase !== 'execution' || item.status !== 'completed') return;
+  const measured = (ms?: number): ms is number =>
+    ms != null && Number.isSafeInteger(ms) && ms >= 0 && ms <= 604800000;
+  if (!measured(times.task)) return;
+  const parts = studioIntervals.flatMap(([field, label]) => {
+    const ms = times[field];
+    return measured(ms) ? [{ label, ms }] : [];
+  });
+  const covered = parts.reduce((sum, part) => sum + part.ms, 0);
+  if (covered > times.task || (parts.length === studioIntervals.length && covered !== times.task)) return;
+  return { task: times.task, parts,
+    createdToStart: measured(times.created_to_start) ? times.created_to_start : undefined };
 }
 
 export function checkpointExecutionParts(item: CheckpointProgress) {
@@ -201,6 +259,7 @@ export function checkpointProgressLabel(item: CheckpointProgress) {
   const reason = item.reason && Object.hasOwn(checkpointReasons, item.reason) ? checkpointReasons[item.reason] : '';
   if (item.status === 'failed') return reason || title + '失败';
   if (item.phase === 'preflight' && item.status === 'completed') {
+    if (item.reason === 'preflight_worker_revalidated') return '脚本预检完成 · 已复验原脚本';
     if (item.reason === 'preflight_generation_retried') return '脚本预检完成 · 已重试生成';
     const repairs = /^preflight_repaired_([1-3])$/.exec(item.reason ?? '');
     return repairs ? `脚本预检完成 · 自动修复 ${repairs[1]} 次` : '脚本预检完成';

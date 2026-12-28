@@ -23,6 +23,7 @@ export interface ExperimentExecution {
   report_state: string;
   report_required?: boolean;
   report_evidence_key?: string | null;
+  delivery_outputs?: Record<string, string>;
   plan_attempt?: number | null;
   fingerprint: string | null;
   proposal: Record<string, unknown> | null;

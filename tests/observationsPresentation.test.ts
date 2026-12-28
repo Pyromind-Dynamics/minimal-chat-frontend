@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { ObservationsConfig } from '../src/observationsContract.ts';
 import { observationSections } from '../src/observationForms.ts';
-import { awaitingCheckpointSelection, observationReportReadError, checkpointSelection, checkpointDuration, checkpointExecutionParts, checkpointProgressLabel, checkpointProgressRows, checkpointProgressSummary, evaluationSubmissionBlockers, stageReportLinks, formatMetric, formatTrainingMetric, matchesObservationReportVersions, mergePoints, pointAxis, trainingCurvePath, observationStatusTone, observationBusinessStatus, trainingPanelBindings, observationHeadlineMetric, observationMessage, observationStageMessage, observationReportMessage, observationNodeStatus } from '../src/observationsPresentation.ts';
+import { awaitingCheckpointSelection, observationReportReadError, checkpointSelection, registeredCheckpointSelection, checkpointDuration, checkpointExecutionParts, checkpointStudioTiming, checkpointProgressLabel, checkpointProgressRows, checkpointProgressSummary, evaluationSubmissionBlockers, stageReportLinks, formatMetric, formatTrainingMetric, matchesObservationReportVersions, mergePoints, pointAxis, trainingCurvePath, observationStatusTone, observationBusinessStatus, trainingPanelBindings, observationHeadlineMetric, observationMessage, observationStageMessage, observationReportMessage, observationNodeStatus } from '../src/observationsPresentation.ts';
 
 test('detail forms use the published block order and tolerate an older or unsupported layout', () => {
   const config: ObservationsConfig = { schema_version: 1, panels: [], detail_forms: { schema_version: 1, forms: [
@@ -247,6 +247,9 @@ test('checkpoint details distinguish the pilot gate from scoring and publication
   const current = { ...node, evaluation_attempts: [attempt], evaluation_progress: [waiting, first] };
   assert.deepEqual(evaluationSubmissionBlockers(current), []);
   assert.deepEqual(checkpointProgressRows(current).map(row => row.label), ['脚本预检完成', '等待第 10 步首评通过']);
+  assert.equal(checkpointProgressLabel({ ...first, reason: 'preflight_worker_revalidated' }), '脚本预检完成 · 已复验原脚本');
+  assert.equal(checkpointProgressLabel({ ...first, phase: 'merge', status: 'failed', reason: 'checkpoint_save' }), '检查点保存失败');
+  assert.equal(checkpointProgressLabel({ ...first, phase: 'merge', status: 'failed', reason: 'model_preparation' }), '模型准备失败');
   assert.equal(checkpointProgressLabel({ ...first, reason: 'preflight_generation_retried' }), '脚本预检完成 · 已重试生成');
   assert.equal(checkpointProgressLabel({ ...first, status: 'running', reason: 'preflight_generation_retry' }), '评分脚本生成中断，正在重试');
   assert.equal(checkpointProgressLabel({ ...first, reason: 'preflight_repaired_1' }), '脚本预检完成 · 自动修复 1 次');
@@ -277,6 +280,44 @@ test('checkpoint details distinguish the pilot gate from scoring and publication
     {label:'脚本预检完成', detail:undefined, status:'waiting'});
 });
 
+
+test('the instant model selection requires the final run and its exact registered version', () => {
+  const overview = {project_id:'p', plan_sequence:2};
+  const node = {id:'eval', type:'eval', title:'Select', business_status:'succeeded',
+    current_run_ids:['run'], report_version_ids:['r']};
+  const model = '/workspace/board/checkpoint-396/merged';
+  const comparison = {selected_step:396, selected_model:model, selected_checkpoint:'/workspace/board/checkpoint-396'};
+  const run = {...overview, run_id:'run', role_id:'main', task_id:'select', stage_id:'eval', stage_snapshot:{kind:'eval'},
+    state:'succeeded', report_state:'ready', report_evidence_key:'evidence', artifacts:[{artifact_id:'r'}],
+    metrics:{checkpoint_comparison:comparison}, delivery_outputs:{model}};
+  const snapshot = {project:overview, experiment_executions:[run]} as ConversationSnapshot;
+  assert.deepEqual(registeredCheckpointSelection(snapshot, overview, node), {step:396, model, reportId:'r'});
+  for (const suffix of ['?query=1', '#part', ':v1', ' ', '\u00a0file']) {
+    const path = model + suffix;
+    const invalid = {...run, delivery_outputs:{model:path}, metrics:{checkpoint_comparison:{...comparison, selected_model:path}}};
+    const source = {...snapshot, experiment_executions:[invalid]} as ConversationSnapshot;
+    assert.equal(registeredCheckpointSelection(source, overview, node), undefined, JSON.stringify(path));
+  }
+  for (const change of [
+    {type:'train'}, {business_status:'waiting_analysis'}, {delivery_status:'registering' as const},
+    {current_run_ids:['other']}, {report_version_ids:['new']}, {report_version_ids:['r','extra']},
+    {analysis_report_version_ids:['analysis']},
+  ]) assert.equal(registeredCheckpointSelection(snapshot, overview, {...node, ...change}), undefined);
+  assert.equal(registeredCheckpointSelection(snapshot, {...overview, plan_sequence:1}, node), undefined);
+  const retry = {...run, run_id:'retry', plan_attempt:2, state:'running'};
+  const refreshing = {...snapshot, experiment_executions:[run, retry]} as ConversationSnapshot;
+  assert.equal(registeredCheckpointSelection(refreshing, overview, node), undefined);
+  for (const change of [
+    {stage_id:'other'}, {project_id:'other'}, {state:'waiting_analysis'}, {report_state:'registering'},
+    {role_id:'assistant'}, {report_evidence_key:''}, {artifacts:[]}, {delivery_outputs:{model:'/workspace/other'}},
+    {metrics:{checkpoint_comparison:{...comparison, selected_step:0}}},
+    {metrics:{checkpoint_comparison:{...comparison, selected_model:'/workspace/../other'}},
+      delivery_outputs:{model:'/workspace/../other'}},
+  ]) {
+    const changed = {...snapshot, experiment_executions:[{...run, ...change}]} as ConversationSnapshot;
+    assert.equal(registeredCheckpointSelection(changed, overview, node), undefined);
+  }
+});
 
 test('only the verified comparison can promote a workspace model path into the report', () => {
   const model = '/workspace/board/checkpoint-396/merged';
@@ -312,6 +353,26 @@ test('checkpoint selection preserves a zero metric and ignores unranked metadata
   assert.equal(checkpointSelection({summary:'Ordinary report'}), undefined);
 });
 
+
+test('Studio timings preserve partial receipts and stay separate from worker totals', () => {
+  const event = { phase:'execution', status:'completed', attempt:1, stage:'eval', step:66, run_id:8,
+    training_run:'train', started_at:1, ended_at:101 } as const;
+  const times = { task: 99000, node_18: 71000, node_18_to_10: 1000, node_10: 24000 };
+  const row = { ...event, platform_timings_ms: times };
+  assert.deepEqual(checkpointExecutionParts(row), []);
+  assert.deepEqual(checkpointStudioTiming(row)?.parts.map(p => p.ms), [71000, 1000, 24000]);
+  assert.equal(checkpointStudioTiming(event), undefined);
+  assert.equal(checkpointStudioTiming({ ...row, status: 'running' }), undefined);
+  assert.equal(checkpointStudioTiming({ ...row, phase: 'publish' }), undefined);
+  const all = { ...times, created_to_start: 4000, start_to_node_18: 3000, node_10_to_finish: 0 };
+  const complete = checkpointStudioTiming({ ...event, platform_timings_ms: all });
+  assert.equal(complete?.task, 99000);
+  assert.equal(complete?.createdToStart, 4000);
+  assert.deepEqual(complete?.parts.map(p => p.ms), [3000, 71000, 1000, 24000, 0]);
+  for (const task of [0, -1, NaN, 99001, 99000.5, Infinity]) {
+    assert.equal(checkpointStudioTiming({ ...event, platform_timings_ms: { ...all, task } }), undefined);
+  }
+});
 
 test('execution costs require a complete numeric sample from a completed Run', () => {
   const event = { phase:'execution', status:'completed', attempt:1, stage:'eval', step:66,

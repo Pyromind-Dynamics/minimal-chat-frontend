@@ -76,6 +76,15 @@ export interface CheckpointProgress {
     worker_end_to_completion_observed: number;
     finish_to_observed?: number;
   };
+  platform_timings_ms?: {
+    task: number;
+    created_to_start?: number;
+    start_to_node_18?: number;
+    node_18?: number;
+    node_18_to_10?: number;
+    node_10?: number;
+    node_10_to_finish?: number;
+  };
 }
 export interface ObservationNode {
   evaluation_attempts?: PlatformEvaluationAttempt[];
