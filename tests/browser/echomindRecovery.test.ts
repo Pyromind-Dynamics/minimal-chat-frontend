@@ -254,3 +254,46 @@ test('the context chart follows snapshot refreshes, shows compaction gaps and cl
   assert.equal(await meter.evaluate(el => document.activeElement === el), true);
   assert.deepEqual(writes, []);
 });
+
+test('recovery controls use the current revision and never send a new user message', async t => {
+  const { page, open, writes } = await setup(t);
+  let stopped = false;
+  const record = { recovery_id: 'turn', phase: 'waiting', reason_code: 'runner_exit',
+    revision: 4, attempt: 1, step: '检查任务', actions: ['recheck','stop'] };
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), status: 'error', recovery: stopped ? null : record,
+  } }));
+  let request: Record<string, unknown> = {};
+  await page.route(base + '/available/recovery', route => {
+    request = route.request().postDataJSON();
+    stopped = true;
+    return route.fulfill({ json: null });
+  });
+  await open('available');
+  await page.getByText('执行进程已断开').waitFor();
+  assert.equal(await page.getByRole('button', { name: '继续执行' }).count(), 0);
+  const button = page.getByRole('button', { name: '停止恢复' });
+  await button.click();
+  await button.waitFor({state: 'hidden'});
+  assert.equal(request.recovery_id, 'turn');
+  assert.equal(request.revision, 4);
+  assert.equal(request.action, 'stop');
+  assert.ok(request.command_id);
+  assert.deepEqual(writes, []);
+});
+
+test('a lost receipt is retried with byte-identical request data', async t => {
+  const { page, open, input } = await setup(t);
+  const bodies: string[] = [];
+  await page.route(base + '/available/commands', route => {
+    bodies.push(route.request().postData()!);
+    if (bodies.length === 1) return route.abort('failed');
+    return route.fulfill({json:{status:'completed', response:{accepted:true}}});
+  });
+  await open('available');
+  await input.fill('核对任务');
+  await input.press('Enter');
+  await page.waitForResponse(r => r.url().endsWith('/commands'));
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0], bodies[1]);
+});

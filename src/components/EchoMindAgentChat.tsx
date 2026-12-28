@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { RequestOptions } from '../api';
 import { ChatProvider, useChatContext } from '../ChatContext';
+import { TurnRecovery } from './TurnRecovery';
 import { useProductEventStream } from '../hooks/useProductEventStream';
 import type { EchoMindChatClient, ProductClient } from '../productClient';
 import type { ConversationSnapshot, ProductEvent } from '../types';
@@ -71,7 +72,7 @@ function AgentChat({
   const refresh = useCallback(async () => {
     if (!stream) return 0;
     const snapshot = await client.snapshot(stream.managerId, options);
-    if (snapshot) apply(stream.managerId, snapshot);
+    if (mounted.current && snapshot && snapshot.conversation_id === chatId.current) apply(stream.managerId, snapshot);
     return snapshot?.through_seq ?? 0;
   }, [apply, client, options, stream]);
 
@@ -113,7 +114,7 @@ function AgentChat({
     stream ? client.eventsUrl(stream.managerId, afterSeq) : ''
   ), [client, stream]);
 
-  useProductEventStream({
+  const connection = useProductEventStream({
     conversationId: state.conversationId,
     afterSeq: stream?.afterSeq ?? 0,
     requestOptions: options,
@@ -195,6 +196,9 @@ function AgentChat({
   const replying = state.status === 'running' && !state.snapshot?.capabilities.read_only;
   return <ProjectChatDrawer
     history={expanded => <>
+      {stream && connection !== 'open' && <div className="px-4 py-1 text-xs text-slate-500" role="status">正在同步对话…</div>}
+      {state.snapshot && <TurnRecovery snapshot={state.snapshot} refresh={refresh}
+        submit={action => client.recovery(managerId, action, options)} />}
       {state.snapshot?.context_usage && <div className="px-4 pt-1"><ContextMeter key={state.snapshot.conversation_id}
         usage={state.snapshot.context_usage} history={state.snapshot.context_history} /></div>}
       <ChatPanel active={expanded} autoScroll="follow" logLabel="EchoMind 对话记录" emptyText="可以继续提问或补充需求。"
@@ -211,7 +215,7 @@ function AgentChat({
         runningMode="send" interruptLabel="停止回复" historyPanelId={panel.id}
         onImmediateSend={allowImmediate ? sendImmediate : undefined} immediateDisabled={immediateDisabled}
         onSend={text => { void send(text); }} status={state.status} sending={busy}
-        disabled={busy} canInterrupt={state.status === 'running' && !busy}
+        disabled={busy} canInterrupt={state.status === 'running' && !busy && (!state.snapshot?.recovery || state.snapshot.recovery.phase === 'executing')}
         onInterrupt={() => { void interrupt(); }} />
     )}
   />;

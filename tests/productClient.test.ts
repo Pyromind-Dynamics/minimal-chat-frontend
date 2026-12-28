@@ -7,7 +7,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')},
     server: {middlewareMode: true, ws: false}, optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   try {
-    const {createProductClient} = await server.ssrLoadModule('/src/productClient.ts');
+    const {createProductClient, createEchoMindChatClient} = await server.ssrLoadModule('/src/productClient.ts');
     const client = createProductClient(ECHOMIND_CONVERSATIONS_PATH);
     assert.deepEqual(Object.keys(client).sort(), [
       'adoptDebugExecution',
@@ -62,6 +62,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'publicationPreflight',
       'publicationVersion',
       'publishProject',
+      'recovery',
       'reopenProject',
       'requestDashboardAuthoring',
       'requestGraphRepair',
@@ -93,6 +94,14 @@ test('workbench client exposes conversation, project, publication, and graph-run
       else Reflect.deleteProperty(globalThis, 'localStorage');
     });
     const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+    const chat = createEchoMindChatClient(ECHOMIND_CONVERSATIONS_PATH);
+    await chat.snapshot('manager', {});
+    assert.ok(fetch.mock.calls[0].arguments[1].signal instanceof AbortSignal);
+    const controller = new AbortController();
+    await chat.snapshot('manager', {}, controller.signal);
+    controller.abort();
+    assert.equal(fetch.mock.calls[1].arguments[1].signal.aborted, true);
+    fetch.mock.resetCalls();
     const edit = {draftId: 'draft/1'};
     await client.publicationHistory('project', {});
     await client.publicationHistory('project', {}, undefined, {includeRuns: false});

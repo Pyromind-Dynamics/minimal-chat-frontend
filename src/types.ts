@@ -456,6 +456,16 @@ export interface ContextSample extends ContextUsage {
 }
 
 export interface ConversationSnapshot {
+  recovery?: {
+    recovery_id: string;
+    revision: number;
+    attempt: number;
+    phase: string;
+    reason_code: string;
+    step: string;
+    next_retry_at: string | null;
+    actions: ('recheck' | 'stop')[];
+  } | null;
   train_recheck_run_id?: string | null;
   project_identity?: { project_id: string; name: string | null; cluster: string | null } | null;
   preparation?: import('./preparation').PreparationView | null;
