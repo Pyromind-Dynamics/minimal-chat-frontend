@@ -1,6 +1,7 @@
 import type { ChatEvent, ConversationSnapshot, MessageEvent } from './types';
 import { executionProgressLabel, type ExperimentExecution } from './experimentExecutions.ts';
 import { projectContinuationTaskId } from './preparation.ts';
+import { workflowPositions } from './workflowStatus.ts';
 import { observationsFor } from './toolActivityPresentation.ts';
 
 export const ECHOMIND_MESSAGE_PLACEHOLDER = '向 EchoMind 描述任务或补充需求…';
@@ -13,7 +14,11 @@ export function isImmediateMessage(event: ChatEvent): event is MessageEvent & { 
 }
 
 export function hasVisibleMessage(event: ChatEvent): event is MessageEvent {
-  return event.kind === 'MessageEvent' && event.llm_message.content.some(item => {
+  if (event.kind !== 'MessageEvent') return false;
+  // Cached snapshots from older runtimes may still carry workflow notices.
+  if (event.source === 'agent' && (event.id.startsWith('execution-notice:studio:')
+    || /^external-task:.+:(continuation|notice)$/.test(event.id))) return false;
+  return event.llm_message.content.some(item => {
     if (item.type === 'text') return item.text.trim().length > 0;
     if (item.type === 'image') return item.image_urls.length > 0;
     return item.image_url.url.length > 0;
@@ -51,13 +56,11 @@ export function publicChatEvents(events: ChatEvent[]): ChatEvent[] {
 export function preparationChatEvents(events: ChatEvent[], externalTasks: ExternalTask[] = []): ChatEvent[] {
   const initTasks = new Set(externalTasks.filter(task => task.correlation?.type === 'main'
     && task.correlation.task_kind === 'evaluation' && !task.correlation.execution).map(task => task.task_id));
-  const initNotices = new Set([...initTasks].map(task => `external-task:${task}:continuation`));
   return publicChatEvents(events.filter(event => {
     if (event.kind === 'MessageEvent' && (event.user_input_exchange?.length || event.preparation_reply)) return true;
-    if (event.kind === 'MessageEvent' && event.project_reply && !event.execution_notice && (
-      initNotices.has(event.id) || (event.task_id && initTasks.has(event.task_id)
-        && event.run_id?.startsWith(`callback:${event.task_id}:`))
-    )) return true;
+    if (event.kind === 'MessageEvent' && event.project_reply && !event.execution_notice
+      && event.task_id && initTasks.has(event.task_id)
+      && event.run_id?.startsWith(`callback:${event.task_id}:`)) return true;
     if (isImmediateMessage(event)) return false;
     if (event.task_id) {
       const callback = event.task_id.startsWith('preparation-evidence:') || event.task_id.startsWith('preparation-review:');
@@ -95,7 +98,8 @@ type MainAgentConversationEntry = { kind: 'conversation'; id: string; events: Ch
 
 type MainAgentEntry =
   | { kind: 'reply'; message: MainAgentMessage }
-  | { kind: 'tools'; id: string; run: string; events: ChatEvent[] }
+  | { kind: 'tools'; id: string; run: string; events: ChatEvent[]; submitted?: boolean }
+  | { kind: 'workflow'; task: ExternalTask }
   | MainAgentConversationEntry;
 
 export function mainAgentProjectEntries(
@@ -103,6 +107,7 @@ export function mainAgentProjectEntries(
   tools: ChatEvent[],
   replies: MainAgentMessage[],
   preparation?: { messages: ChatEvent[]; tools: ChatEvent[] },
+  workflows: ExternalTask[] = [],
 ): MainAgentEntry[] {
   const visibleReplies = new Map(replies.map(message => [message.id, message]));
   const keyFor = (event: ChatEvent) => 'id' in event && event.id ? event.id : event;
@@ -111,7 +116,17 @@ export function mainAgentProjectEntries(
   const actions = new Map(tools.flatMap(event => event.kind === 'ActionEvent' ? [[event.id, event] as const] : []));
   const observations = observationsFor(tools);
   const entries: MainAgentEntry[] = [];
-  for (const event of withRecoveredMessages(events)) {
+  const ordered = withRecoveredMessages(events);
+  const positions = workflowPositions(ordered, workflows);
+  const addWorkflows = (index: number) => {
+    const tasks = positions.get(index);
+    if (!tasks) return;
+    const previous = entries.at(-1);
+    if (previous?.kind === 'tools') previous.submitted = true;
+    for (const task of tasks) entries.push({ kind: 'workflow', task });
+  };
+  for (const [index, event] of ordered.entries()) {
+    addWorkflows(index);
     const key = keyFor(event);
     const conversation = conversationMessages.get(key);
     if (conversation) {
@@ -142,6 +157,7 @@ export function mainAgentProjectEntries(
       if (observation) group.events.push(observation);
     }
   }
+  addWorkflows(ordered.length);
   for (const tool of preparation?.tools ?? []) {
     if (tool.turn_id) turns.get(tool.turn_id)?.tools.push(tool);
   }
@@ -196,7 +212,7 @@ export function mainAgentToolbars(
       const observation = observations.get(action.id);
       const completed = observation && observation.observation.operation_status !== 'running';
       const belongsToActiveRun = active && (!run || action.run_id === run || (!action.run_id && task && action.task_id === task));
-      const destination = belongsToActiveRun && (!completed || (run && !laterReplies.matches(action))) ? current : archived;
+      const destination = belongsToActiveRun && (!completed || (run && !entry.submitted && !laterReplies.matches(action))) ? current : archived;
       destination.push(action);
       if (observation) destination?.push(observation);
     }

@@ -147,6 +147,16 @@ test('current stage workspace displays blocked artifact delivery without old con
     assert.match(html, /\/workspace\/val.jsonl/);
     assert.doesNotMatch(html, /仅重试报告|核对并绑定|后台工作队列/);
 
+    const pendingStage = renderToStaticMarkup(createElement(StageWorkspace, {snapshot: {
+      conversation_id: 'chat', timeline: [],
+      project: {project_id: 'project', plan: {goal: 'Train', edges: [],
+        stages: [{id: 'stage', name: 'Train', enabled: true}]}},
+      experiment_executions: [{...run, task_name: '训练并合并', platform_task_id: '4446'}],
+      external_tasks: [{task_id: '4446', kind: 'workflow_run', workflow_name: 'deeppcb-sft-plan4-a1', status: 'running'}],
+    }}));
+    assert.match(pendingStage, /训练并合并 · 等待平台结果.*Studio 任务 #4446/);
+    assert.doesNotMatch(pendingStage, /deeppcb-sft-plan4-a1|ID #4446|workflow-id/);
+
     // Main-agent tool events can carry the same Studio task ID as the stage execution.
     const train = {...run, task_name: '训练并合并', role_id: 'main', platform_task_id: '1320',
       state: 'succeeded', report_state: 'registering'};
@@ -352,20 +362,60 @@ test('Main Agent keeps current tools below sent progress and archives them after
     assert.ok(main);
     assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*PUBLIC_PROGRESS_SECOND.*PUBLIC_PROGRESS_THIRD.*正在运行命令…/);
     assert.equal(main.match(/data-tool-running-indicator/g)?.length, 1);
+    const header = (markup: string) => markup.match(/<header class="main-agent-header">(.*?)<\/header>/s)?.[1] ?? '';
+    assert.match(header(main), /Main Agent.*暂停 Agent/);
+    assert.doesNotMatch(header(main), /正在运行命令|正在调用工具|正在执行项目|execution-badge/);
     const toolGroups = main.match(/<details\b[^>]*>.*?<\/details>/g) ?? [];
     assert.equal(toolGroups.length, 2);
     for (const group of toolGroups) assert.doesNotMatch(group, /<details[^>]*\bopen\b/);
     assert.doesNotMatch(main, /工具返回|RUNNING_COMMAND|READ_COMMAND|RUNNING_LINE_[12]|READ_LINE_[12]/);
-    assert.doesNotMatch(html, /PRIVATE_MODEL_REASONING|Studio 任务 #|工具执行日志/);
+    assert.doesNotMatch(html, /PRIVATE_MODEL_REASONING|ID #|Studio 任务 #|工具执行日志/);
     assert.match(html, /调试与发布/);
+
+    const calling = render({...initialSnapshot, timeline: [operation('record_plan_task', 'running', 1)]});
+    assert.doesNotMatch(header(calling), /正在调用工具|execution-badge/);
+    assert.match(calling, /data-tool-running-indicator.*正在调用工具…/);
 
     const beforeTools = render({...initialSnapshot, timeline: []});
     assert.match(beforeTools, /role="status" aria-label="Main Agent 实时工具活动"[^>]*>.*data-tool-running-indicator.*title="正在执行项目…"/);
     assert.doesNotMatch(beforeTools, /暂无消息/);
+    assert.doesNotMatch(header(beforeTools), /正在执行项目|execution-badge/);
     const platformWait = {...initialSnapshot, timeline: [], status: 'waiting_for_external_task'};
-    assert.match(render({...platformWait, external_tasks: [{task_id: 'train', status: 'running'}]}),
-      /data-tool-running-indicator.*title="项目任务运行中…"/);
-    assert.doesNotMatch(render({...platformWait, external_tasks: [{task_id: 'train', status: 'pending'}]}), /data-tool-running-indicator/);
+    const workflow = {task_id: '3821', kind: 'workflow_run', workflow_name: '商品属性识别 SFT 训练', status: 'running',
+      submitted_at: '2026-12-29T02:00:02Z', updated_at: '2026-12-29T02:03:41Z'};
+    const waiting = render({...platformWait, external_tasks: [workflow]});
+    assert.match(waiting, /阶段工作台.*Main Agent 消息.*<header class="main-agent-header"><h2>Main Agent<\/h2>.*等待工作流结果.*<\/header>.*role="log".*workflow-status/s);
+    assert.match(waiting, /等待工作流结果.*暂停 Agent.*工作流.*商品属性识别 SFT 训练.*ID #3821.*运行中.*提交 .*更新于 /);
+    assert.doesNotMatch(waiting, /data-tool-running-indicator|项目任务运行中|Studio 任务/);
+    const paused = {...platformWait, automatic_turns_suspended: true, external_tasks: [
+      workflow, {task_id: '3822', status: 'pending'}, {task_id: 'old', status: 'failed'},
+      {task_id: 'hidden', status: 'running', kind: 'historical_experience'},
+    ]};
+    const separate = render(paused);
+    assert.match(separate, /已暂停.*继续执行.*ID #3821.*运行中.*ID #3822.*排队中/);
+    assert.match(separate, /ID #old.*失败/);
+    assert.doesNotMatch(separate, /#hidden|data-tool-running-indicator/);
+    assert.match(render({...initialSnapshot, external_tasks: [workflow]}), /ID #3821.*运行中.*data-tool-running-indicator.*正在运行命令/);
+    for (const [status, label] of [['succeeded', '已完成'], ['failed', '失败']]) {
+      const result = render({...initialSnapshot, external_tasks: [{...workflow, status}]});
+      assert.match(result, new RegExp('工作流.*ID #3821.*' + label + '.*正在运行命令'));
+    }
+    const failed = {...workflow, status: 'failed', error_summary: '训练资源不足'};
+    assert.match(render({...platformWait, external_tasks: [failed]}), /ID #3821.*失败.*训练资源不足/);
+    const submitted = render({...platformWait, external_tasks: [workflow], timeline: [
+      {...operation('submit_workflow', 'completed', 4), started_at: '2026-12-29T02:00:00Z', completed_at: '2026-12-29T02:00:02Z'},
+    ]});
+    assert.match(submitted, /提交工作流 1 次.*工具总耗时 2 s.*workflow-status/);
+    const card = submitted.match(/class="workflow-status"[^>]*>(.*?)<\/article>/s)?.[1];
+    assert.ok(card);
+    assert.match(card, /workflow-heading.*工作流.*商品属性识别 SFT 训练<\/span>.*ID #3821.*运行中.*提交 .*更新于 .*<\/div>/);
+    assert.deepEqual([...card.matchAll(/<time dateTime="([^"]+)"/gi)].map(match => match[1]),
+      [workflow.submitted_at, workflow.updated_at]);
+    assert.match(separate, /ID #3822.*排队中.*提交 —.*更新于 —/);
+    assert.match(card, /<span class="workflow-id">ID #3821<\/span>/);
+    assert.doesNotMatch(card, /href=|打开 Studio/);
+    assert.doesNotMatch(card, /<details|<summary|详情|所属阶段|收起/);
+    assert.doesNotMatch(submitted, /data-tool-running-indicator|本轮耗时/);
 
     const settledTools = initialSnapshot.timeline.map(item => item.item_id === 'terminal' ? {...item, status: 'failed'} : item);
     const streaming = render({...initialSnapshot, timeline: settledTools.map(item =>
