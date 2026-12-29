@@ -348,6 +348,38 @@ test('Main Agent hides cached runtime workflow notices but keeps the actual repl
   assert.deepEqual(publicChatEvents(events).map(event => event.id), ['real-reply']);
 });
 
+test('Prepare keeps the standalone Dataset review link on stream and reload without exposing other callbacks', () => {
+  const task_id = '819';
+  const run_id = 'callback:819:succeeded:run';
+  const text = '[打开标注项目](https://portal.example/label_studio/sso?target=/projects/42/data)';
+  const content = [{ type: 'text' as const, text }];
+  const initial = snapshot([
+    message('user', 1, 'user', 'turn'),
+    { ...message('internal', 2, 'assistant', run_id), task_id },
+    { ...message('other', 3, 'assistant', 'callback:820:succeeded:run'), task_id, project_reply: text },
+    { ...message('formal', 4, 'assistant', 'callback:821:succeeded:run'), task_id: '821', project_reply: text },
+    { ...message('child', 5, 'assistant', 'callback:822:succeeded:run'), task_id: '822', project_reply: text },
+  ], { through_seq: 5, external_tasks: [
+    { task_id, status: 'succeeded', correlation: { type: 'main', task_kind: 'data_preparation' } },
+    { task_id: '821', status: 'succeeded', correlation: { type: 'main', task_kind: 'data_preparation',
+      execution: { project_id: 'p', plan_sequence: 1, task_id: 'dataset' } } },
+    { task_id: '822', status: 'succeeded', correlation: { type: 'subagent', task_kind: 'data_preparation' } },
+  ] });
+  const frame = { schema_version: 1, conversation_id: 'session', task_id, run_id, occurred_at: '2026-12-03T09:23:44Z' };
+  const live = projectTimelineEvents(initial, [{ ...frame, seq: 6, event_id: 'link', type: 'message.delta',
+    payload: { role: 'assistant', message_id: 'reply', text, project_reply_delta: text } }]);
+  const completed = projectTimelineEvents(live, [{ ...frame, seq: 7, event_id: 'end', type: 'message.completed',
+    payload: { role: 'assistant', message_id: 'reply', content, project_reply: text } }]);
+  const loaded = snapshot([...initial.timeline, { ...message('reply', 6, 'assistant', run_id), task_id,
+    content, project_reply: text }], { external_tasks: initial.external_tasks });
+  for (const state of [live, completed, loaded]) {
+    const messages = preparationChatEvents(snapshotToChatEvents(state), state.external_tasks);
+    const turn = groupEchoMindTurns(messages, [], state).turns[0];
+    assert.deepEqual(turn.messages.map(event => event.id), ['user', 'reply']);
+    assert.deepEqual(turn.messages[1].llm_message.content, content);
+  }
+});
+
 test('a user follow-up received inside a preparation callback owns its tool failure and final explanation', () => {
   const task_id = 'preparation-evidence:baseline';
   const turn_id = 'follow-up';

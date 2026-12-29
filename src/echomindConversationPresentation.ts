@@ -54,12 +54,13 @@ export function publicChatEvents(events: ChatEvent[]): ChatEvent[] {
 }
 
 export function preparationChatEvents(events: ChatEvent[], externalTasks: ExternalTask[] = []): ChatEvent[] {
-  const initTasks = new Set(externalTasks.filter(task => task.correlation?.type === 'main'
-    && task.correlation.task_kind === 'evaluation' && !task.correlation.execution).map(task => task.task_id));
+  const preparationTasks = new Set(externalTasks.filter(({ correlation }) => correlation?.type === 'main'
+    && !correlation.execution && (correlation.task_kind === 'evaluation' || correlation.task_kind === 'data_preparation'))
+    .map(task => task.task_id));
   return publicChatEvents(events.filter(event => {
     if (event.kind === 'MessageEvent' && (event.user_input_exchange?.length || event.preparation_reply)) return true;
     if (event.kind === 'MessageEvent' && event.project_reply && !event.execution_notice
-      && event.task_id && initTasks.has(event.task_id)
+      && event.task_id && preparationTasks.has(event.task_id)
       && event.run_id?.startsWith(`callback:${event.task_id}:`)) return true;
     if (isImmediateMessage(event)) return false;
     if (event.task_id) {
