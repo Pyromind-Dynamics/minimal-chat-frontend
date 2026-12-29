@@ -1,3 +1,4 @@
+import { workflowReceiptId } from './workflowStatus.ts';
 import { observationsFor } from './toolActivityPresentation.ts';
 import type { ChatEvent, ConversationSnapshot, ObservationEvent } from './types';
 
@@ -52,9 +53,14 @@ export function turnClock(snapshot: ConversationSnapshot | null) {
   const active = !snapshot?.capabilities.read_only && !snapshot?.automatic_turns_suspended;
   // Guidance starts a new turn without changing the run. Stop the earlier
   // clock only after that user message has actually been accepted.
+  const submissionRuns = new Map<string, string>();
   const previous = new Map<string, string>();
   const nextStart = new Map<string, number>();
   for (const item of snapshot?.timeline ?? []) {
+    if (item.kind === 'operation' && item.run_id && item.status === 'completed') {
+      const taskId = workflowReceiptId(item.name, item.details);
+      if (taskId) submissionRuns.set(taskId, item.run_id);
+    }
     if (item.kind !== 'message' || item.role !== 'user' || item.status !== 'completed'
         || !item.run_id || !item.started_at) continue;
     const at = Date.parse(item.started_at);
@@ -69,7 +75,8 @@ export function turnClock(snapshot: ConversationSnapshot | null) {
   const waiting = new Set<string>();
   const receipts = new Map<string, number>();
   for (const task of snapshot?.external_tasks ?? []) {
-    const id = task.run_id;
+    // Direct workflow submissions can use the request ID as their platform run ID.
+    const id = task.run_id && runs[task.run_id] ? task.run_id : submissionRuns.get(task.task_id);
     if (!id || !runs[id] || task.correlation?.type === 'subagent' || task.graph_run_id ||
         task.kind === 'historical_experience' || task.kind === 'graph_await') continue;
     if (task.status === 'running' || task.status === 'pending') waiting.add(id);

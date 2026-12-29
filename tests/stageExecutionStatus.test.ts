@@ -406,6 +406,20 @@ test('Main Agent keeps current tools below sent progress and archives them after
       {...operation('submit_workflow', 'completed', 4), started_at: '2026-12-29T02:00:00Z', completed_at: '2026-12-29T02:00:02Z'},
     ]});
     assert.match(submitted, /提交工作流 1 次.*工具总耗时 2 s.*workflow-status/);
+    // Legacy snapshots without a turn clock still show the known tool interval.
+    const timed = {
+      ...platformWait, status: 'idle', active_run_id: null,
+      run_timings: {'main-run': {started_at: '2026-12-29T01:59:55Z', completed_at: '2026-12-29T02:00:05Z'}},
+    };
+    for (const name of ['submit_workflow', 'terminal']) {
+      const complete = render({...timed,
+        external_tasks: [{...workflow, run_id: name === 'terminal' ? 'main-run' : 'request-id', status: 'succeeded'}],
+        timeline: [{...operation(name, 'completed', 4), started_at: '2026-12-29T02:00:00Z',
+          completed_at: '2026-12-29T02:00:02Z', details: name === 'terminal' ? null : {task_id: '3821'}}],
+      });
+      assert.match(complete, /本轮耗时 3 m 46 s.*workflow-status.*ID #3821.*已完成/);
+      assert.doesNotMatch(complete, /工具总耗时 2 s|data-tool-running-indicator/);
+    }
     const card = submitted.match(/class="workflow-status"[^>]*>(.*?)<\/article>/s)?.[1];
     assert.ok(card);
     assert.match(card, /workflow-heading.*工作流.*商品属性识别 SFT 训练<\/span>.*ID #3821.*运行中.*提交 .*更新于 .*<\/div>/);

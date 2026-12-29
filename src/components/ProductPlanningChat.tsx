@@ -14,7 +14,7 @@ import type {
   EchoMindChatClient,
   ProductClient,
 } from '../productClient';
-import type { ChatEvent, ConversationSnapshot, ConversationSummary, ProductEvent, SubagentActivity } from '../types';
+import type { ConversationSnapshot, ConversationSummary, ProductEvent, SubagentActivity } from '../types';
 import type { ProjectSummary } from '../echomindContract';
 import { conversationActivityAt, latestActivityAt, newestActivityFirst, conversationToRestore } from '../echomindNavigation';
 import {
@@ -870,11 +870,6 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     mainAgentToolbars(projectEntries, state.snapshot, state.status), [projectEntries, state.snapshot, state.status]);
   const projectWorkingText = conversationWorking ? '正在执行项目…' : undefined;
   const timing = useMemo(() => turnClock(state.snapshot), [state.snapshot]);
-  // Submission groups use tool intervals. The turn clock also includes the platform wait.
-  const workflowRuns = useMemo(() => new Set(workflows.flatMap(task => task.run_id ? [task.run_id] : [])), [workflows]);
-  const toolTiming = (events: ChatEvent[], run?: string | null, live = false) =>
-    events.some(e => e.kind === 'ActionEvent' && (e.tool_call.name === 'submit_workflow' || (e.run_id && workflowRuns.has(e.run_id))))
-      ? undefined : timing(events, run, live);
   const liveProjectActivity = liveToolActivity(summarizeToolActivity(liveProjectTools), projectWorkingText);
 
   const archivedExecution = useMemo(() => {
@@ -1200,11 +1195,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                       events={[entry.message]} requestOptions={options} />;
                     const activity = summarizeToolActivity(entry.events);
                     return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                      timing={entry.submitted ? undefined : toolTiming(entry.events, entry.run)} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
+                      timing={timing(entry.events, entry.run) ?? undefined} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
                   })}
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} running={liveProjectActivity.running}
-                    timing={toolTiming(liveProjectTools, snapshot?.active_run_id, true)} events={liveProjectTools} options={options} />}
+                    timing={timing(liveProjectTools, snapshot?.active_run_id, true) ?? undefined} events={liveProjectTools} options={options} />}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;

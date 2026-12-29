@@ -27,6 +27,13 @@ export function visibleWorkflows(snapshot: ConversationSnapshot | null) {
 
 export type WorkflowTask = NonNullable<ConversationSnapshot['external_tasks']>[number];
 
+export function workflowReceiptId(name: string, details: unknown): string | undefined {
+  if (!['submit_workflow', 'df_submit_evaluation', 'df_submit_pipeline'].includes(name)
+      || !details || typeof details !== 'object' || !('task_id' in details)) return;
+  const id = details.task_id;
+  return typeof id === 'string' || typeof id === 'number' ? String(id) : undefined;
+}
+
 // Direct tool calls carry an exact Studio receipt. SDK submissions run in a
 // terminal and can be registered after it returns, before the next reply.
 export function workflowPositions(events: ChatEvent[], tasks: WorkflowTask[]) {
@@ -41,11 +48,8 @@ export function workflowPositions(events: ChatEvent[], tasks: WorkflowTask[]) {
     if (Number.isFinite(at)) times.push({ at, index: i });
     if (event.kind !== 'ActionEvent') return;
     if (event.run_id) runs.set(event.run_id, i + 1);
-    const details = event.details;
-    if (['submit_workflow', 'df_submit_evaluation', 'df_submit_pipeline'].includes(event.tool_call.name)
-        && details && typeof details === 'object' && 'task_id' in details) {
-      receipts.set(String(details.task_id), i + 1);
-    }
+    const taskId = workflowReceiptId(event.tool_call.name, event.details);
+    if (taskId) receipts.set(taskId, i + 1);
   });
   for (const task of tasks) {
     const submitted = Date.parse(task.submitted_at ?? '');
