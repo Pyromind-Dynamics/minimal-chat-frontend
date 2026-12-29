@@ -417,7 +417,7 @@ test('Main Agent keeps current tools below sent progress and archives them after
         timeline: [{...operation(name, 'completed', 4), started_at: '2026-12-29T02:00:00Z',
           completed_at: '2026-12-29T02:00:02Z', details: name === 'terminal' ? null : {task_id: '3821'}}],
       });
-      assert.match(complete, /本轮耗时 3 m 46 s.*workflow-status.*ID #3821.*已完成/);
+      assert.match(complete, /本轮耗时 7 s.*workflow-status.*ID #3821.*已完成/);
       assert.doesNotMatch(complete, /工具总耗时 2 s|data-tool-running-indicator/);
     }
     const card = submitted.match(/class="workflow-status"[^>]*>(.*?)<\/article>/s)?.[1];

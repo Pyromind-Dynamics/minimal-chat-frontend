@@ -46,20 +46,33 @@ export function formatDuration(ms: number | null): string {
   return (hours ? `${hours} h ` : '') + `${minutes} m ${seconds % 60} s`;
 }
 
-// An execution may have several tool groups, or none. The run clock is
-// independent of calls and remains open while waiting for user input.
+// Keep only the portions of this turn outside the union of its workflow windows.
+function conversationIntervals(start: number, end: number | null, workflows: ToolInterval[]): ToolInterval[] {
+  const parts: ToolInterval[] = [];
+  const limit = end ?? Infinity;
+  let cursor = start;
+  for (const job of workflows.sort((a, b) => a.start - b.start)) {
+    if (job.start >= limit) break;
+    if (job.start > cursor) parts.push({start: cursor, end: job.start});
+    cursor = Math.max(cursor, job.end ?? Infinity);
+    if (cursor >= limit) break;
+  }
+  if (cursor < limit) parts.push({start: cursor, end});
+  return parts.length ? parts : [{start, end: start}];
+}
+
 export function turnClock(snapshot: ConversationSnapshot | null) {
   const runs = snapshot?.run_timings ?? {};
   const active = !snapshot?.capabilities.read_only && !snapshot?.automatic_turns_suspended;
   // Guidance starts a new turn without changing the run. Stop the earlier
   // clock only after that user message has actually been accepted.
-  const submissionRuns = new Map<string, string>();
+  const submissions = new Map<string, {run: string; at: number}>();
   const previous = new Map<string, string>();
   const nextStart = new Map<string, number>();
   for (const item of snapshot?.timeline ?? []) {
     if (item.kind === 'operation' && item.run_id && item.status === 'completed') {
       const taskId = workflowReceiptId(item.name, item.details);
-      if (taskId) submissionRuns.set(taskId, item.run_id);
+      if (taskId) submissions.set(taskId, {run: item.run_id, at: Date.parse(item.completed_at ?? '')});
     }
     if (item.kind !== 'message' || item.role !== 'user' || item.status !== 'completed'
         || !item.run_id || !item.started_at) continue;
@@ -69,28 +82,27 @@ export function turnClock(snapshot: ConversationSnapshot | null) {
     if (prior) nextStart.set(prior, at);
     previous.set(item.run_id, item.item_id);
   }
-  // A platform job can stay in the foreground after the submitting model
-  // goes idle. Preserve that wait when its receipt arrives. A callback can
-  // have its own run and is timed separately unless grouped with this turn.
-  const waiting = new Set<string>();
-  const receipts = new Map<string, number>();
+  const workflows = new Map<string, ToolInterval[]>();
   for (const task of snapshot?.external_tasks ?? []) {
-    // Direct workflow submissions can use the request ID as their platform run ID.
-    const id = task.run_id && runs[task.run_id] ? task.run_id : submissionRuns.get(task.task_id);
-    if (!id || !runs[id] || task.correlation?.type === 'subagent' || task.graph_run_id ||
-        task.kind === 'historical_experience' || task.kind === 'graph_await') continue;
-    if (task.status === 'running' || task.status === 'pending') waiting.add(id);
-    else if (task.updated_at && task.status !== 'waiting') {
-      const at = Date.parse(task.updated_at);
-      if (Number.isFinite(at)) receipts.set(id, Math.max(receipts.get(id) ?? -Infinity, at));
-    }
+    if (task.correlation?.type === 'subagent' ||
+        ['historical_experience', 'echomind_debug_repair', 'echomind_resource_repair'].includes(task.kind ?? '')) continue;
+    const receipt = submissions.get(task.task_id);
+    const id = task.run_id && runs[task.run_id] ? task.run_id : receipt?.run;
+    if (!id) continue;
+    const submitted = Date.parse(task.submitted_at ?? '');
+    const start = Number.isFinite(submitted) ? submitted : receipt?.at;
+    if (start === undefined || !Number.isFinite(start)) continue;
+    const end = ['pending', 'running', 'waiting'].includes(task.status) ? null : Date.parse(task.updated_at ?? '');
+    if (end !== null && (!Number.isFinite(end) || end < start)) continue;
+    const windows = workflows.get(id) ?? [];
+    windows.push({start, end});
+    workflows.set(id, windows);
   }
   const status = snapshot?.status;
   const foreground = snapshot?.active_run_id
-    ?? (status === 'waiting_for_external_task' ? [...waiting].at(-1) : undefined)
     ?? (status === 'waiting_for_input' ? snapshot?.pending_inputs?.[0]?.run_id : undefined)
     ?? (status === 'waiting_for_confirmation' ? Object.keys(runs).findLast(id => !runs[id].completed_at) : undefined);
-  return (events: ChatEvent[], fallback?: string | null, live = false): ToolInterval | null => {
+  return (events: ChatEvent[], fallback?: string | null, live = false): ToolInterval[] | null => {
     const user = events.find(e => e.kind === 'MessageEvent' && e.llm_message.role === 'user');
     const ids = new Set<string>();
     for (const event of events) {
@@ -103,18 +115,17 @@ export function turnClock(snapshot: ConversationSnapshot | null) {
     const starts = times.map(t => Date.parse(t.started_at)).filter(Number.isFinite);
     const start = Number.isFinite(userStart) ? userStart : Math.min(...starts);
     if (!Number.isFinite(start)) return null;
+    const windows = [...ids].flatMap(id => workflows.get(id) ?? []);
     const next = user?.kind === 'MessageEvent' ? nextStart.get(user.id) : undefined;
-    if (next !== undefined && next >= start) return { start, end: next };
+    if (next !== undefined && next >= start) return conversationIntervals(start, next, windows);
     if (active && ((foreground && ids.has(foreground)) || (live && !foreground))
-        && ['running', 'waiting_for_confirmation', 'waiting_for_input', 'waiting_for_external_task'].includes(snapshot?.status ?? '')) {
-      return { start, end: null };
+        && ['running', 'waiting_for_confirmation', 'waiting_for_input'].includes(status ?? '')) {
+      return conversationIntervals(start, null, windows);
     }
     const ends = times.flatMap(t => t.completed_at ? [Date.parse(t.completed_at)] : []);
-    for (const id of ids) {
-      const receipt = receipts.get(id);
-      if (receipt !== undefined && runs[id]?.completed_at) ends.push(receipt);
-    }
     const end = Math.max(...ends);
-    return end >= start ? { start, end } : null;
+    if (end >= start) return conversationIntervals(start, end, windows);
+    if (windows.some(job => job.end === null)) return conversationIntervals(start, null, windows);
+    return null;
   };
 }

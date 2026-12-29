@@ -60,7 +60,7 @@ export function EchoMindConversationTimeline({
 
 function TurnExecution({ turn, options, onOpenConfirmation, workingText, timing }: {
   turn: EchoMindTurn;
-  timing: ToolInterval | null;
+  timing: ToolInterval[] | null;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
   workingText?: string;

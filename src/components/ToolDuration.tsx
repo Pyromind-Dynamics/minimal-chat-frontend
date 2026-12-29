@@ -30,7 +30,7 @@ export function ToolDuration({ intervals, group = false, turn = false, agent = f
   const value = formatDuration(duration);
   return <span className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-normal tabular-nums text-slate-500"
     aria-label={`${label} ${value}`}
-    title={duration === null ? '缺少完整的起止时间' : turn ? '本轮从开始到结束的实际用时，包含模型生成、工具执行和等待' : agent ? label : group ? '工具总耗时，重叠区间只计一次' : label}>
+    title={duration === null ? '缺少完整的起止时间' : turn ? '本轮对话耗时，已扣除工作流从提交到结束的时间' : agent ? label : group ? '工具总耗时，重叠区间只计一次' : label}>
     {group && <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none"
       stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
       <circle cx="8" cy="8" r="6.25" /><path d="M8 4.5V8l2.5 1.5" />
