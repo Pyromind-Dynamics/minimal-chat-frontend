@@ -436,8 +436,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const onEvent = useCallback((event: ProductEvent) => {
     if (event.conversation_id !== activeId.current) return;
     if (event.type === 'message.started' || event.type === 'message.delta' || event.type === 'message.completed') {
-      if (typeof event.payload.message_id !== 'string') return;
-      dispatch({ type: 'APPLY_MESSAGE_EVENTS', events: [event] });
+      if (typeof event.payload.message_id === 'string') {
+        dispatch({ type: 'APPLY_MESSAGE_EVENTS', events: [event] });
+      }
+      // A redacted completion still advances the snapshot's context measurements.
       if (event.type !== 'message.completed') return;
     }
     if (isProject && event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
