@@ -563,7 +563,7 @@ test('preparation and its following training plan stay in one round with separat
       history: researchRounds(revised.project, revised.experiment_executions).history,
       activeSequence: 7, selectedSequence: 3, onClose() {},
     }));
-    assert.match(revisions, /计划 V5.*计划 V4.*value="3" selected="">计划 V3.*当前生效 V7/);
+    assert.match(revisions, /计划 V5 · 已替换.*计划 V4.*value="3" selected="">计划 V3.*当前生效 V7/);
     assert.doesNotMatch(revisions, /计划 V6|删除本轮数据/);
   } finally {await server.close();}
 });

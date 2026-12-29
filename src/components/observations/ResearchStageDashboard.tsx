@@ -9,7 +9,8 @@ import { researchSelection } from '../../dashboardSelection';
 import { SelectedModel } from '../RegisteredReportContent';
 import { StageDashboardSlot } from './StageDashboardFrame';
 
-export function ResearchStageDashboard({node, bindings, reports, currentReport, checkpoint, client, projectId, options, visible, children, onDeliveryRetry, onRequestDashboard, dashboardDisabledReason, authoringJobs, revision}: {
+export function ResearchStageDashboard({node, bindings, reports, currentReport, checkpoint, client, projectId, options, visible, children, onDeliveryRetry, onRequestDashboard, dashboardDisabledReason, authoringJobs, revision, historicalDatasetRuns}: {
+  historicalDatasetRuns?: string[];
   node: ObservationNode; bindings: RunBinding[]; reports: StageAnalysis[]; currentReport?: StageAnalysis;
   checkpoint?: ReturnType<typeof registeredCheckpointSelection>;
   client: ProductClient; projectId: string; options: RequestOptions; visible: boolean; children: ReactNode;
@@ -19,7 +20,8 @@ export function ResearchStageDashboard({node, bindings, reports, currentReport, 
   authoringJobs?: Record<string, DashboardAuthoringJob>;
 }) {
   const [choice, setChoice] = useState('');
-  const {query, choices, selected} = researchSelection(node, bindings, reports, currentReport, choice);
+  const {query, choices, selected} = researchSelection(node, bindings, reports, currentReport, choice, historicalDatasetRuns);
+  if (!query) return <>{children}<p className="rsi-detail-help">无法唯一确定历史执行，已保留本轮记录。</p></>;
   const currentSelection = query.run_id ? node.current_run_ids.includes(query.run_id)
     : query.report_version_id ? !!node.report_version_ids?.includes(query.report_version_id)
     : query.analysis_job_id ? query.analysis_job_id === currentReport?.job_id : true;

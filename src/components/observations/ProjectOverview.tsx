@@ -8,9 +8,9 @@ import { dashboardQueryString, type DashboardAuthoringJob, type DashboardQuery }
 import type { CheckpointProgress, ObservationNode, ObservationOverview } from '../../observationsContract';
 import type { ProductClient } from '../../productClient';
 import type { ConversationSnapshot } from '../../types';
-import { projectAtRound, projectPlanRounds, rewardApprovals } from '../../preparation';
+import { inheritedDatasetPlans, projectAtRound, projectPlanRounds, rewardApprovals } from '../../preparation';
 import { executionProgressLabel } from '../../experimentExecutions';
-import { useObservationReport, useProjectObservations } from '../../hooks/useProjectObservations';
+import { useObservationReport, useProjectObservationPlans, useProjectObservations } from '../../hooks/useProjectObservations';
 import {
   checkpointDuration,
   checkpointExecutionParts,
@@ -271,16 +271,20 @@ function ProductionPanels({lineage, visible, expanded, setOpen, toggle, children
 
 function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot, workspaceRoundId, roundId, onRoundChange, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs }: Props & {visible: boolean; authoringJobs: Record<string, DashboardAuthoringJob>}) {
   const [localRoundId, setLocalRoundId] = useState('');
-  const rounds = sourceSnapshot?.project ? projectPlanRounds(sourceSnapshot.project) : [];
+  const rounds = sourceSnapshot?.project ? projectPlanRounds(sourceSnapshot.project, sourceSnapshot.experiment_executions ?? []) : [];
   const round = rounds.find(item => item.id === (workspaceRoundId ?? roundId ?? localRoundId)) ?? rounds.at(-1);
   const planSequence = round?.planSequence;
   const stageIds = round ? new Set(round.stageIds) : undefined;
-  const prep = round?.preparation;
-  const prior = useProjectObservations(client, projectId, options, '', prep?.planSequence, !!prep?.stageIds.length);
+  const inherited = inheritedDatasetPlans(round);
+  const prior = useProjectObservationPlans(client, projectId, options, inherited.map(plan => plan.planSequence));
   const snapshot = sourceSnapshot?.project ? {...sourceSnapshot, project: projectAtRound(sourceSnapshot.project, planSequence)} : sourceSnapshot;
   const { overview, error, refresh } = useProjectObservations(client, projectId, options, observationEvidenceVersion(snapshot, projectId), planSequence);
+  const sources = [
+    ...prior.map((result, index) => ({...result, ids: new Set(inherited[index].stageIds)})),
+    {overview, ids: stageIds, refresh},
+  ];
   const currentNodes = overview?.nodes.filter(node => !stageIds || stageIds.has(node.id));
-  const directTraining = !prep && isDirectTrainingGraph(currentNodes);
+  const directTraining = !inherited.length && isDirectTrainingGraph(currentNodes);
   return <div className="rsi-toolbar project-observations">
     {workspaceRoundId !== undefined && round && <div className="rsi-phase-row"><span>训练轮次</span><strong>{round.name}</strong></div>}
     {workspaceRoundId === undefined && rounds.length > 1 && <label className="observation-field">查看轮次
@@ -289,15 +293,11 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
       </select>
     </label>}
     <div className="rsi-phase-row"><span>Project phase</span><strong>{currentNodes ? projectPhase(currentNodes) : '—'}</strong></div>
-    <ModuleGrid notice={(error || (prep && prior.error)) && <p role="alert" className="observation-error">Unable to load project observations</p>}>
+    <ModuleGrid notice={(error || prior.some(plan => plan.error)) && <p role="alert" className="observation-error">Unable to load project observations</p>}>
       {(module, expanded, toggle) => {
         if (directTraining && module.id === 'dataset') return null;
         const historical = snapshot?.project?.plan_sequence !== sourceSnapshot?.project?.plan_sequence;
         const baseline = module.id === 'baseline' ? projectBaseline(snapshot, projectId, client, options, historical) : undefined;
-        const sources = [
-          {overview: prior.overview, ids: new Set(prep?.stageIds), refresh: prior.refresh},
-          {overview, ids: stageIds, refresh},
-        ];
         const stages = sources.flatMap(({overview, ids, refresh}) => overview ? overview.nodes
           .filter(stage => stage.type === module.stageType && stage.business_status !== 'superseded' && (!ids || ids.has(stage.id)))
           .map(stage => ({stage, overview, refresh})) : []);
@@ -309,7 +309,12 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
             stage.current_run_ids.length === report.run_ids.length && report.run_ids.every(runId => stage.current_run_ids.includes(runId)));
           const revision = JSON.stringify([overview.plan_sequence, overview.config_version, stage.business_status, stage.report_version_ids, currentReport?.status]);
           const checkpoint = registeredCheckpointSelection(sourceSnapshot, overview, stage);
-          return { stage, status, bindings, reports, currentReport, overview, refresh, revision, checkpoint };
+          const historicalDataset = stage.type === 'dataset' && sourceSnapshot?.project?.plan_sequence != null &&
+            overview.plan_sequence !== sourceSnapshot.project.plan_sequence;
+          const historicalDatasetRuns = historicalDataset ? (stage.current_run_ids.length ? stage.current_run_ids :
+            (sourceSnapshot?.experiment_executions ?? []).filter(run => run.project_id === overview.project_id &&
+              run.plan_sequence === overview.plan_sequence && run.stage_id === stage.id && run.role_id === 'main').map(run => run.run_id)) : undefined;
+          return { stage, status, bindings, reports, currentReport, overview, refresh, revision, checkpoint, historicalDatasetRuns };
         });
         const selection = overview && baselineSelection(baseline?.run, historical, details.length > 0);
         const detail = details.length === 1 ? details[0] : undefined;
@@ -328,7 +333,7 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
           keyMetric = <><strong>{progress.label}</strong>{progress.detail && <small>{progress.detail}</small>}</>;
         } else if (module.id === 'dataset' && stages.length) {
           const completed = details.filter(item => observationBusinessStatus(item.status) === 'completed').length;
-          keyMetric = prep && stages.length > 1 ? <strong>{completed}/{stages.length} 已完成</strong>
+          keyMetric = inherited.length && stages.length > 1 ? <strong>{completed}/{stages.length} 已完成</strong>
             : <strong>{stages.length} {stages.length === 1 ? 'node' : 'nodes'}</strong>;
         } else if (module.id === 'train' && runCount) {
           keyMetric = <strong>{runCount} {runCount === 1 ? 'run' : 'runs'}</strong>;
@@ -349,10 +354,11 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
             onRequestDashboard={onRequestDashboard && (direction => onRequestDashboard(selection.query, direction))}
           ><BaselineDetails {...baseline} /></StageDashboardSlot> : undefined}
           onIntent={visible && detail && ['baseline', 'dataset', 'train', 'eval'].includes(module.id) ? () => {
-            const {query} = researchSelection(detail.stage, detail.bindings, detail.reports, detail.currentReport);
+            const {query} = researchSelection(detail.stage, detail.bindings, detail.reports, detail.currentReport, '', detail.historicalDatasetRuns);
+            if (!query) return;
             void loadDashboard({client, projectId, query, options, revision: detail.revision}).catch(() => {});
           } : undefined}>
-          {expanded && (details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport, overview, refresh, revision, checkpoint }, index) => {
+          {expanded && (details.length && overview ? details.map(({ stage, status, bindings, reports, currentReport, overview, refresh, revision, checkpoint, historicalDatasetRuns }, index) => {
             const panel = overview.config.panels.find(item => item.project_node_id === stage.id);
             const sections = observationSections(overview.config, stage.id, stage.type, module.label, stageSubjects[module.id]);
             return <StageDetails key={`${overview.plan_sequence}:${stage.id}`}
@@ -364,7 +370,7 @@ function ProjectObservationContent({ client, projectId, snapshot: sourceSnapshot
                 <p key={reason} className="observation-error" role="alert">
                   <strong>评测提交受阻</strong>{steps.length > 0 && ` · Checkpoint ${steps.join('、')}`}<br />{reason}
                 </p>)}
-              <ResearchStageDashboard node={stage} revision={revision} {...{bindings, reports, currentReport, checkpoint, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
+              <ResearchStageDashboard node={stage} revision={revision} historicalDatasetRuns={historicalDatasetRuns} {...{bindings, reports, currentReport, checkpoint, client, projectId, options, visible, onRequestDashboard, dashboardDisabledReason, authoringJobs}}
                 onDeliveryRetry={refresh}>
               {sections.map(section => <ObservationFormSection key={`${section.id}:${section.selection}`}
                 section={section} node={stage} status={status} reports={reports} currentReport={currentReport}

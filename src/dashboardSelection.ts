@@ -13,7 +13,7 @@ export function baselineSelection(run: PreparationBaseline | undefined, historic
   };
 }
 
-export function researchSelection(node: ObservationNode, bindings: RunBinding[], reports: StageAnalysis[], currentReport?: StageAnalysis, choice = '') {
+export function researchSelection(node: ObservationNode, bindings: RunBinding[], reports: StageAnalysis[], currentReport?: StageAnalysis, choice = '', historicalDatasetRuns?: string[]) {
   const runs = Array.from(new Map(bindings.map(binding => [binding.run_id, binding])).values());
   const reportIds = [...new Set([...(node.report_version_ids ?? []), ...(node.historical_report_version_ids ?? [])])];
   const choices = [
@@ -26,7 +26,12 @@ export function researchSelection(node: ObservationNode, bindings: RunBinding[],
     : currentReport?.status === 'ready' ? `analysis:${currentReport.job_id}`
     : reportIds[0] ? `report:${reportIds[0]}` : choices[0]?.value ?? '';
   const selected = choices.find(item => item.value === (choice || preferred)) ?? choices.find(item => item.value === preferred);
-  const query: DashboardQuery = {project_node_id:node.id, ...selected?.query};
+  // A node-only request resolves to the active plan, even in a historical panel.
+  if (!selected && historicalDatasetRuns && historicalDatasetRuns.length !== 1) {
+    return {query: undefined, choices, selected};
+  }
+  const query: DashboardQuery = {project_node_id: node.id, ...selected?.query};
+  if (!selected && historicalDatasetRuns) query.run_id = historicalDatasetRuns[0];
   return {query, choices, selected};
 }
 

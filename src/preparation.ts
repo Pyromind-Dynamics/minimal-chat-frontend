@@ -88,16 +88,55 @@ export interface ProjectRoundPlan { planSequence: number; stageIds: string[] }
 export interface ProjectRound {
   id: string; name: string; planSequence?: number; stageIds: string[];
   preparation?: ProjectRoundPlan;
+  revisedDatasets?: ProjectRoundPlan[];
 }
-export function projectPlanRounds(project: ProjectView): ProjectRound[] {
+
+export function inheritedDatasetPlans(round?: ProjectRound): ProjectRoundPlan[] {
+  const sources = [...(round?.revisedDatasets ?? [])];
+  if (round?.preparation) sources.push(round.preparation);
+  return sources.filter(source => source.stageIds.length).sort((a, b) => a.planSequence - b.planSequence);
+}
+
+function completedDatasets(projectId: string, revision: ProjectPlanRevision, round: ProjectRound,
+  executions: ExperimentExecution[]): string[] {
+  const superseded = new Set(revision.plan_extensions?.filter(ext => ext.approved !== false)
+    .flatMap(ext => ext.supersedes_task_ids ?? []));
+  return revision.plan.stages.filter(stage => {
+    if (stage.kind !== 'dataset' || !stage.enabled || stage.placeholder || !round.stageIds.includes(stage.id)) return false;
+    const latest = new Map<string, ExperimentExecution>();
+    for (const run of executions) {
+      if (run.project_id !== projectId || run.plan_sequence !== revision.plan_sequence || run.stage_id !== stage.id) continue;
+      const previous = latest.get(run.task_id);
+      if (!previous || (run.plan_attempt ?? 1) >= (previous.plan_attempt ?? 1)) latest.set(run.task_id, run);
+    }
+    const tasks = revision.plan.tasks?.filter(task => task.stage_id === stage.id) ?? [];
+    const ids = tasks.length ? tasks.filter(task => task.kind !== 'analysis').map(task => task.id) : [...latest.keys()];
+    const required = ids.filter(id => !superseded.has(id));
+    return required.length > 0 && required.every(id => {
+      const state = latest.get(id)?.state;
+      return state === 'succeeded' || state === 'reported';
+    });
+  }).map(stage => stage.id);
+}
+
+export function projectPlanRounds(project: ProjectView, executions: ExperimentExecution[] = []): ProjectRound[] {
   const history = project.plan_history ?? [];
   const rounds: ProjectRound[] = [];
+  // A revision replaces the last round of its predecessor, not earlier legacy rounds.
+  // Carry completed work through consecutive edits until the first surviving round.
+  const carried: ProjectRoundPlan[] = [];
+  function inheritDatasets(round?: ProjectRound) {
+    if (round && carried.length) round.revisedDatasets = carried.splice(0);
+  }
   for (const revision of history) {
     const historical = projectPlanRounds({...project, ...revision,
       plan_extensions: revision.plan_extensions ?? [], plan_history: []});
-    // A legacy definition may contain several rounds. Only its last one
-    // is replaced. Keep the original deferred Dataset available for inheritance.
-    if (revision.replaced_in_round) historical.pop();
+    const replaced = revision.replaced_in_round ? historical.pop() : undefined;
+    inheritDatasets(historical[0]);
+    if (replaced) {
+      const stageIds = completedDatasets(project.project_id, revision, replaced, executions);
+      if (stageIds.length) carried.push({planSequence: revision.plan_sequence, stageIds});
+    }
     for (const round of historical) {
       rounds.push({...round,
         id: round.id === 'initial' ? `plan-${revision.plan_sequence}` : `plan-${revision.plan_sequence}:${round.id}`,
@@ -135,6 +174,7 @@ export function projectPlanRounds(project: ProjectView): ProjectRound[] {
     }
     (round ?? currentRounds.at(-1)!).stageIds.push(...stages.map(stage => stage.id));
   }
+  inheritDatasets(currentRounds[0]);
   const grouped: ProjectRound[] = [];
   const stagesFor = (round: ProjectRound) => projectAtRound(project, round.planSequence).plan.stages
     .filter(stage => round.stageIds.includes(stage.id));
@@ -149,6 +189,7 @@ export function projectPlanRounds(project: ProjectView): ProjectRound[] {
     if (continuesPreparation && previous.planSequence != null && round.planSequence != null) {
       const stageIds = previousStages.filter(stage => stage.enabled && !stage.placeholder && stage.kind === 'dataset')
         .map(stage => stage.id);
+      if (previous.revisedDatasets) round.revisedDatasets = [...previous.revisedDatasets, ...round.revisedDatasets ?? []];
       grouped[grouped.length - 1] = {...round, id: previous.id,
         preparation: {planSequence: previous.planSequence, stageIds}};
     } else grouped.push(round);

@@ -3,6 +3,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import { createServer } from 'vite';
+import { researchSelection } from '../src/dashboardSelection.ts';
+import { projectPlanRounds } from '../src/preparation.ts';
 
 test('projectPlanRounds builds rounds from plan_history even when plan_extensions is empty', async () => {
   const server = await createServer({
@@ -91,6 +93,64 @@ test('same-round repair replaces failed Train and keeps its original preparation
   } finally { await server.close(); }
 });
 
+test('same-round revisions retain the completed Dataset attempts without reviving the replaced Train', async () => {
+  const server = await createServer({server: {middlewareMode: true, ws: false},
+    optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
+  try {
+    const {StageWorkspace} = await server.ssrLoadModule('/src/components/StageWorkspace.tsx');
+    const stages = [{id: 'train', kind: 'train', enabled: true, name: 'Train'},
+      {id: 'eval', kind: 'eval', enabled: true, name: 'Eval'}];
+    const plan = {stages, edges: [{source: 'train', target: 'eval'}], tasks: []};
+    const prior = {...plan, stages: [{id: 'data', kind: 'dataset', name: 'Prepare data', enabled: true}, ...stages],
+      tasks: [{id: 'prepare', stage_id: 'data', kind: 'clean_label'}]};
+    const project = {project_id: 'p', plan_sequence: 9, plan,
+      plan_history: [{plan_sequence: 7, plan}, {plan_sequence: 8, plan: prior, replaced_in_round: true}]};
+    const attempts = Array.from({length: 7}, (_, i) => ({
+      run_id: `attempt-${i + 1}`, project_id: 'p', stage_id: 'data', task_id: 'prepare', task_name: 'Export',
+      plan_sequence: 8, plan_attempt: i + 1, state: i === 6 ? 'succeeded' : 'failed',
+      platform_task_id: String(100 + i), report_state: i === 6 ? 'ready' : 'not_started',
+      artifacts: i === 6 ? [{artifact_id: 'final-report'}] : [],
+    }));
+    const snapshot = {project, timeline: [], experiment_executions: [
+      ...attempts, {...attempts[6], project_id: 'other', platform_task_id: 'foreign'},
+      {...attempts[6], plan_sequence: 7, platform_task_id: 'other-round'},
+      {...attempts[6], stage_id: 'train', task_id: 'old', task_name: 'Blocked train', state: 'needs_input'},
+    ]};
+    const before = JSON.stringify(snapshot);
+    const render = (roundId = '') => renderToStaticMarkup(createElement(StageWorkspace, {snapshot, roundId}));
+    const latest = render();
+    assert.match(latest, /第2轮（当前）.*3 个阶段.*当前计划 V9/);
+    assert.match(latest, /Prepare data.*Train.*Eval.*Dataset · 来自本轮计划 V8/);
+    assert.equal((latest.match(/第 \d 次 · Export/g) ?? []).length, 7);
+    assert.match(latest, /第 1 次 · Export · 已失败.*selected="">第 7 次 · Export · 已完成.*#106.*final-report/);
+    assert.doesNotMatch(latest, /Blocked train|foreign|other-round|第3轮/);
+    const first = render('plan-7');
+    assert.match(first, /历史计划 V7/);
+    assert.doesNotMatch(first, /Prepare data|final-report/);
+    assert.equal(JSON.stringify(snapshot), before);
+  } finally { await server.close(); }
+});
+
+test('completed data follows only the revised round, including after another revision and a new round', () => {
+  const train = {id: 'fit', kind: 'train', enabled: true};
+  const plan = {stages: [train]};
+  const prep = {stages: [{id: 'data', kind: 'dataset', enabled: true}, train]};
+  const project = {project_id: 'p', plan_sequence: 21, plan, plan_history: [
+    {plan_sequence: 7, plan: prep, replaced_in_round: true},
+    {plan_sequence: 10, plan, replaced_in_round: true},
+    {plan_sequence: 13, plan},
+  ]};
+  const run = {project_id: 'p', plan_sequence: 7, stage_id: 'data', task_id: 't', state: 'reported', plan_attempt: 2};
+  const rounds = projectPlanRounds(project, [run, {...run, plan_attempt: 1, state: 'failed'}]);
+  assert.deepEqual(rounds.map(r => r.planSequence), [13, 21]);
+  assert.deepEqual(rounds[0].revisedDatasets, [{planSequence: 7, stageIds: ['data']}]);
+  assert.equal(rounds[1].revisedDatasets, undefined);
+  for (const runs of [[], [{...run, project_id:'other'}], [{...run, state:'failed'}],
+    [run, {...run, state:'needs_input', plan_attempt:3}], [run, {...run, task_id:'other', state:'preparing'}]]) {
+    assert.equal(projectPlanRounds(project, runs)[0].revisedDatasets, undefined);
+  }
+});
+
 test('deleted development rounds leave gaps and the dialog requires a fresh preview', async () => {
   const server = await createServer({server: { middlewareMode: true, ws: false },
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
@@ -160,4 +220,15 @@ test('a disabled Train placeholder alone does not merge independent rounds', asy
     assert.equal(earlier.route_evidence, undefined);
     assert.deepEqual(earlier.superseded_task_ids, ['old-task']);
   } finally { await server.close(); }
+});
+
+test('historical dataset uses a report or a unique execution, never the active plan fallback', () => {
+  const node = {type: 'dataset', id: 'data', title: 'Export', business_status: 'succeeded', current_run_ids: []};
+  const select = (runs?: string[], report_version_ids?: string[]) =>
+    researchSelection({...node, report_version_ids}, [], [], undefined, '', runs).query;
+  assert.equal(select([]), undefined);
+  assert.equal(select(['a', 'b']), undefined);
+  assert.deepEqual(select(['a']), {project_node_id: 'data', run_id: 'a'});
+  assert.deepEqual(select(['a'], ['r']), {project_node_id: 'data', report_version_id: 'r'});
+  assert.deepEqual(select(), {project_node_id: 'data'});
 });

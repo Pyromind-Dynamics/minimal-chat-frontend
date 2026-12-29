@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ConversationSnapshot } from '../types';
 import { executionProgressLabel, type ExperimentExecution } from '../experimentExecutions';
-import { projectAtRound, projectContinuationTaskId, projectPlanRounds, researchRounds, stageOperations } from '../preparation';
+import { inheritedDatasetPlans, projectAtRound, projectContinuationTaskId, projectPlanRounds, researchRounds, stageOperations } from '../preparation';
 import { LifecycleAction, type LifecycleControl } from './LifecycleAction';
 import { WorkflowStageRow } from './WorkflowPlanPreview';
 
@@ -126,29 +126,29 @@ export function StageWorkspace({ snapshot, roundId, onRoundChange, onOpenRuntime
   const [historyProject, setHistoryProject] = useState<string | null>(null);
   const currentProject = snapshot.project;
   if (!currentProject) return null;
-  const rounds = projectPlanRounds(currentProject);
+  const rounds = projectPlanRounds(currentProject, snapshot.experiment_executions ?? []);
   const latestRound = rounds.at(-1);
   const round = rounds.find(item => item.id === roundId) ?? latestRound;
   const isLatest = round === latestRound;
   const project = projectAtRound(currentProject, round?.planSequence);
-  const preparation = round?.preparation;
-  const prior = preparation && projectAtRound(currentProject, preparation.planSequence);
-  const inherited = prior?.plan.stages.filter(stage => preparation?.stageIds.includes(stage.id)) ?? [];
+  const inherited = inheritedDatasetPlans(round).flatMap(({planSequence, stageIds}) => {
+    const source = projectAtRound(currentProject, planSequence);
+    return source.plan.stages.filter(stage => stageIds.includes(stage.id))
+      .map(stage => ({stage, source, key: `history:${planSequence}:${stage.id}`}));
+  });
   const {current: executions, history} = researchRounds(currentProject, snapshot.experiment_executions ?? [], snapshot.preparation);
   const archived = new Map(history);
   const catalog = snapshot.preparation?.policy.workflow_nodes;
   const known = new Set(project.plan.stages.map(stage => stage.id));
-  const showHistorical = !preparation && rounds.length <= 1 && !history.length;
+  const showHistorical = !inherited.length && rounds.length <= 1 && !history.length;
   const historical = !showHistorical ? [] : executions.filter(run => run.stage_id && !known.has(run.stage_id) && run.stage_snapshot)
     .filter((run, index, all) => all.findIndex(other => other.stage_id === run.stage_id) === index)
     .map(run => ({ id: run.stage_id!, kind: run.stage_snapshot!.kind, name: run.stage_snapshot!.name, description: '历史阶段', enabled: false, placeholder: false }));
   const roundIds = round && new Set(round.stageIds);
   const currentStages = showHistorical ? [...project.plan.stages, ...historical]
     : project.plan.stages.filter(stage => roundIds?.has(stage.id));
-  const stages = [...inherited, ...currentStages];
-  const stageKey = (stage: typeof stages[number]) => inherited.includes(stage) ? `history:${prior!.plan_sequence}:${stage.id}` : stage.id;
-  const stageActivity = new Map(stages.map(stage => {
-    const source = inherited.includes(stage) ? prior! : project;
+  const stages = [...inherited, ...currentStages.map(stage => ({stage, source: project, key: stage.id}))];
+  const stageActivity = new Map(stages.map(({stage, source, key}) => {
     const stageRuns = source === currentProject
       ? executions.filter(run => run.stage_id === stage.id)
       : archived.get(source.plan_sequence)?.stages.get(stage.id) ?? [];
@@ -221,9 +221,9 @@ export function StageWorkspace({ snapshot, roundId, onRoundChange, onOpenRuntime
     if (replaced) status = '已替代';
     else if (tasks.length && tasks.every(task => pendingTasks.has(task.id))) status = '待用户确认';
     const summaries = stageSummaries(snapshot.stage_analyses, source.plan_sequence, stage.id, stageRuns);
-    return [stageKey(stage), { runs, latest, byTask, status, analysis, replaced, summaries }];
+    return [key, { runs, latest, byTask, status, analysis, replaced, summaries, source }];
   }));
-  const visibleStages = stages.map(stage => ({...stage, id: stageKey(stage),
+  const visibleStages = stages.map(({stage, key}) => ({...stage, id: key,
     // Keep the actual names when preparation and extra data work share a catalog label.
     kind: inherited.length && stage.kind === 'dataset' ? undefined : stage.kind}));
   const edges = project.plan.edges.filter(edge => currentStages.some(stage => stage.id === edge.source)
@@ -257,7 +257,7 @@ export function StageWorkspace({ snapshot, roundId, onRoundChange, onOpenRuntime
     </header>
     {historyProject === project.project_id && history.length > 0 &&
       <ResearchHistory history={history} analyses={snapshot.stage_analyses}
-        initialSequence={project.plan_sequence}
+        initialSequence={project.plan_sequence} activeSequence={currentProject.plan_sequence}
         onClose={() => setHistoryProject(null)} />}
     {stages.length > 0 && <div role="region" aria-label="工作流阶段与执行详情" tabIndex={0}
       className="stage-workspace-track mt-2 overflow-x-auto pb-3">
@@ -266,13 +266,16 @@ export function StageWorkspace({ snapshot, roundId, onRoundChange, onOpenRuntime
           : !stage.enabled ? '未启用' : stageActivity.get(stage.id)!.status} />
       <div className="mt-3 grid w-max items-start gap-3" style={columns}>
         {visibleStages.map(stage => {
-          const { runs, latest, byTask, analysis, replaced, summaries } = stageActivity.get(stage.id)!;
+          const { runs, latest, byTask, analysis, replaced, summaries, source } = stageActivity.get(stage.id)!;
           const selectionKey = `${project.project_id}:${project.plan_sequence}:${stage.id}`;
           const selected = runs.find(run => run.run_id === selectedRuns[selectionKey]) ?? latest;
           const delivery = selected && deliveryLabel(selected);
           return <div key={stage.id} className="grid min-w-0 gap-2">
             <section data-stage-id={stage.id} aria-label={`阶段 ${stage.name}`}
               className="min-w-0 break-words rounded-lg border bg-white p-3">
+              {source !== project && <p className="mb-2 text-xs font-medium text-violet-700">
+                Dataset · 来自本轮计划 V{source.plan_sequence}
+              </p>}
               {replaced && <p className="text-xs text-slate-500">已由后续任务替代，以下保留历史记录。</p>}
               {runs.length === 0 && !replaced && <p className="my-6 text-center text-xs text-slate-400">{stage.enabled ? '尚未执行' : '此阶段未启用'}</p>}
               {runs.length === 1 && selected && <p className="text-xs text-slate-700">{selected.task_name} · {statusLabel(selected)}</p>}

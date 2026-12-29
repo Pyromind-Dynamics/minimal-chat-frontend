@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core';
 import { preview } from 'vite';
 
 async function setupOverview(t: TestContext, {
-  withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '',
+  withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '', revisions = false,
 } = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
@@ -32,9 +32,20 @@ async function setupOverview(t: TestContext, {
     scoring: {status: 'completed', task_id: withInit ? '3586' : '3334', run_id: withInit ? 'rescore' : 'base-run',
       reward_manifest_sha256: 'f'.repeat(64), differences: [{case_id: 's1', reviewed: 1, observed: 0.8}]},
   } : null;
+  const history = revisions ? [1, 2].map(plan_sequence => ({
+    plan_sequence, replaced_in_round: true, plan: {
+      stages: [{id:'data', name:'Prepare', kind:'dataset', enabled:true}, ...stages],
+      tasks: [{id:'export', name:'Export', stage_id:'data', kind:'clean_label', inputs:[], outputs:[]}],
+      edges: [], resources: [],
+    },
+  })) : [];
+  const current = history.length + 1;
   const snapshot = {
     conversation_id: 'c', status: withBaseline ? 'paused' : 'idle', through_seq: 5, capabilities: {}, timeline: [],
-    experiment_executions: selectedModel ? [{
+    experiment_executions: revisions ? history.map(({plan_sequence}) => ({
+      project_id: projectId, plan_sequence, stage_id:'data', task_id:'export', role_id:'main', state:'succeeded',
+      run_id:'export-' + plan_sequence, plan_attempt:1, task_name:'Export', report_state:'not_started',
+    })) : selectedModel ? [{
       project_id: projectId, plan_sequence: 1, run_id: 'select', task_id: 'eval', stage_id: 'eval',
       stage_snapshot: {kind:'eval'}, role_id: 'main', state: 'succeeded', report_state: 'ready',
       report_evidence_key: 'verified', artifacts: [{artifact_id:'r'}], delivery_outputs:{model:selectedModel},
@@ -46,7 +57,7 @@ async function setupOverview(t: TestContext, {
     }] : [], usage: {},
     preparation: withBaseline ? {phase: 'active', revision: 1, next_reward_approval_id: 'pending-2',
       policy: {allowed_roles: [], workflow_nodes: []}, plan: null, review_pending: false, project_id: projectId} : null,
-    project: { project_id: projectId, plan_sequence: 1, baseline, route_evidence: '已核对样本',
+    project: { project_id: projectId, plan_sequence: current, plan_history:history, baseline, route_evidence: '已核对样本',
       reward_bundle: {approval_id: 'active-1'}, plan: {
       goal: 'Demo', stages, edges: [], resources: [],
       tasks: stages.map(({id}) => ({id, name: id, stage_id: id,
@@ -84,9 +95,16 @@ async function setupOverview(t: TestContext, {
       return route.fulfill({ json: {items: [], next_cursor: null, production_release_id: 'rel'} });
     }
     if (path.endsWith('/observations/overview')) {
+      const sequence = Number(new URL(route.request().url()).searchParams.get('plan_sequence'));
+      if (history.some(item => item.plan_sequence === sequence)) return route.fulfill({json: {
+        project_id: projectId, plan_sequence: sequence, config_version:'cfg', record_version:'5',
+        nodes: [{id:'data', type:'dataset', title:'Export ' + sequence, business_status:'succeeded',
+          current_run_ids:[], historical_report_version_ids:[], report_version_ids:[]}],
+        config:{panels:[]}, bindings:[], available_runs:[], stage_analyses:[],
+      }});
       if (++reads > 1) await pending.promise;
       return route.fulfill({json: {
-        project_id: projectId, plan_sequence: 1, config_version: 'cfg', record_version: '5',
+        project_id: projectId, plan_sequence: current, config_version: 'cfg', record_version: '5',
         nodes: stages.map(({id}) => ({
           id, type: id, title: id, business_status: id === 'train' && reads === 1 ? 'running' : 'succeeded',
           ...(checkpoints && id === 'eval' ? {
@@ -130,6 +148,24 @@ async function setupOverview(t: TestContext, {
   assert.equal(reports, 0);
   return {page, overview, expand, errors, pending, counts: () => ({reads, reports, catalog})};
 }
+
+test('Overview shows completed datasets from consecutive revisions with the same stage ID', async t => {
+  const {page, overview, expand, errors} = await setupOverview(t, {revisions: true});
+  const runs = new Set<string | null>();
+  await page.route('**/observations/dashboard?**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('project_node_id') === 'data') runs.add(params.get('run_id'));
+    return route.fulfill({status:404, json:{detail:'Not found'}});
+  });
+  await expand.click();
+  await overview.getByRole('button', {name:/Dataset.*2\/2/}).click();
+  assert.deepEqual(await overview.locator('summary').filter({hasText:/Export/}).allTextContents(),
+    ['Export 1 · completed', 'Export 2 · completed']);
+  await overview.locator('summary').filter({hasText:/Export 1/}).click();
+  await t.waitFor(() => assert.equal(runs.size, 2), {timeout: 3000});
+  assert.deepEqual(runs, new Set(['export-1', 'export-2']));
+  assert.deepEqual(errors, []);
+});
 
 test('Overview reopens before revalidation, with no repeat reads for a report conflict', async t => {
   const {page, overview, expand, errors, pending, counts} = await setupOverview(t);

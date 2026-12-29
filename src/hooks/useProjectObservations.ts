@@ -13,49 +13,72 @@ export const StandardObservationReads = createContext(true);
 function useObservationOptions(options: RequestOptions) {
   return useMemo(() => ({ cookie: options.cookie, xCluster: options.xCluster, userId: options.userId }), [options.cookie, options.xCluster, options.userId]);
 }
+
+type PlanResult = { overview: ObservationOverview | null; error: string | null };
+type PlanPoller = ReturnType<typeof startObservationPolling>;
+
 export function useProjectObservations(client: ProductClient, projectId: string, options: RequestOptions, evidenceVersion = '', planSequence?: number, enabled = true) {
+  const [current] = useProjectObservationPlans(client, projectId, options, enabled ? [planSequence] : [], evidenceVersion);
+  return current ?? {overview: null, error: null, refresh: () => {}};
+}
+
+export function useProjectObservationPlans(client: ProductClient, projectId: string, options: RequestOptions,
+  planSequences: (number | undefined)[], evidenceVersion = '') {
   const auth = useObservationOptions(options);
-  const identity = JSON.stringify([projectId, planSequence]);
-  const [result, setResult] = useState<{ scope: RequestOptions; identity: string; overview: ObservationOverview } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const refreshRef = useRef<() => void>(() => {});
+  const sequencesKey = JSON.stringify(planSequences);
+  const [result, setResult] = useState<{scope: RequestOptions; plans: Map<string, PlanResult>} | null>(null);
+  const pollersRef = useRef(new Map<string, PlanPoller>());
   const evidenceRef = useRef(evidenceVersion);
   useEffect(() => {
-    if (!enabled) return;
-    setError(null);
-    setResult(current => current?.scope === options && current.identity === identity ? current : null);
-    const poller = startObservationPolling({
-      isVisible: () => document.visibilityState !== 'hidden',
-      read: signal => overviews.read(options, identity, async shared => {
-        const overview = await client.observations(projectId, auth, shared, planSequence);
-        if (overview.project_id !== projectId || (planSequence != null && overview.plan_sequence !== planSequence)) throw new Error('项目状态归属不一致');
-        return overview;
-      }, signal),
-      onData: overview => {
-        setResult({ scope: options, identity, overview });
-        setError(null);
-      },
-      onError: value => {
-        if (value instanceof ProductApiError && [401, 403, 404].includes(value.status)) setResult(null);
-        setError(value.message);
-      },
-    });
-    refreshRef.current = poller.invalidate;
-    document.addEventListener('visibilitychange', poller.visibilityChanged);
-    return () => { poller.stop(); document.removeEventListener('visibilitychange', poller.visibilityChanged); };
-  }, [client, projectId, planSequence, auth, options, identity, enabled]);
+    const sequences: (number | null)[] = JSON.parse(sequencesKey);
+    const plans = new Map<string, PlanResult>();
+    const pollers = new Map<string, PlanPoller>();
+    pollersRef.current = pollers;
+    for (const sequence of sequences) {
+      const identity = JSON.stringify([projectId, sequence]);
+      if (pollers.has(identity)) continue;
+      function update(value: PlanResult) {
+        plans.set(identity, value);
+        setResult({scope: options, plans: new Map(plans)});
+      }
+      const poller = startObservationPolling({
+        isVisible: () => document.visibilityState !== 'hidden',
+        read: signal => overviews.read(options, identity, async shared => {
+          const overview = await client.observations(projectId, auth, shared, sequence ?? undefined);
+          if (overview.project_id !== projectId || (sequence != null && overview.plan_sequence !== sequence)) throw new Error('项目状态归属不一致');
+          return overview;
+        }, signal),
+        onData: overview => update({overview, error: null}),
+        onError: error => {
+          const unavailable = error instanceof ProductApiError && [401, 403, 404].includes(error.status);
+          update({overview: unavailable ? null : plans.get(identity)?.overview ?? null, error: error.message});
+        },
+      });
+      pollers.set(identity, poller);
+      document.addEventListener('visibilitychange', poller.visibilityChanged);
+    }
+    return () => {
+      for (const poller of pollers.values()) {
+        poller.stop();
+        document.removeEventListener('visibilitychange', poller.visibilityChanged);
+      }
+    };
+  }, [client, projectId, auth, options, sequencesKey]);
   useEffect(() => {
     if (evidenceRef.current !== evidenceVersion) {
       evidenceRef.current = evidenceVersion;
-      refreshRef.current();
+      for (const poller of pollersRef.current.values()) poller.invalidate();
     }
   }, [evidenceVersion]);
-  return {
-    overview: !enabled ? null : result?.scope === options && result.identity === identity
-      ? result.overview : overviews.peek(options, identity) ?? null,
-    error,
-    refresh: () => refreshRef.current(),
-  };
+  return planSequences.map(sequence => {
+    const identity = JSON.stringify([projectId, sequence]);
+    const plan = result?.scope === options ? result.plans.get(identity) : undefined;
+    return {
+      overview: plan ? plan.overview : overviews.peek(options, identity) ?? null,
+      error: plan?.error ?? null,
+      refresh: () => pollersRef.current.get(identity)?.invalidate(),
+    };
+  });
 }
 
 export function useObservationReport(client: ProductClient, projectId: string, query: ObservationReportQuery, reportIds: string[], options: RequestOptions) {
