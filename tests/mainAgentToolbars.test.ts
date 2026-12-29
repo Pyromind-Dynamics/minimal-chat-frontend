@@ -36,7 +36,7 @@ function present(state: ConversationSnapshot) {
   const events = snapshotToChatEvents(state);
   const messages = mainAgentMessages(events, state.active_run_id, state.status);
   const tools = events.filter(event => event.kind === 'ActionEvent' || event.kind === 'ObservationEvent');
-  const entries = mainAgentProjectEntries(events, tools, messages);
+  const entries = mainAgentProjectEntries(events, tools, messages, undefined, state.external_tasks);
   return mainAgentToolbars(entries, state, state.status);
 }
 
@@ -91,4 +91,34 @@ test('paused and errored runs retain failed and unfinished tool records without 
     assertToolsOnce(shown, ['failed', 'unfinished']);
     assert.equal(shown.live.length, 0);
   }
+});
+
+
+test('SDK workflows stay at submission time between separate tool groups even after completion', () => {
+  const state = snapshot([
+    {...operation('sdk', 1), started_at: '2026-12-29T06:03:44Z', completed_at: '2026-12-29T06:04:00Z'},
+    {...operation('record', 2), name: 'record_plan_task', started_at: '2026-12-29T06:04:10Z'},
+    {kind: 'message', item_id: 'reply', started_seq: 3, role: 'assistant', run_id: 'current',
+      started_at: '2026-12-29T06:04:21Z', status: 'completed', project_reply: 'Submitted',
+      content: [{type: 'text', text: 'Submitted'}]},
+  ], 'waiting_for_external_task', null);
+  for (const status of ['running', 'succeeded']) {
+    state.external_tasks = [{task_id: '4413', status, submitted_at: '2026-12-29T14:04:03+08:00',
+      updated_at: '2026-12-29T16:00:00+08:00', run_id: 'current'}];
+    const shown = present(state);
+    assert.deepEqual(shown.history.map(e => e.kind === 'tools' ? e.id : e.kind), ['sdk', 'workflow', 'record', 'reply']);
+    assertToolsOnce(shown, ['sdk', 'record']);
+  }
+});
+
+test('matched task receipts take priority over a delayed callback and leave later calls live', () => {
+  const state = snapshot([
+    {...operation('submit', 1), name: 'submit_workflow', details: {task_id: '42'}},
+    {...operation('next', 2, 'current', 'running'), started_at: '2026-12-29T06:04:10Z'},
+  ], 'running', 'current');
+  state.external_tasks = [{task_id: '42', status: 'running', submitted_at: '2026-12-29T06:10:00Z'}];
+  const shown = present(state);
+  assert.deepEqual(shown.history.map(e => e.kind), ['tools', 'workflow']);
+  assert.deepEqual(shown.live.flatMap(e => e.kind === 'ActionEvent' ? [e.id] : []), ['next']);
+  assertToolsOnce(shown, ['submit', 'next']);
 });

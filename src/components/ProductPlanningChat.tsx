@@ -13,7 +13,7 @@ import type {
   EchoMindChatClient,
   ProductClient,
 } from '../productClient';
-import type { ConversationSnapshot, ConversationSummary, ProductEvent, SubagentActivity } from '../types';
+import type { ChatEvent, ConversationSnapshot, ConversationSummary, ProductEvent, SubagentActivity } from '../types';
 import type { ProjectSummary } from '../echomindContract';
 import { conversationActivityAt, latestActivityAt, newestActivityFirst, conversationToRestore } from '../echomindNavigation';
 import {
@@ -36,6 +36,8 @@ import { EchoMindAgentChat } from './EchoMindAgentChat';
 import { deriveDisplayConnectionState } from '../productStreamState';
 import { PreparationPlanMessage } from './PreparationPlanMessage';
 import { useProjectLineage } from '../hooks/useProjectLineage';
+import { visibleWorkflows } from '../workflowStatus';
+import { AgentIcon, WorkflowStatus } from './WorkflowStatus';
 import { StageWorkspace } from './StageWorkspace';
 import { completedSelection } from '../consolidationProgress';
 import { ProjectRuntimeWorkbench } from './ProjectRuntimeWorkbench';
@@ -814,8 +816,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     ? (state.snapshot.pending_inputs?.length ?? 0) + state.snapshot.pending_permissions.length : 0;
   const workspaceUnavailable = loading || !!openError;
   const queuedCount = state.snapshot?.experiment_queue?.length ?? 0;
-  const platformTaskRunning = state.snapshot?.external_tasks?.some(task => task.status === 'running');
-  const platformTaskPending = state.snapshot?.external_tasks?.some(task => task.status === 'pending' || task.status === 'waiting');
+  const { workflows, waitingForWorkflow } = useMemo(() => visibleWorkflows(snapshot), [snapshot]);
   const activeSubagents = new Map((snapshot?.active_subagents ?? []).map(agent => [agent.job_id, agent]));
   for (const event of subagentUpdates) {
     if (!snapshot || event.conversation_id !== snapshot.conversation_id || event.seq <= snapshot.through_seq) continue;
@@ -826,17 +827,17 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       activeSubagents.set(id, activity as SubagentActivity);
     }
   }
-  const restingStatus = platformTaskRunning ? '项目任务运行中' : platformTaskPending ? '等待任务结果' : activeSubagents.size > 0 ? '阶段分析中' : queuedCount > 0 ? '等待执行' : null;
+  const restingStatus = activeSubagents.size > 0 ? '阶段分析中' : queuedCount > 0 ? '等待执行' : null;
   const executionSuspended = state.snapshot?.automatic_turns_suspended;
   const canInterruptExecution = state.status === 'running'
     || (isProject && state.status === 'waiting_for_external_task' && !executionSuspended);
   const executionStatus = {
-    idle: restingStatus ?? '空闲',
-    running: isProject ? '正在执行项目' : '正在准备项目',
+    idle: executionSuspended ? '已暂停' : restingStatus ?? '空闲',
+    running: null, // The live toolbar already describes the current action.
     paused: '已暂停',
     waiting_for_confirmation: '等待确认',
     waiting_for_input: '等待回答',
-    waiting_for_external_task: executionSuspended ? '已暂停' : restingStatus ?? '等待任务结果',
+    waiting_for_external_task: executionSuspended ? '已暂停' : waitingForWorkflow ? '等待工作流结果' : '等待任务结果',
     finished: restingStatus ?? '已结束',
     error: '执行失败',
     stuck: '执行等待超时',
@@ -856,19 +857,23 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     [preparationMessages, conversationExecutionEvents]);
   const projectEntries = useMemo(() => mainAgentProjectEntries(state.events,
     state.snapshot?.capabilities.read_only ? [] : projectTools.project, projectMessages,
-    { messages: preparationMessages, tools: projectTools.preparation }),
-    [state.events, state.snapshot?.capabilities.read_only, projectTools, projectMessages, preparationMessages]);
+    { messages: preparationMessages, tools: projectTools.preparation }, isManagerProject ? workflows : []),
+    [state.events, state.snapshot?.capabilities.read_only, projectTools, projectMessages, preparationMessages, isManagerProject, workflows]);
   const mainAgentHistory = useMemo(() => projectEntries.flatMap(entry =>
     entry.kind === 'reply' ? [entry.message] : entry.kind === 'conversation' ? entry.events : []), [projectEntries]);
   const canShowLiveActivity = !workspaceUnavailable && !snapshot?.capabilities.read_only;
   const conversationWorking = canShowLiveActivity && state.status === 'running';
-  const platformWorking = canShowLiveActivity && state.status === 'waiting_for_external_task'
-    && platformTaskRunning && !executionSuspended;
   const { history: projectTimeline, live: liveProjectTools } = useMemo(() =>
     mainAgentToolbars(projectEntries, state.snapshot, state.status), [projectEntries, state.snapshot, state.status]);
-  const projectWorkingText = conversationWorking ? '正在执行项目…' : platformWorking ? '项目任务运行中…' : undefined;
+  const projectWorkingText = conversationWorking ? '正在执行项目…' : undefined;
   const timing = useMemo(() => turnClock(state.snapshot), [state.snapshot]);
+  // Submission groups use tool intervals. The turn clock also includes the platform wait.
+  const workflowRuns = useMemo(() => new Set(workflows.flatMap(task => task.run_id ? [task.run_id] : [])), [workflows]);
+  const toolTiming = (events: ChatEvent[], run?: string | null, live = false) =>
+    events.some(e => e.kind === 'ActionEvent' && (e.tool_call.name === 'submit_workflow' || (e.run_id && workflowRuns.has(e.run_id))))
+      ? undefined : timing(events, run, live);
   const liveProjectActivity = liveToolActivity(summarizeToolActivity(liveProjectTools), projectWorkingText);
+
   const archivedExecution = useMemo(() => {
     if (!isProject || !state.snapshot?.capabilities.read_only) return [];
     const shownInMainAgent = new Set(preparationMessages.concat(projectTools.preparation));
@@ -962,28 +967,42 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       setBusy(false);
     }
   };
-  const managerStatus = state.snapshot && <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-4 py-2">
-    <span className="flex flex-wrap items-center gap-2 text-sm text-slate-700" role="status">
-      {(state.status === 'running' || (platformTaskRunning && !executionSuspended)) && <span aria-hidden="true" className="size-2 rounded-full bg-blue-500" />}
-      <span>{recoveryAction === 'recheckTrain' ? '训练提交待复查，继续前将核对平台回执' : executionStatus}</span>
-      <ContextMeter key={state.snapshot.conversation_id}
-        usage={state.snapshot.context_usage} history={state.snapshot.context_history} />
-      {queuedCount > 0 && <span className="text-xs text-slate-500">待处理 {queuedCount} 项</span>}
-      {pendingCount > 0 && <span className="text-xs text-amber-700">待确认 {pendingCount} 项</span>}
-      {!loading && progressConnection === 'connecting' && <span className="text-xs text-slate-500">正在同步进度</span>}
-      {!loading && progressConnection === 'reconnecting' && <span className="text-xs text-amber-700">正在重新连接</span>}
-    </span>
-    {canRestart && snapshot.preparation && <RestartPreparation key={snapshot.conversation_id + ':' + snapshot.preparation.revision}
-      canReuse={snapshot.preparation.baseline?.status === 'completed'} busy={busy} onConfirm={restartPreparation} />}
-    <TurnRecovery snapshot={state.snapshot} refresh={refresh}
-      submit={action => client.recovery(state.snapshot!.conversation_id, action, options)} />
-    {!state.snapshot.capabilities.read_only && (!state.snapshot.recovery || state.snapshot.recovery.phase === 'executing') && (canInterruptExecution || (!pendingCount && (state.status === 'error' || state.status === 'stuck' || executionSuspended || recoveryAction))) && (
-      <button type="button" disabled={busy} className="rounded border bg-white px-3 py-1 text-xs disabled:opacity-50"
-        onClick={() => void controlManager(controlAction)}>
-        {{cancel: '中断执行', recheckTrain: '复查并继续训练', reask: '重新提问', resumeQueue: '执行待办', continue: '继续执行'}[controlAction]}
-      </button>
-    )}
-  </div>;
+  const agentStatus = recoveryAction === 'recheckTrain' ? '训练提交待复查，继续前将核对平台回执'
+    : executionStatus;
+  const canLocateWorkflow = isManagerProject && waitingForWorkflow && agentStatus === '等待工作流结果';
+  const managerStatus = snapshot && <>
+    <div className="agent-status flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-4 py-2">
+      <span className="flex flex-wrap items-center gap-2 text-sm text-slate-700" role="status">
+        {!isProject && <span className="execution-source"><AgentIcon />Main Agent</span>}
+        {canLocateWorkflow ? <button type="button" className="execution-badge workflow-locate"
+          title="定位到工作流提交位置" onClick={event => {
+            const cards = event.currentTarget.closest('.main-agent-messages')?.querySelectorAll<HTMLElement>(
+              '.workflow-status:is([data-state="running"],[data-state="pending"],[data-state="waiting"])');
+            const target = cards?.[cards.length - 1];
+            target?.focus({preventScroll: true});
+            target?.scrollIntoView({block: 'center'});
+          }}>{agentStatus}</button> : agentStatus && <span className="execution-badge">{agentStatus}</span>}
+        <ContextMeter key={snapshot.conversation_id}
+          usage={snapshot.context_usage} history={snapshot.context_history} />
+        {queuedCount > 0 && <span className="text-xs text-slate-500">待处理 {queuedCount} 项</span>}
+        {pendingCount > 0 && <span className="text-xs text-amber-700">待确认 {pendingCount} 项</span>}
+        {!loading && progressConnection === 'connecting' && <span className="text-xs text-slate-500">正在同步进度</span>}
+        {!loading && progressConnection === 'reconnecting' && <span className="text-xs text-amber-700">正在重新连接</span>}
+      </span>
+      {canRestart && snapshot.preparation && <RestartPreparation key={snapshot.conversation_id + ':' + snapshot.preparation.revision}
+        canReuse={snapshot.preparation.baseline?.status === 'completed'} busy={busy} onConfirm={restartPreparation} />}
+      <TurnRecovery snapshot={snapshot} refresh={refresh}
+        submit={action => client.recovery(snapshot.conversation_id, action, options)} />
+      {!snapshot.capabilities.read_only && (!snapshot.recovery || snapshot.recovery.phase === 'executing') && (canInterruptExecution || (!pendingCount && (state.status === 'error' || state.status === 'stuck' || executionSuspended || recoveryAction))) && (
+        <button type="button" disabled={busy} className="rounded border bg-white px-3 py-1 text-xs disabled:opacity-50"
+          onClick={() => void controlManager(controlAction)}>
+          {{cancel: isProject ? '暂停 Agent' : '中断执行', recheckTrain: '复查并继续训练', reask: '重新提问', resumeQueue: '执行待办', continue: '继续执行'}[controlAction]}
+        </button>
+      )}
+    </div>
+    {!isProject && workflows.map(task =>
+      <WorkflowStatus key={task.task_id} task={task} />)}
+  </>;
 
   const archivedHistory = (active = true) => <>
     <ChatPanel active={active} autoScroll="follow" logLabel="EchoMind 对话记录" events={history} requestOptions={options}
@@ -1126,7 +1145,6 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         className={`flex min-w-0 flex-col ${isProject ? 'echomind-project-workspace min-h-0' : 'min-h-[480px] lg:min-h-0'}`}>
         {state.snapshot?.project ? <>
           <section aria-label="Main Agent" tabIndex={0} className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-white">
-            {!production && managerStatus}
             {(pendingProjectPlan(state.snapshot) || state.snapshot.project.plan_extensions?.some(item => item.approved === false))
               && !state.snapshot.capabilities.read_only &&
               <div className="mx-4 shrink-0 sm:mx-5"><PreparationPlanMessage snapshot={state.snapshot} busy={busy}
@@ -1163,13 +1181,15 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             <section aria-label="Main Agent 消息" className={`main-agent-messages mx-4 mb-2 flex flex-col overflow-hidden rounded-lg border bg-white sm:mx-5 ${
               production || archivedExecution.length > 0 ? 'max-h-80 shrink-0' : 'min-h-40 flex-1'
             }`}>
-              {production ? <header className="flywheel-chat-header">
-                <h2>Main Agent · 飞轮对话</h2>
+              <header className={production ? 'flywheel-chat-header' : 'main-agent-header'}>
+                <h2>{production ? 'Main Agent · 飞轮对话' : 'Main Agent'}</h2>
                 {managerStatus}
-              </header> : <h2 className="shrink-0 border-b bg-slate-50 px-4 py-2">Main Agent</h2>}
+              </header>
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
                 timeline={projectTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
                   {projectTimeline.map(entry => {
+                    if (entry.kind === 'workflow') return <WorkflowStatus
+                      key={`workflow:${entry.task.task_id}`} task={entry.task} />;
                     if (entry.kind === 'conversation') return <EchoMindConversationTimeline key={`conversation:${entry.id}`}
                       events={entry.events} executionEvents={entry.tools} snapshot={state.snapshot}
                       options={options} onOpenConfirmation={() => openConfirmation()} />;
@@ -1177,11 +1197,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                       events={[entry.message]} requestOptions={options} />;
                     const activity = summarizeToolActivity(entry.events);
                     return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                      timing={timing(entry.events, entry.run)} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
+                      timing={entry.submitted ? undefined : toolTiming(entry.events, entry.run)} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
                   })}
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} running={liveProjectActivity.running}
-                    timing={timing(liveProjectTools, snapshot?.active_run_id, true)} events={liveProjectTools} options={options} />}
+                    timing={toolTiming(liveProjectTools, snapshot?.active_run_id, true)} events={liveProjectTools} options={options} />}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;
