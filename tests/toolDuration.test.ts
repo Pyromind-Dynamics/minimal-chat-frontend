@@ -72,3 +72,18 @@ test('a terminal receipt preserves the wait and never adds unrelated background 
   const wait = turnClock({ ...snapshot, status: 'waiting_for_confirmation', active_run_id: null });
   assert.deepEqual(wait([], 'current'), { start: 200000, end: null });
 });
+
+test('direct submissions use the tool receipt when the platform run ID is a request ID', () => {
+  const state = {
+    ...snapshot, status: 'waiting_for_external_task', active_run_id: null,
+    timeline: [{kind: 'operation', name: 'submit_workflow', run_id: 'old', status: 'completed', details: {task_id: '42'}}],
+    external_tasks: [{task_id: '42', run_id: 'request', status: 'running'}],
+  } as ConversationSnapshot;
+  assert.deepEqual(turnClock(state)([], 'old'), {start: 1010, end: null});
+  const finished = turnClock({...state, status: 'idle', external_tasks: [
+    {task_id: '42', run_id: 'request', status: 'succeeded', updated_at: iso(188000)},
+    {task_id: '43', run_id: 'old', status: 'failed', updated_at: iso(170000)},
+    {task_id: '44', run_id: 'unrelated', status: 'succeeded', updated_at: iso(300000)},
+  ]});
+  assert.deepEqual(finished([], 'old'), {start: 1010, end: 188000});
+});
