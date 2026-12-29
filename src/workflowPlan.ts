@@ -9,7 +9,7 @@ export interface PlanOutput {
 export interface ExperimentTask {
   validated_workflow_sha256?: string | null;
   grpo_zero_signal_steps?: number | null;
-  training_data?: {splits: Record<string, string>; train_fields: Record<string, string>; allow_train_oversampling?: boolean; split_unit: string} | null;
+  training_data?: {splits: Record<string, string>; train_fields: Record<string, string>; message_media?: 'inline' | 'top_level'; collator_entry?: string | null; allow_train_oversampling?: boolean; split_unit: string} | null;
   kind?: string | null;
   id: string; stage_id: string; name: string; description: string;
   inputs: PlanInput[]; outputs: PlanOutput[];

@@ -41,6 +41,9 @@ export function PreparationPlanMessage({snapshot, busy, onCreate, onReview}: {
   if (!view?.plan || !status) return null;
   const proposal = pendingProjectPlan(snapshot);
   const revised = proposal === 'revision';
+  const replacedRun = revised && view.plan_history?.at(-1)?.replaced_waiting_run_id;
+  const previousTaskId = replacedRun && snapshot.experiment_executions?.find(run => run.run_id === replacedRun)?.task_id;
+  const previousReader = project?.plan.tasks?.find(task => task.id === previousTaskId)?.training_data;
   const reward = rewardApprovals(snapshot);
   const original = snapshot.project?.baseline;
   const reused = original && original.run_id === view.baseline?.run_id;
@@ -57,7 +60,7 @@ export function PreparationPlanMessage({snapshot, busy, onCreate, onReview}: {
       {reused && original.task_id && <p>复用基模预测 · 任务 {original.task_id}
         {rescoreTaskId && rescoreTaskId !== original.scoring?.task_id && <> · 原预测重评分任务 {rescoreTaskId}</>}</p>}
     </div>}
-    <WorkflowPlanPreview plan={view.plan} entryTaskId={view.entry_task?.request_id} catalog={view.policy.workflow_nodes} />
+    <WorkflowPlanPreview plan={view.plan} previousReader={previousReader} entryTaskId={view.entry_task?.request_id} catalog={view.policy.workflow_nodes} />
     <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
       <p className="text-xs text-slate-500">{detail}</p>
       {status === 'ready' && <button type="button" disabled={busy} onClick={onCreate} className="rounded-lg bg-violet-700 px-4 py-2 text-sm text-white disabled:opacity-50">{busy ? '正在启动…' : revised ? '确认修订并继续' : '确认计划并启动'}</button>}

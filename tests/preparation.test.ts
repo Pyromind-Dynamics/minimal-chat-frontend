@@ -269,6 +269,13 @@ test('preparation card and workspace render the current plan, creation and stage
     const preview = renderToStaticMarkup(createElement(WorkflowPlanPreview, {plan: previewPlan, entryTaskId: 'task-eval'}));
     assert.match(preview, /首个启动任务/); assert.match(preview, /小样评测/); assert.match(preview, /metrics.json/);
     assert.match(preview.replaceAll('<!-- -->', ''), /输入 dataset ← 验证集/);
+    const previousReader = {train_fields: {messages_field: 'messages'}, splits: {train: '/train.jsonl'}};
+    const revisedPreview = renderToStaticMarkup(createElement(WorkflowPlanPreview, {
+      plan: {...previewPlan, tasks: [{...previewPlan.tasks[0], training_data: {
+        ...previousReader, message_media: 'top_level', collator_entry: 'reader.py:collate',
+      }}]}, entryTaskId: 'task-eval', previousReader,
+    }));
+    assert.match(revisedPreview, /训练数据读取变更.*媒体映射：消息内嵌（inline） → 顶层字段（top_level）.*数据整理器：默认 → reader.py:collate.*查看任务与资源详情/);
     const initPlan = {...previewPlan, stages: [{id: 'baseline', kind: 'init', name: '自由标题', enabled: true}], tasks: [
       {...previewPlan.tasks[0], id: 'bench', stage_id: 'baseline', kind: 'bench'},
       {...previewPlan.tasks[0], id: 'analysis', stage_id: 'baseline', kind: 'analysis'},

@@ -45,6 +45,7 @@ export interface PreparationView {
   project_id: string | null;
 }
 export interface ProjectPlanRevision {
+  replaced_waiting_run_id?: string | null;
   replaced_in_round?: boolean;
   baseline?: PreparationBaseline | null;
   route_evidence?: string | null;

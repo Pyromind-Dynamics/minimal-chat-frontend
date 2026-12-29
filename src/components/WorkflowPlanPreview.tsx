@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { ExperimentStage } from '../workflowPlan';
+import type { ExperimentStage, ExperimentTask } from '../workflowPlan';
 import type { WorkflowContext, WorkflowNodeDefinition } from '../preparation';
 
 export function WorkflowStageRow({ plan, status, catalog = [], columnWidth = 260 }: {
@@ -36,12 +36,30 @@ export function WorkflowStageRow({ plan, status, catalog = [], columnWidth = 260
   </div>;
 }
 
-export function WorkflowPlanPreview({ plan, entryTaskId, catalog }: {plan: WorkflowContext; entryTaskId?: string; catalog?: WorkflowNodeDefinition[]}) {
+type Reader = NonNullable<ExperimentTask['training_data']>;
+function readerSettings(data: Reader) {
+  return {
+    '读取字段': Object.entries(data.train_fields).sort(([a], [b]) => a.localeCompare(b)).map(([role, field]) => `${role} → ${field}`).join('，'),
+    '媒体映射': data.message_media === 'top_level' ? '顶层字段（top_level）' : '消息内嵌（inline）',
+    '数据整理器': data.collator_entry || '默认',
+  };
+}
+
+export function WorkflowPlanPreview({ plan, entryTaskId, catalog, previousReader }: {
+  plan: WorkflowContext; entryTaskId?: string; catalog?: WorkflowNodeDefinition[]; previousReader?: Reader | null;
+}) {
+  const reader = plan.tasks?.find(task => task.id === entryTaskId)?.training_data;
+  const previous = previousReader && readerSettings(previousReader);
+  const changes = previous && reader && Object.entries(readerSettings(reader)).flatMap(([key, value]) => {
+    const before = previous[key as keyof typeof previous];
+    return before === value ? [] : [<p key={key} className="break-all">{key}：{before} → {value}</p>];
+  });
   const resolveInput = (resourceId: string | null, taskId: string | null) => resourceId
     ? plan.resources.find(resource => resource.id === resourceId)?.name ?? resourceId
     : (plan.tasks ?? []).find(task => task.id === taskId)?.name ?? taskId;
   return <div>
     <p className="mt-3 text-sm leading-6">{plan.goal}</p>
+    {!!changes?.length && <div className="mt-2 text-xs leading-5 text-amber-800"><strong>训练数据读取变更</strong>{changes}</div>}
     {(plan.tasks ?? []).filter(task => task.grpo_zero_signal_steps).map(task =>
       <p key={task.id} className="mt-2 text-sm text-amber-700">
         {task.name} · 前 {task.grpo_zero_signal_steps} 步奖励、组内差异和梯度均持续为零时停止。缺失监控数据或数值异常时也会中止。
@@ -56,7 +74,7 @@ export function WorkflowPlanPreview({ plan, entryTaskId, catalog }: {plan: Workf
         {task.validated_workflow_sha256 && <p className="break-all">已校验工作流 SHA-256 · {task.validated_workflow_sha256}</p>}
         {task.training_data && <div aria-label="训练数据配置">
           {Object.entries(task.training_data.splits).map(([split, path]) => <p key={split} className="break-all">{split}：{path}</p>)}
-          <p>读取字段：{Object.entries(task.training_data.train_fields).map(([role, field]) => `${role} → ${field}`).join('，')}</p>
+          {Object.entries(readerSettings(task.training_data)).map(([key, value]) => <p key={key} className="break-all">{key}：{value}</p>)}
           <p>允许训练集重采样：{task.training_data.allow_train_oversampling ? '是' : '否'}</p>
         </div>}
         {task.inputs.map(input => <p key={input.name}>输入 {input.name} ← {resolveInput(input.resource_id, input.task_id)}{input.output_name ? ` / ${input.output_name}` : ''}</p>)}
