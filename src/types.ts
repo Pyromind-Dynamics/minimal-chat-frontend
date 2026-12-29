@@ -489,6 +489,7 @@ export interface ConversationSnapshot {
   task_origins?: Record<string, string>;
   task_runs?: Record<string, { task_id: string; status: ExecutionStatus; seq: number }>;
   external_tasks?: {
+    workflow_name?: string | null; submitted_at?: string;
     task_id: string; status: string; run_id?: string | null; kind?: string; graph_run_id?: string | null; updated_at?: string;
     correlation?: {
       type?: 'main' | 'subagent';

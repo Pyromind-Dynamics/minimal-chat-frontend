@@ -472,3 +472,127 @@
 @media (pointer: coarse) {
   .project-execution-queue button { min-height: 44px; }
 }
+
+.agent-status,
+.workflow-status {
+  --status-text: #52627a;
+  --status-fill: #edf1f7;
+  --status-bg: #f8fafc;
+  flex: none;
+  min-width: 0;
+  background: var(--status-bg);
+}
+.agent-status { padding: 10px 20px; background: #fcfdff; }
+.agent-status > [role="status"] { gap: 12px; }
+.execution-source, .execution-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  line-height: 22px;
+}
+.execution-source {
+  width: 122px;
+  flex: none;
+  color: #192742;
+  font-size: 16px;
+  font-weight: 600;
+}
+.execution-badge {
+  background: var(--status-fill);
+  color: var(--status-text);
+  font-size: 14px;
+  font-weight: 500;
+  padding: 3px 10px;
+  border-radius: 6px;
+}
+.workflow-status {
+  container-type: inline-size;
+  padding: 8px 12px;
+  border-bottom: 1px solid #dbe5f6;
+  overflow-wrap: anywhere;
+}
+.workflow-status[data-state="running"] { --status-text: #1555c5; --status-fill: #dceaff; --status-bg: #f1f6ff; }
+.workflow-status[data-state="succeeded"] { --status-text: #047458; --status-fill: #d7f5e9; --status-bg: #f0fbf7; }
+.workflow-status[data-state="failed"] { --status-text: #b92b1d; --status-fill: #ffe1da; --status-bg: #fff4f2; }
+.workflow-status[data-state="waiting"] { --status-text: #904409; --status-fill: #ffeac5; --status-bg: #fffbef; }
+.workflow-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+}
+.workflow-heading .execution-source { width: auto; font-size: 13px; gap: 5px; }
+.workflow-heading .execution-badge { flex: none; padding: 1px 6px; gap: 4px; font-size: inherit; line-height: inherit; }
+.workflow-name {
+  min-width: 8em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  font-size: 13px;
+}
+.workflow-id, .workflow-time { flex: none; color: #52627a; }
+.execution-badge + .workflow-time { margin-left: auto; }
+@container (max-width: 700px) {
+  .workflow-heading { gap: 8px; }
+  .workflow-date { display: none; }
+}
+@container (440px < width <= 560px) {
+  .workflow-heading { gap: 5px; font-size: 11px; letter-spacing: -0.15px; }
+  .workflow-heading .execution-source, .workflow-name { font-size: inherit; }
+  .workflow-heading .execution-source { gap: 3px; }
+  .workflow-heading .execution-badge { padding-inline: 4px; gap: 3px; }
+}
+@container (max-width: 440px) {
+  .workflow-name { flex: none; }
+}
+.workflow-status:focus-visible { outline: 2px solid #305ded; outline-offset: 2px; }
+.workflow-status[data-state="running"] .execution-badge::before {
+  content: "";
+  width: 11px;
+  height: 11px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .execution-badge::before { animation: execution-activity-rotate 1.3s linear infinite; }
+}
+.main-agent-header {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 8px 16px;
+  border-bottom: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.main-agent-header .agent-status {
+  min-width: 0;
+  flex: 1 1 400px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+.main-agent-header .agent-status > [role="status"] { gap: 5px 12px; }
+.main-agent-header .execution-badge { background: #e9eef5; }
+.workflow-locate { cursor: pointer; }
+.workflow-locate:hover, .workflow-locate:focus-visible { color: #1555c5; text-decoration: underline; text-underline-offset: 3px; }
+.main-agent-messages:has(.main-agent-header):has(.workflow-status) { min-height: min(360px, 70cqh); }
+@container (max-width: 620px) {
+  .main-agent-header { gap: 6px 10px; padding: 8px 12px; }
+  .main-agent-header .agent-status, .main-agent-header .agent-status > [role="status"] { display: contents; }
+  .main-agent-header .agent-status > button { margin-left: auto; }
+  .main-agent-header .execution-badge { font-size: 13px; padding: 2px 6px; }
+}
+.main-agent-messages .workflow-status {
+  width: 80%;
+  margin: 4px 0 12px;
+  border: 1px solid color-mix(in srgb, var(--status-text) 17%, white);
+  border-radius: 12px;
+}
