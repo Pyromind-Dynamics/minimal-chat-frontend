@@ -320,7 +320,7 @@ test('a public preparation callback ends the turn with a visible assistant messa
   }
 });
 
-test('Prepare displays the Studio Init failure notice and public callback for that evaluation', () => {
+test('Prepare keeps the evaluation reply without the legacy Studio Init notice', () => {
   const initTask = '2505';
   const projectTask = '2506';
   const state = snapshot([
@@ -336,7 +336,16 @@ test('Prepare displays the Studio Init failure notice and public callback for th
     } },
   ] });
   const events = preparationChatEvents(snapshotToChatEvents(state), state.external_tasks);
-  assert.deepEqual(events.map(event => event.id), ['user', 'external-task:2505:continuation', 'init-reply']);
+  assert.deepEqual(events.map(event => event.id), ['user', 'init-reply']);
+});
+
+test('Main Agent hides cached runtime workflow notices but keeps the actual reply', () => {
+  const project_reply = '评测任务 4472 已完成。Main Agent 已开始处理平台结果。';
+  const events = snapshotToChatEvents(snapshot([
+    'external-task:4472:continuation', 'external-task:4472:notice', 'execution-notice:studio:4472', 'real-reply',
+  ].map((id, index) => ({ ...message(id, index + 1, 'assistant', 'run'), project_reply }))));
+  assert.deepEqual(mainAgentEvents(events).map(event => event.id), ['real-reply']);
+  assert.deepEqual(publicChatEvents(events).map(event => event.id), ['real-reply']);
 });
 
 test('a user follow-up received inside a preparation callback owns its tool failure and final explanation', () => {
