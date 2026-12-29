@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 // https://vite.dev/config/
 export default defineConfig({
+  // Test servers prebundle fewer dependencies and must not replace the running dev server's cache.
+  cacheDir: process.env.NODE_TEST_CONTEXT ? 'node_modules/.vite-test' : undefined,
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
