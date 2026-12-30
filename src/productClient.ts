@@ -135,6 +135,19 @@ async function sendCommand(url: string, command: Record<string, unknown>, option
   }
 }
 
+export type ModelChoice = { model: string; base_url: string; key_ref?: string };
+export type ModelSettings = { default: ModelChoice; gateways: string[]; requires_api_key?: string[] };
+
+export function savedModel(key: string): ModelChoice | undefined {
+  try {
+    const item = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (typeof item?.model === 'string' && typeof item?.base_url === 'string') {
+      return { model: item.model, base_url: item.base_url,
+        ...(typeof item.key_ref === 'string' ? {key_ref: item.key_ref} : {}) };
+    }
+  } catch { /* Ignore invalid browser preferences. */ }
+}
+
 export function createProductClient(path: string) {
   const base = `${BACKEND_URL}${path}`;
   const retryManagerReads = path === ECHOMIND_CONVERSATIONS_PATH;
@@ -148,8 +161,16 @@ export function createProductClient(path: string) {
     return runId ? `${runs}/${encodeURIComponent(runId)}` : runs;
   };
   return {
-    create: (options: RequestOptions) => productRequest<ConversationSnapshot>(base, {
-      method: 'POST', body: JSON.stringify({ llm: { model: LLM_MODEL || undefined, api_key: LLM_API_KEY || undefined, base_url: LLM_BASE_URL || undefined }, extra: {} }),
+    modelSettings: (options: RequestOptions, signal: AbortSignal) =>
+      productRequest<ModelSettings>(base + '/model-settings', { signal, cache: 'no-store' }, options),
+    prepareModel: (choice: ModelChoice, options: RequestOptions, apiKey?: string) =>
+      productRequest<ModelChoice>(base + '/model-settings', {
+        method: 'PUT',
+        body: JSON.stringify({model: choice.model, base_url: choice.base_url,
+          ...(apiKey ? {api_key: apiKey} : {key_ref: choice.key_ref})}),
+      }, options),
+    create: (options: RequestOptions, choice?: ModelChoice) => productRequest<ConversationSnapshot>(base, {
+      method: 'POST', body: JSON.stringify({ llm: choice ? { ...choice, use_gateway: true } : path === ECHOMIND_CONVERSATIONS_PATH ? {} : { model: LLM_MODEL || undefined, api_key: LLM_API_KEY || undefined, base_url: LLM_BASE_URL || undefined }, extra: {} }),
     }, options),
     list: (options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSummary[]>(`${base}/summaries`, options, '对话列表', signal, retryManagerReads),
     snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot?compact_tools=true`, options, '对话', signal, retryManagerReads),
@@ -363,7 +384,7 @@ export function createEchoMindChatClient(path: string) {
   return {
     open: (id: string, options: RequestOptions) => productRequest<ConversationSnapshot>(chatUrl(id), {
       method: 'POST',
-      body: JSON.stringify({ model: LLM_MODEL || undefined, api_key: LLM_API_KEY || undefined, base_url: LLM_BASE_URL || undefined }),
+      body: JSON.stringify({}),
     }, options),
     snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot | null>(`${chatUrl(id)}/snapshot`, options, '聊天记录', signal),
     reportFile: (id: string, report: string, file: string, options: RequestOptions, signal?: AbortSignal) => productRequest<{url: string}>(
