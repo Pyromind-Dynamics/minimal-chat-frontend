@@ -594,7 +594,12 @@
   border-radius: 50%;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .execution-badge::before { animation: execution-activity-rotate 1.3s linear infinite; }
+  .workflow-status[data-state="running"] .execution-badge::before {
+    animation: workflow-status-spin 1.3s linear infinite;
+  }
+}
+@keyframes workflow-status-spin {
+  to { transform: rotate(360deg); }
 }
 .main-agent-header {
   display: flex;

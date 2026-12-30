@@ -276,9 +276,21 @@ test('an evaluation receipt updates in place without generating chat messages', 
   await receipt.getByText('运行中').waitFor();
   assert.match(await receipt.innerText(), /评测工作流.*ID #123/s);
   assert.equal(await page.locator('[data-tool-running-indicator]').count(), 0);
+  const badge = receipt.getByRole('status');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const rotation = await badge.evaluate(el => getComputedStyle(el, '::before').transform);
+  await page.waitForFunction(initial => {
+    const el = document.querySelector('.workflow-status [role="status"]');
+    const transform = el && getComputedStyle(el, '::before').transform;
+    return transform && transform !== 'none' && transform !== initial;
+  }, rotation, { timeout: 2000 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await badge.evaluate(el => getComputedStyle(el, '::before').animationName), 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
   finished = true;
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
   await receipt.getByText('已完成').waitFor();
+  assert.equal(await badge.evaluate(el => getComputedStyle(el, '::before').content), 'none');
   assert.equal(await receipt.count(), 1);
   assert.equal(await page.locator('[data-chat-source="agent"]').count(), 0);
   assert.deepEqual(writes, []);
