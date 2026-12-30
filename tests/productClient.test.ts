@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setImmediate as flush } from 'node:timers/promises';
 import { createServer } from 'vite';
 import { ECHOMIND_CONVERSATIONS_PATH, PROJECTS_PATH } from '../src/echomindContract.ts';
 
@@ -337,5 +338,81 @@ test('workbench client exposes conversation, project, publication, and graph-run
     assert.deepEqual(JSON.parse(submitDashboard.arguments[1].body), {...dashboardScope, direction, request_id: 'request-1'});
     assert.equal(new URL(readDashboardJob.arguments[0], 'http://localhost').pathname, `${PROJECTS_PATH}/project%2Fid/observations/dashboard-authoring/job%2Fid`);
     assert.equal(readDashboardJob.arguments[1].method ?? 'GET', 'GET');
+
+    await t.test('manager list and snapshot retry gateway failures within one deadline', async t => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      const status = [502, 503, 504, 502, 200];
+      fetch.mock.resetCalls();
+      fetch.mock.mockImplementation(async () => Response.json([], {status: status.shift() ?? 503}));
+      const list = client.list({xCluster: 'east'});
+      await flush();
+      for (const delay of [1000, 2000, 4000, 8000]) {
+        const count = fetch.mock.calls.length;
+        t.mock.timers.tick(delay - 1);
+        await flush();
+        assert.equal(fetch.mock.calls.length, count);
+        t.mock.timers.tick(1);
+        await flush();
+        assert.equal(fetch.mock.calls.length, count + 1);
+      }
+      assert.deepEqual(await list, []);
+      assert.equal(fetch.mock.calls.length, 5);
+      for (const {arguments: [url, init]} of fetch.mock.calls) {
+        assert.equal(url, ECHOMIND_CONVERSATIONS_PATH + '/summaries');
+        assert.equal(init.headers['x-cluster'], 'east');
+        assert.equal(init.signal, fetch.mock.calls[0].arguments[1].signal);
+      }
+      fetch.mock.resetCalls();
+      const exhausted = assert.rejects(client.snapshot('id/1', {}), {status: 503});
+      await flush();
+      for (const delay of [1000, 2000, 4000, 8000]) {
+        t.mock.timers.tick(delay);
+        await flush();
+      }
+      await exhausted;
+      assert.equal(fetch.mock.calls.length, 5);
+      assert.ok(fetch.mock.calls.every(call => call.arguments[0] === ECHOMIND_CONVERSATIONS_PATH + '/id%2F1/snapshot?compact_tools=true'));
+    });
+
+    await t.test('manager backoff observes cancellation and the original 20 second timeout', async t => {
+      t.mock.timers.enable({apis: ['setTimeout']});
+      fetch.mock.resetCalls();
+      fetch.mock.mockImplementation(async () => new Response('restarting', {status: 502}));
+      const controller = new AbortController();
+      const pending = client.list({}, controller.signal);
+      await flush();
+      controller.abort();
+      await assert.rejects(pending, {name: 'AbortError'});
+      await assert.rejects(client.list({}, controller.signal), {name: 'AbortError'});
+      t.mock.timers.tick(20_000);
+      await flush();
+      assert.equal(fetch.mock.calls.length, 1);
+
+      const deadline = new AbortController();
+      const timeout = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+      const snapshot = client.snapshot('id', {});
+      await flush();
+      t.mock.timers.tick(1000);
+      await flush();
+      assert.equal(fetch.mock.calls.length, 3);
+      assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[20_000]]);
+      deadline.abort(new DOMException('expired', 'TimeoutError'));
+      await assert.rejects(snapshot, /读取对话超时/);
+      t.mock.timers.tick(20_000);
+      await flush();
+      assert.equal(fetch.mock.calls.length, 3);
+    });
+
+    await t.test('authentication, missing conversations, unrelated reads and writes are not retried', async () => {
+      fetch.mock.resetCalls();
+      const status = [401, 403, 404, 500];
+      fetch.mock.mockImplementation(async () => new Response('error', {status: status.shift() ?? 502}));
+      for (const code of [401, 403, 404, 500]) await assert.rejects(client.snapshot('id', {}), {status: code});
+      await assert.rejects(client.create({}), {status: 502});
+      await assert.rejects(client.listProjects({}), {status: 502});
+      await assert.rejects(chat.snapshot('id', {}), {status: 502});
+      await assert.rejects(createProductClient('/api/v2/pyromind/conversations').list({}), {status: 502});
+      assert.equal(fetch.mock.calls.length, 8);
+    });
   } finally { await server.close(); }
 });

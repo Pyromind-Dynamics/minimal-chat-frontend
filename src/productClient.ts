@@ -33,15 +33,41 @@ const READ_TIMEOUT_MS = 20_000;
 // Generation may recheck two Sandbox batches for up to three minutes each.
 const CONSOLIDATION_TIMEOUT_MS = 10 * 60_000;
 
-function readProduct<T>(url: string, options: RequestOptions, label: string, signal?: AbortSignal): Promise<T> {
+function waitForGateway(delay: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal.addEventListener('abort', abort, {once: true});
+  });
+}
+
+function readProduct<T>(url: string, options: RequestOptions, label: string, signal?: AbortSignal, retryGateway = false): Promise<T> {
   const timeout = AbortSignal.timeout(READ_TIMEOUT_MS);
-  return productRequest<T>(url, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout }, options)
-    .catch(error => {
-      if (error instanceof DOMException && error.name === 'TimeoutError') {
-        throw new Error(`读取${label}超时，请重试。`);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  async function read(): Promise<T> {
+    for (let retry = 0; ; retry++) {
+      requestSignal.throwIfAborted();
+      try {
+        return await productRequest<T>(url, {signal: requestSignal}, options);
+      } catch (error) {
+        if (!retryGateway || retry >= 4 || !(error instanceof ProductApiError) || ![502, 503, 504].includes(error.status)) throw error;
+        await waitForGateway(1000 * 2 ** retry, requestSignal);
       }
-      throw error;
-    });
+    }
+  }
+  return read().catch(error => {
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error(`读取${label}超时，请重试。`);
+    }
+    throw error;
+  });
 }
 
 export type LifecycleKind = 'development' | 'flywheel' | 'offline';
@@ -111,6 +137,7 @@ async function sendCommand(url: string, command: Record<string, unknown>, option
 
 export function createProductClient(path: string) {
   const base = `${BACKEND_URL}${path}`;
+  const retryManagerReads = path === ECHOMIND_CONVERSATIONS_PATH;
   const projectBase = (projectId: string) => `${BACKEND_URL}${PROJECTS_PATH}/${encodeURIComponent(projectId)}`;
   const analysisReportUrl = (projectId: string, nodeId: string, reportId: string) => {
     const params = new URLSearchParams({project_node_id: nodeId, report_version_id: reportId, include_task_source: 'true'});
@@ -124,8 +151,8 @@ export function createProductClient(path: string) {
     create: (options: RequestOptions) => productRequest<ConversationSnapshot>(base, {
       method: 'POST', body: JSON.stringify({ llm: { model: LLM_MODEL || undefined, api_key: LLM_API_KEY || undefined, base_url: LLM_BASE_URL || undefined }, extra: {} }),
     }, options),
-    list: (options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSummary[]>(`${base}/summaries`, options, '对话列表', signal),
-    snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot?compact_tools=true`, options, '对话', signal),
+    list: (options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSummary[]>(`${base}/summaries`, options, '对话列表', signal, retryManagerReads),
+    snapshot: (id: string, options: RequestOptions, signal?: AbortSignal) => readProduct<ConversationSnapshot>(`${base}/${encodeURIComponent(id)}/snapshot?compact_tools=true`, options, '对话', signal, retryManagerReads),
     baselineReport: (id: string, runId: string, options: RequestOptions, signal: AbortSignal) =>
       productRequest<{run_id: string; html: string; scored: boolean; layout_revision?: number}>(
         `${base}/${encodeURIComponent(id)}/preparation/baseline-report?run_id=${encodeURIComponent(runId)}`,

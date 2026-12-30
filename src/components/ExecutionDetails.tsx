@@ -10,11 +10,11 @@ import { PlanBlock } from './PlanBlock';
 export function ExecutionDetails({ label, summary, running = false, children, events, options, startedAt, timing }: {
   label: string; summary: string; running?: boolean; children?: ReactNode; events: ChatEvent[]; options: RequestOptions;
   startedAt?: string | null;
-  timing?: ToolInterval | null;
+  timing?: ToolInterval[] | null;
 }) {
   const [open, setOpen] = useState(false);
   const arcGradientId = useId();
-  const intervals = useMemo(() => timing !== undefined ? [timing] : startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt, timing]);
+  const intervals = useMemo(() => timing !== undefined ? timing ?? [null] : startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt, timing]);
   const hasDetails = events.length > 0 || Boolean(children);
   if (!hasDetails && !running && !timing) return null;
   const plan = open ? getLatestPlan(events) : undefined;

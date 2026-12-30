@@ -178,11 +178,30 @@ test('switching conversations while a missing snapshot is loading keeps the new 
   assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
 });
 
-test('a server error keeps the retry action and the requested conversation', async t => {
-  const { page, input, open } = await setup(t);
+test('one gateway error restores the requested conversation automatically', async t => {
+  const { page, input, open, writes } = await setup(t);
   await page.route(snapshotUrl('available'), route => route.fulfill({ status: 503 }), { times: 1 });
   await open('available');
-  await page.getByRole('button', { name: '重试' }).click();
+  await page.locator('header').getByText('available').waitFor();
+  assert.equal(await page.getByRole('button', { name: '重试' }).count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
+  await input.fill('自动恢复');
+  assert.deepEqual(writes, []);
+});
+
+test('persistent gateway errors keep the retry action and the requested conversation', async t => {
+  const { page, input, open, writes } = await setup(t);
+  let attempts = 0;
+  await page.route(snapshotUrl('available'), route => {
+    attempts++;
+    return route.fulfill({ status: 503 });
+  }, { times: 5 });
+  await open('available');
+  const retry = page.getByRole('button', { name: '重试' });
+  await retry.waitFor({ timeout: 23000 });
+  assert.equal(attempts, 5);
+  assert.deepEqual(writes, []);
+  await retry.click();
   await page.locator('header').getByText('available').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
   await input.fill('重试成功');
@@ -252,6 +271,69 @@ test('the context chart follows snapshot refreshes, shows compaction gaps and cl
   await page.keyboard.press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await meter.evaluate(el => document.activeElement === el), true);
+  assert.deepEqual(writes, []);
+});
+
+test('private completions refresh context without rendering messages or polling per event', async t => {
+  const { page, open, writes } = await setup(t);
+  await page.clock.install();
+  // Keep the stream open so a reconnect cannot accidentally refresh the chart.
+  await page.addInitScript(() => {
+    const fetch = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      if (!String(input).includes('/available/events')) return fetch(input, init);
+      return Promise.resolve(new Response(new ReadableStream({
+        start(controller) {
+          window.addEventListener('test-sse', event => {
+            const data = JSON.stringify((event as CustomEvent).detail);
+            controller.enqueue(new TextEncoder().encode('data: ' + data + '\n\n'));
+          }, { signal: init?.signal ?? undefined });
+        },
+      }), { headers: { 'Content-Type': 'text/event-stream' } }));
+    };
+  });
+  let reads = 0;
+  const tokens = [42000];
+  await page.route(snapshotUrl('available'), route => {
+    reads++;
+    if (reads === 2) tokens[0] = 45986; // Initial stream-open refresh.
+    return route.fulfill({ json: {
+      ...snapshot('available'), through_seq: tokens.length,
+      context_usage: { context_window: 128000, tokens: tokens.at(-1) },
+      context_history: tokens.map((value, i) => ({
+        seq: i + 1, context_window: 128000, tokens: value, compacted: false,
+      })),
+    } });
+  });
+  const complete = async (...values: number[]) => {
+    const events = values.map(value => ({
+      conversation_id: 'available', type: 'message.completed', seq: tokens.push(value),
+      payload: value === 49001 ? {} : { content: [{ type: 'text', text: 'PRIVATE_COMPLETION' }] },
+    }));
+    await page.evaluate(events => {
+      for (const detail of events) window.dispatchEvent(new CustomEvent('test-sse', { detail }));
+    }, events);
+  };
+
+  await open('available');
+  await page.getByRole('button', { name: /查看上下文变化曲线，当前 45,986/ }).click();
+  const dialog = page.getByRole('dialog', { name: '上下文变化曲线' });
+  await page.clock.pauseAt(new Date(Date.now() + 2000));
+  const start = reads;
+  await complete(49001);
+  await page.clock.runFor(1);
+  await dialog.getByText(/当前 49,001/).waitFor();
+  assert.equal(reads, start + 1);
+
+  await complete(50001, 51001, 52001);
+  await page.clock.runFor(290);
+  assert.equal(await page.getByText('PRIVATE_COMPLETION').count(), 0);
+  assert.equal(reads, start + 1);
+  await page.clock.runFor(20);
+  await dialog.getByText(/当前 52,001/).waitFor();
+  await page.clock.runFor(600);
+  assert.equal(reads, start + 2);
+  assert.equal(await page.getByText('PRIVATE_COMPLETION').count(), 0);
   assert.deepEqual(writes, []);
 });
 
