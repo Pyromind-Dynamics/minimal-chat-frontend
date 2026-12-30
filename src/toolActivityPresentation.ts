@@ -1,4 +1,4 @@
-import { getUserInputInterruption } from './toolErrorPresentation.ts';
+import { getUserInputInterruption, isPrivatePreview } from './toolErrorPresentation.ts';
 import type { ActionEvent, ChatEvent, ObservationEvent } from './types';
 
 const toolActivities: Record<string, string> = {
@@ -20,11 +20,21 @@ const toolActivities: Record<string, string> = {
   df_submit_evaluation: '提交评测',
   df_submit_pipeline: '提交数据处理',
   submit_workflow: '提交工作流',
+  validate_workflow_dsl: '检查工作流配置',
+  get_storage_url: '获取文件预览链接',
+  sdk_query: '查询平台数据',
+  sdk_describe: '查看平台接口说明',
+  get_available_gpu: '查询可用算力',
+  handoff_to_platform: '安排平台执行',
+  handoff_to_main: '汇总实验发现',
+  inspect_inputs: '检查输入数据',
+  set_iteration_plan: '更新实验计划',
   set_preparation_plan: '更新项目计划',
   ask_user: '询问用户',
 };
 
-export function summarizeToolActivity(events: ChatEvent[]): { text: string; status: 'running' | 'waiting' | 'finished' } | null {
+export function summarizeToolActivity(events: ChatEvent[], { showFinishedCount = false } = {}):
+  { text: string; status: 'running' | 'waiting' | 'finished' } | null {
   const observations = observationsFor(events);
   const completed = new Map<string, number>();
   let current: string | undefined;
@@ -51,7 +61,12 @@ export function summarizeToolActivity(events: ChatEvent[]): { text: string; stat
     }
   }
 
-  if (current) return { text: running > 1 ? `${current}等 ${running} 项操作…` : `${current}…`, status: executing ? 'running' : 'waiting' };
+  if (current) {
+    const text = running > 1 ? `${current}等 ${running} 项操作…` : `${current}…`;
+    const finished = showFinishedCount && executing
+      ? [...completed.values()].reduce((sum, n) => sum + n, failed + interrupted) : 0;
+    return { text: finished ? `${text} · 已结束 ${finished} 项操作` : text, status: executing ? 'running' : 'waiting' };
+  }
 
   const categories = [...completed].sort((left, right) => right[1] - left[1]);
   const parts = categories.slice(0, 2).map(([label, count]) => `${label} ${count} 次`);
@@ -84,6 +99,33 @@ function activityLabel(event: ActionEvent): string {
     return '管理项目版本';
   }
   return Object.hasOwn(toolActivities, name) ? toolActivities[name] : '调用工具';
+}
+
+export function toolActivityHeading(events: ChatEvent[]) {
+  const results = observationsFor(events);
+  const actions = events.filter(event => event.kind === 'ActionEvent');
+  const current = actions.findLast(action => {
+    const result = results.get(action.id)?.observation;
+    return !result || (result.operation_status === 'running' && !getUserInputInterruption(action.tool_call.name, result));
+  });
+  const action = current ?? actions.at(-1);
+  if (!action) return;
+  const { name, arguments: raw } = action.tool_call;
+  const result = results.get(action.id)?.observation;
+  let title = activityLabel(action);
+  if (name === 'terminal' || name === 'bash') {
+    const args = parseToolArgs(raw);
+    const nested = args.mode === 'functions.terminal' && args.parameters;
+    const value = args.activity_title ?? (nested && typeof nested === 'object' && 'activity_title' in nested
+      ? nested.activity_title : undefined);
+    if (typeof value === 'string' && value.trim() && value.length <= 80 && !isPrivatePreview(value) && !/[\r\n`<>]/.test(value)) {
+      title = value.trim();
+    }
+  }
+  if (name === 'ask_user' && current) title = '等待用户回复';
+  const interrupted = getUserInputInterruption(name, result) || (result && 'status' in result && result.status === 'cancelled');
+  const failed = !interrupted && (result?.is_error || result?.operation_status === 'failed');
+  return { name, title, failed, interrupted: Boolean(interrupted), active: Boolean(current) };
 }
 
 export function observationsFor(events: ChatEvent[]): Map<string, ObservationEvent> {

@@ -1,11 +1,8 @@
 .execution-activity-status {
   display: inline-flex;
   flex: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--color-violet-50);
-  color: var(--color-violet-700);
+  width: 17px;
+  height: 17px;
 }
 
 .execution-activity-status svg {
@@ -14,12 +11,14 @@
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .execution-activity-arc {
-    transform-origin: center;
-    animation: execution-activity-rotate 1.6s linear infinite;
+  .execution-activity-status[data-tool-running-indicator] + .execution-activity-title {
+    background: linear-gradient(105deg, #606570 40%, #a1a7af 50%, #606570 60%) 100% 0 / 240% 100%;
+    background-clip: text;
+    color: transparent;
+    animation: execution-activity-sweep 2.6s linear infinite;
   }
 }
 
-@keyframes execution-activity-rotate {
-  to { transform: rotate(360deg); }
+@keyframes execution-activity-sweep {
+  75%, 100% { background-position: 0 0; }
 }

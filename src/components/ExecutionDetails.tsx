@@ -1,5 +1,6 @@
 import './ExecutionDetails.css';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
+import { toolActivityHeading } from '../toolActivityPresentation';
 import type { RequestOptions } from '../api';
 import { getLatestPlan, type ChatEvent } from '../types';
 import { ChatEventList } from './ChatPanel';
@@ -7,38 +8,44 @@ import { toolInterval, toolIntervals, type ToolInterval } from '../toolDuration'
 import { ToolTimingScope, ToolDuration } from './ToolDuration';
 import { PlanBlock } from './PlanBlock';
 
-export function ExecutionDetails({ label, summary, running = false, children, events, options, startedAt, timing }: {
+function runningTitle(title: string) {
+  const prefix = /^\p{Script=Han}/u.test(title) && !title.startsWith('正在') ? '正在' : '';
+  return prefix + title.replace(/(?:…+|\.{3})$/, '') + '…';
+}
+
+export function ExecutionDetails({ label, summary, workingText, running = false, children, events, options, startedAt, timing }: {
   label: string; summary: string; running?: boolean; children?: ReactNode; events: ChatEvent[]; options: RequestOptions;
+  workingText?: string;
   startedAt?: string | null;
   timing?: ToolInterval[] | null;
 }) {
   const [open, setOpen] = useState(false);
-  const arcGradientId = useId();
+  const tool = useMemo(() => toolActivityHeading(events), [events]);
+  const activity = running && workingText && !tool?.active ? undefined : tool;
+  const title = running && activity?.active && activity.name !== 'ask_user'
+    ? runningTitle(activity.title) : activity?.title ?? workingText ?? summary;
   const intervals = useMemo(() => timing !== undefined ? timing ?? [null] : startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt, timing]);
   const hasDetails = events.length > 0 || Boolean(children);
   if (!hasDetails && !running && !timing) return null;
   const plan = open ? getLatestPlan(events) : undefined;
-  const rowClasses = `flex min-h-7 w-fit max-w-full items-center gap-2.5 rounded-md py-1 pr-2 text-xs leading-5 ${running ? 'font-medium text-slate-700' : 'text-slate-600'}`;
+  const rowClasses = 'flex min-h-8 w-fit max-w-full items-center gap-2 rounded-md py-1 pr-2 text-sm leading-5 text-gray-500';
   const heading = <>
-    {running && <span role="img" aria-label="执行中" data-tool-running-indicator className="execution-activity-status">
+    <span role={running ? 'img' : undefined} aria-label={running ? '执行中' : undefined}
+      data-tool-running-indicator={running || undefined} className="execution-activity-status">
       <svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5"
         strokeLinecap="round" strokeLinejoin="round">
-        <defs>
-          <linearGradient id={arcGradientId} gradientUnits="userSpaceOnUse" x1="18.5" y1="10" x2="5.9" y2="17.45">
-            <stop offset="0%" stopColor="currentColor" stopOpacity="0" />
-            <stop offset="55%" stopColor="currentColor" stopOpacity="0.5" />
-            <stop offset="100%" stopColor="currentColor" />
-          </linearGradient>
-        </defs>
-        <circle cx="10" cy="10" r="8.5" className="text-violet-200" />
-        <circle cx="10" cy="10" r="8.5" pathLength="100" stroke={`url(#${arcGradientId})`}
-          strokeWidth="2" strokeDasharray="33 67"
-          className="execution-activity-arc" />
-        <path d="m6.5 7.5 2.5 2.5-2.5 2.5m4 0h3" />
+        {activity?.name === 'terminal' || activity?.name === 'bash'
+          ? <><rect x="2" y="2.5" width="16" height="15" rx="3" /><path d="m5.5 7 2.8 3-2.8 3m5-1h4" /></>
+          : activity?.name === 'read' ? <path d="M4 2.5h8l4 4v11H4zM7 10h6m-6 3h4" />
+          : activity ? <><circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" /></>
+          : <path d="M2 10h.5m7.25 0h.5m7.25 0h.5" strokeWidth="3" />}
       </svg>
-    </span>}
-    <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]" title={summary}>{summary}</span>
-    <ToolDuration intervals={intervals} group turn={timing !== undefined} agent={!!startedAt} />
+    </span>
+    <span className="execution-activity-title min-w-0 truncate text-left group-open/activity:whitespace-normal [overflow-wrap:anywhere]" title={summary}>
+      {title}
+    </span>
+    {activity?.failed && <span className="shrink-0 text-xs text-amber-700">失败</span>}
+    {activity?.interrupted && <span className="shrink-0 text-xs">已中断</span>}
   </>;
   if (!hasDetails) return <div role="status" aria-label={label} className={`mb-2 ${rowClasses}`}>{heading}</div>;
 
@@ -49,10 +56,14 @@ export function ExecutionDetails({ label, summary, running = false, children, ev
           {heading}
           <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
             strokeLinecap="round" strokeLinejoin="round"
-            className="size-3 shrink-0 text-slate-500 transition-transform group-open/activity:rotate-90 motion-reduce:transition-none">
+            className="size-3.5 shrink-0 text-gray-400 transition-transform group-open/activity:rotate-90 motion-reduce:transition-none">
             <path d="m6 4 4 4-4 4" />
           </svg>
         </summary>
+        <div className="mb-1 flex flex-wrap items-center gap-2 pl-6 text-xs text-slate-500 sm:max-w-[80%]">
+          {tool && <span>{summary}</span>}
+          <ToolDuration intervals={intervals} group turn={timing !== undefined} agent={!!startedAt} />
+        </div>
         {open && <div role="region" aria-label={label} tabIndex={0}
           className="ml-0.5 max-h-[min(12rem,30dvh)] min-w-0 overflow-auto overscroll-contain border-l border-slate-200 px-3 py-1 sm:max-w-[80%]">
           {children}

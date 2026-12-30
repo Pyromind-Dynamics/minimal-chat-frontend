@@ -928,8 +928,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     if (!runtimeWorkbench && !workspaceUnavailable) revealProjectConfirmation(confirmationsRef.current, pendingProjectConfirmationId);
   }, [currentProjectId, pendingProjectConfirmationId, runtimeWorkbench, workspaceUnavailable]);
 
-  const pausedAction = isProject && state.snapshot ? pausedProjectAction(state.snapshot) : undefined;
-  const recoveryAction = pausedAction === 'recheckTrain' && (!isManagerProject || snapshotRefreshFailed || workspaceUnavailable)
+  const pausedAction = state.snapshot ? pausedProjectAction(state.snapshot) : undefined;
+  const recoveryAction = (!isProject && pausedAction !== 'reask')
+    || (pausedAction === 'recheckTrain' && (!isManagerProject || snapshotRefreshFailed || workspaceUnavailable))
     ? undefined : pausedAction;
   const controlAction = canInterruptExecution ? 'cancel' : recoveryAction ?? 'continue';
   const showQueue = isManagerProject && snapshot && !snapshot.capabilities.read_only
@@ -1198,7 +1199,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                       timing={timing(entry.events, entry.run) ?? undefined} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
                   })}
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
-                    summary={liveProjectActivity.text} running={liveProjectActivity.running}
+                    summary={liveProjectActivity.text} workingText={projectWorkingText} running={liveProjectActivity.running}
                     timing={timing(liveProjectTools, snapshot?.active_run_id, true) ?? undefined} events={liveProjectTools} options={options} />}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
@@ -1253,7 +1254,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             timeline={(conversationWorking || history.length > 0 || conversationExecutionEvents.length > 0) && <EchoMindConversationTimeline
               events={history} executionEvents={conversationExecutionEvents} snapshot={state.snapshot}
               options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={snapshot?.active_run_id}
-              workingText={conversationWorking ? '正在准备项目…' : undefined} />}
+              workingText={conversationWorking ? (state.isCondensing ? '正在整理上下文…' : '正在准备项目…') : undefined} />}
             pendingInputs={state.snapshot.pending_inputs} pendingPermission={state.snapshot.pending_permissions[0]}
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}

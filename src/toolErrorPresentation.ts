@@ -54,6 +54,10 @@ const PRIVATE_PREVIEW_LINE = /(?:\b(?:api[-_ ]?key|access[-_ ]?key|password|secr
 const PRIVATE_PREVIEW_VALUE = /(?:\bsk-[\w-]{8,}|\beyJ[\w-]+\.[\w-]+\.[\w-]+|https?:\/\/[^\s]+[?@])/i;
 const RESPONSE_PREVIEW_LIMIT = 200;
 
+export function isPrivatePreview(text: string) {
+  return PRIVATE_PREVIEW_LINE.test(text) || PRIVATE_PREVIEW_VALUE.test(text);
+}
+
 function boundedPreview(text: string): string {
   return text.length > RESPONSE_PREVIEW_LIMIT ? `${text.slice(0, RESPONSE_PREVIEW_LIMIT)}…` : text;
 }
@@ -76,7 +80,7 @@ export function getToolPreview(
       break;
   }
   if (typeof hint === 'string' && hint.trim()) {
-    if (PRIVATE_PREVIEW_LINE.test(hint) || PRIVATE_PREVIEW_VALUE.test(hint)) return '';
+    if (isPrivatePreview(hint)) return '';
     return boundedPreview(hint.trim().split(/\r?\n/, 1)[0]);
   }
   return observation ? getToolResponsePreview(toolName, observation) : '';
@@ -89,8 +93,7 @@ export function getToolResponsePreview(toolName: string, observation: BaseObserv
   const lines = text.replace(/<think\b[^>]*>[\s\S]*?(?:<\/think>|$)/gi, '')
     .split(/\r?\n/).map(line => line.trim()).filter(line => line
     && line !== LEGACY_TOOL_ERROR_HEADER
-    && !PRIVATE_PREVIEW_LINE.test(line)
-    && !PRIVATE_PREVIEW_VALUE.test(line));
+    && !isPrivatePreview(line));
   return boundedPreview(lines.slice(0, 2).join(' · '));
 }
 

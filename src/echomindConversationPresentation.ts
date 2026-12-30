@@ -270,6 +270,34 @@ export interface EchoMindTurn {
   needsConfirmation: boolean;
 }
 
+// Chat and tools arrive as separate lists. Order calls by when they started,
+// keeping late observations with their call even across a new reply.
+export function toolsAfterMessages(turns: EchoMindTurn[]) {
+  const groups = new Map<ChatEvent, ChatEvent[]>();
+  for (const turn of turns) {
+    if (!turn.execution.length) continue;
+    const anchors = turn.messages.filter(message => message.kind === 'MessageEvent'
+      && !message.id.startsWith('chat:') && message.started_seq !== undefined);
+    let anchor = turn.messages[0];
+    let next = 0;
+    const observations = observationsFor(turn.execution);
+    for (const event of turn.execution) {
+      if (event.kind === 'ObservationEvent') continue;
+      const seq = event.started_seq;
+      while (seq !== undefined && next < anchors.length && (anchors[next].started_seq ?? Infinity) < seq) {
+        anchor = anchors[next++];
+      }
+      if (!anchor) continue;
+      const group = groups.get(anchor) ?? [];
+      group.push(event);
+      const result = event.kind === 'ActionEvent' && observations.get(event.id);
+      if (result) group.push(result);
+      groups.set(anchor, group);
+    }
+  }
+  return groups;
+}
+
 interface ReportVersion {
   id: string;
   logicalKey: string;

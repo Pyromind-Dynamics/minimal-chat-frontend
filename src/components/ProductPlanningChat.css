@@ -26,6 +26,40 @@
   margin: revert-layer;
 }
 
+.product-planning-chat [data-chat-source="agent"] > div {
+  width: 100%;
+  max-width: none;
+  min-width: 0;
+  padding: 0;
+  color: #202124;
+  background: transparent;
+}
+
+.product-planning-chat [data-chat-source="user"] > div {
+  max-width: min(80%, 40rem);
+  border-radius: 1.25rem;
+  background: #f3f3f3;
+  color: #191919;
+}
+
+.product-planning-chat [data-chat-source="user"] :is([role="status"], .text-blue-100) {
+  color: #525866;
+}
+
+.product-planning-chat [data-chat-source="user"] {
+  margin-block: 1rem 1.5rem;
+}
+
+.product-planning-chat [data-chat-source] time {
+  color: #737982;
+  margin-top: .3rem;
+}
+
+.product-planning-chat [data-chat-source="agent"] time {
+  align-self: flex-start;
+  padding: 0;
+}
+
 .echomind-project-header,
 .echomind-project-header > nav,
 .echomind-project-header :is(.echomind-project-title, .echomind-project-actions, .echomind-production-actions),

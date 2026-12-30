@@ -6,7 +6,7 @@ import { createServer } from 'vite';
 import { groupEchoMindTurns, isImmediateMessage, mainAgentEvents, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, preparationChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../src/echomindConversationPresentation.ts';
 import { snapshotToChatEvents } from '../src/productSnapshot.ts';
 import { projectTimelineEvents } from '../src/productMessages.ts';
-import { summarizeToolActivity } from '../src/toolActivityPresentation.ts';
+import { summarizeToolActivity, toolActivityHeading } from '../src/toolActivityPresentation.ts';
 import type { ConversationSnapshot, TimelineItem, TimelineMessage, TimelineOperation } from '../src/types.ts';
 
 function snapshot(items: TimelineItem[], extra: Partial<ConversationSnapshot> = {}): ConversationSnapshot {
@@ -189,6 +189,16 @@ test('project Chat keeps its tools when a linked Main Agent run is active', () =
   assert.deepEqual(names, ['get_echomind_status', 'queue_echomind_requirement']);
   assert.deepEqual(turns[0].progress, []);
   assert.deepEqual(background, []);
+});
+
+test('the activity heading falls back to the tool label for private or multiline titles', () => {
+  const heading = (activity_title: string) => toolActivityHeading(snapshotToChatEvents(snapshot([
+    operation('cmd', 1, 'run', { arguments: { activity_title, command: 'not a title' } }),
+  ])))?.title;
+  assert.equal(heading('核对输入'), '核对输入');
+  for (const title of ['读取文件\n下一行', 'token=example', 'https://example.org/data?signature=value']) {
+    assert.equal(heading(title), '运行命令');
+  }
 });
 
 test('tool activity changes from a running action to a compact outcome without exposing arguments', () => {

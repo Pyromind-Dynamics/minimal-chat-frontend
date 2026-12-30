@@ -1,6 +1,6 @@
 import { Fragment, useMemo } from 'react';
 import type { RequestOptions } from '../api';
-import { groupEchoMindTurns, type EchoMindTurn } from '../echomindConversationPresentation';
+import { groupEchoMindTurns, toolsAfterMessages, type EchoMindTurn } from '../echomindConversationPresentation';
 import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
 import type { ChatEvent, ConversationSnapshot } from '../types';
 import { ChatEventList } from './ChatPanel';
@@ -21,6 +21,7 @@ export function EchoMindConversationTimeline({
   const { entries, turns, background } = useMemo(() => groupEchoMindTurns(events, executionEvents ?? [], snapshot, projectChat),
     [events, executionEvents, snapshot, projectChat]);
   const timing = useMemo(() => turnClock(snapshot), [snapshot]);
+  const groups = useMemo(() => toolsAfterMessages(turns), [turns]);
   const latestBackgroundTool = background.findLast(event => event.kind === 'ActionEvent');
   const backgroundActivity = summarizeToolActivity(background);
   const currentWork = readOnly || snapshot?.capabilities.read_only ? undefined : workingText;
@@ -37,37 +38,48 @@ export function EchoMindConversationTimeline({
   const backgroundStatus = liveToolActivity(backgroundActivity, activeBackground ? currentWork : undefined);
   return <>
     {entries.map(entry => {
-      if (entry.kind === 'notice' || !entry.turn || entry.messages[0] !== entry.turn.messages[0]) {
+      if (entry.kind === 'notice' || !entry.turn) {
         return <ChatEventList key={entry.kind === 'notice' ? entry.message.id : entry.id}
           events={entry.messages} requestOptions={options} />;
       }
-      return <Fragment key={entry.id}>
-        <ChatEventList events={entry.messages.slice(0, 1)} requestOptions={options} />
-        <TurnExecution turn={entry.turn} options={options}
-          timing={timing([...entry.turn.messages, ...entry.turn.execution], entry.turn.id, entry.turn === activeTurn)} onOpenConfirmation={onOpenConfirmation}
-          workingText={entry.turn === activeTurn ? currentWork : undefined} />
-        <ChatEventList events={entry.messages.slice(1)} requestOptions={options} />
-      </Fragment>;
+      const turn = entry.turn;
+      const active = turn === activeTurn;
+      const latest = active || turn.progress.length || turn.needsConfirmation
+        ? turn.messages.at(-1) : turn.messages.findLast(message => groups.has(message));
+      return entry.messages.map((message, index) => {
+        const tools = groups.get(message);
+        return <Fragment key={'id' in message && message.id || `${entry.id}:${index}`}>
+          <ChatEventList events={[message]} requestOptions={options} />
+          {message === latest ? <TurnExecution turn={turn} events={tools ?? []} options={options}
+            preparing={!projectChat && active}
+            timing={timing([...turn.messages, ...turn.execution], turn.id, active)} onOpenConfirmation={onOpenConfirmation}
+            workingText={active ? currentWork : undefined} />
+            : tools && <ExecutionDetails label="执行详情" events={tools} options={options}
+              summary={summarizeToolActivity(tools)?.text ?? '执行详情'} />}
+        </Fragment>;
+      });
     })}
     {background.length > 0 && <ExecutionDetails label="会话执行记录"
       summary={backgroundStatus ? `会话执行记录 · ${backgroundStatus.text}` : '会话执行记录'}
       timing={timing([], activeBackground ? activeRunId : latestBackgroundTool?.run_id, !!activeBackground)} running={backgroundStatus?.running}
-      events={background} options={options} />}
+      workingText={activeBackground ? currentWork : undefined} events={background} options={options} />}
     {currentWork && !activeTurn && !activeBackground && <ExecutionDetails label="实时工具活动"
       summary={currentWork} running timing={timing([], activeRunId, true)} events={[]} options={options} />}
   </>;
 }
 
-function TurnExecution({ turn, options, onOpenConfirmation, workingText, timing }: {
+function TurnExecution({ turn, events, options, onOpenConfirmation, workingText, timing, preparing }: {
   turn: EchoMindTurn;
+  events: ChatEvent[];
+  preparing: boolean;
   timing: ToolInterval[] | null;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
   workingText?: string;
 }) {
-  const { execution: events, progress, needsConfirmation } = turn;
+  const { progress, needsConfirmation } = turn;
   if (!progress.length && !events.length && !needsConfirmation && !workingText && !timing) return null;
-  const activity = summarizeToolActivity(events);
+  const activity = summarizeToolActivity(events, { showFinishedCount: preparing });
   const attention = progress.filter(item => item.needsAttention);
   const primary = progress.find(item => !item.needsAttention && !item.settled)
     ?? progress.findLast(item => !item.needsAttention);
@@ -81,7 +93,7 @@ function TurnExecution({ turn, options, onOpenConfirmation, workingText, timing 
     ? activity.text : pendingProgress ?? activity?.text) ?? progressText ?? '执行详情';
   return <section aria-label="本轮执行" className="min-w-0">
     {primary && !events.length && !hasDetails && <p className="mb-2 break-words text-xs text-slate-600">{progressText}</p>}
-    <ExecutionDetails label="执行详情" timing={timing} summary={summary} running={live?.running} events={events} options={options}>
+    <ExecutionDetails label="执行详情" timing={timing} summary={summary} workingText={workingText} running={live?.running} events={events} options={options}>
       {hasDetails && <>
         {taskDetails.length > 0 && <ul className="mb-2 space-y-1 text-xs text-slate-700">
           {taskDetails.map(item => <li key={item.id} className="break-words">

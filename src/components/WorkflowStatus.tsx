@@ -38,7 +38,7 @@ export function WorkflowStatus({task}: {task: WorkflowTask}) {
         <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#8950ef" strokeWidth="1.9">
           <path d="M6.55 4.5h10.9M6.55 4.5c7.9 0 1.1 15 10.9 15"/>
           <circle cx="3.75" cy="4.5" r="2.8"/><circle cx="20.25" cy="4.5" r="2.8"/><circle cx="20.25" cy="19.5" r="2.8"/>
-        </svg>工作流
+        </svg>{task.correlation?.task_kind === 'evaluation' ? '评测工作流' : '工作流'}
       </span>
       <span className="workflow-name" title={task.workflow_name || undefined}>{task.workflow_name || '—'}</span>
       <span className="workflow-id">ID #{task.task_id}</span>

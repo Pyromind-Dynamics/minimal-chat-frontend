@@ -50,7 +50,7 @@ export function snapshotToChatEvents(
   const events: ChatEvent[] = [];
   const { hidden, related, runs } = groupSubagentOperations(snapshot.timeline.filter((item): item is TimelineOperation => item.kind === 'operation'));
   for (const item of snapshot.timeline) {
-    const ownership = { turn_id: item.turn_id, task_id: item.task_id };
+    const ownership = { turn_id: item.turn_id, task_id: item.task_id, started_seq: item.started_seq };
     if (item.kind === 'message') {
       events.push({
         ...ownership,

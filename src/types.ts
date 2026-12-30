@@ -190,7 +190,7 @@ export type ChatEvent = (
   | CondensationEvent
   | ConversationStateUpdateEvent
   | ServerErrorEvent
-) & { turn_id?: string | null; task_id?: string | null };
+) & { turn_id?: string | null; task_id?: string | null; started_seq?: number };
 
 // Conversation info returned from POST /api/conversations
 export interface ConversationInfo {

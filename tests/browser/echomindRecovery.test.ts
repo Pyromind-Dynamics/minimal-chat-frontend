@@ -238,6 +238,142 @@ test('history opens before chat and fetches a tool result only on expansion', as
   assert.equal(reads, 1);
 });
 
+test('an interrupted preparation question offers a reask, without resuming work', async t => {
+  const { page, open, writes } = await setup(t);
+  const timeline = [
+    { kind: 'message', item_id: 'start', role: 'user', started_seq: 1, turn_id: 'run', status: 'completed',
+      content: [{ type: 'text', text: '检查数据' }] },
+    { kind: 'operation', item_id: 'ask', name: 'ask_user', started_seq: 2, turn_id: 'run', status: 'running',
+      category: 'tool', arguments: {}, output: [], thought: [], details: { user_input: { status: 'interrupted' } } },
+  ];
+  await page.route(snapshotUrl('fresh'), route => route.fulfill({ json: {
+    ...snapshot('fresh'), status: 'paused', automatic_turns_suspended: true, through_seq: 2, timeline,
+  } }));
+  await open('fresh');
+  const reask = page.getByRole('button', { name: '重新提问' });
+  await reask.waitFor();
+  assert.equal(await page.getByRole('button', { name: '继续执行' }).count(), 0);
+  await page.getByText('已中断', { exact: true }).waitFor();
+  assert.equal(await page.getByText('等待用户回复', { exact: true }).count(), 0);
+  assert.deepEqual(writes, []);
+  const [request] = await Promise.all([
+    page.waitForRequest(request => new URL(request.url()).pathname === base + '/fresh/commands'),
+    reask.click(),
+  ]);
+  assert.match(request.postDataJSON().content[0].text, /重新发出.*原选项.*不要提交/);
+});
+
+test('an evaluation receipt updates in place without generating chat messages', async t => {
+  const { page, open, writes } = await setup(t);
+  let finished = false;
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: finished ? 3 : 2, status: finished ? 'idle' : 'waiting_for_external_task',
+    external_tasks: [{ task_id: '123', kind: 'data_preparation', correlation: { type: 'main', task_kind: 'evaluation' },
+      status: finished ? 'succeeded' : 'running' }],
+  } }));
+  await open('available');
+  const receipt = page.locator('.workflow-status');
+  await receipt.getByText('运行中').waitFor();
+  assert.match(await receipt.innerText(), /评测工作流.*ID #123/s);
+  assert.equal(await page.locator('[data-tool-running-indicator]').count(), 0);
+  finished = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await receipt.getByText('已完成').waitFor();
+  assert.equal(await receipt.count(), 1);
+  assert.equal(await page.locator('[data-chat-source="agent"]').count(), 0);
+  assert.deepEqual(writes, []);
+});
+
+test('preparation shows finished tools during a call and compaction only while running', async t => {
+  const { page, open, writes } = await setup(t);
+  const operation = { kind: 'operation', run_id: 'run', turn_id: 'run', category: 'tool', arguments: {},
+    output: [], thought: [], details: null };
+  let seq = 4;
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: seq, status: seq < 6 ? 'running' : 'idle',
+    active_run_id: seq < 6 ? 'run' : null, compaction_status: seq >= 5 ? 'started' : null,
+    timeline: [
+      { kind: 'message', item_id: 'user', role: 'user', run_id: 'run', turn_id: 'run', started_seq: 1,
+        status: 'completed', content: [{ type: 'text', text: '检查数据' }] },
+      { ...operation, item_id: 'read', name: 'read', started_seq: 2, status: 'completed' },
+      { ...operation, item_id: 'cmd', name: 'terminal', started_seq: 4, status: seq === 4 ? 'running' : 'completed' },
+    ],
+  } }));
+  await open('available');
+  await page.getByTitle('正在运行命令… · 已结束 1 项操作').waitFor();
+  seq = 5;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByTitle('正在整理上下文… · 读取文件 1 次 · 运行命令 1 次').waitFor();
+  await page.getByRole('log').getByText('正在整理上下文…', { exact: true }).waitFor();
+  seq = 6;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByTitle('读取文件 1 次 · 运行命令 1 次', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/正在整理上下文|正在准备项目/).count(), 0);
+  assert.deepEqual(writes, []);
+});
+
+test('preparation shows each activity below the update that introduced it', async t => {
+  const { page, open, writes } = await setup(t);
+  await page.route('**/available/chat/snapshot', route => route.fulfill({ json: null }));
+  const base = { run_id: 'run', turn_id: 'run', status: 'completed' };
+  const message = (seq: number, role: string, text: string) => ({
+    ...base, kind: 'message', item_id: 'msg' + seq, started_seq: seq, role, content: [{ type: 'text', text }],
+    started_at: new Date(Date.UTC(2026, 11, 30, 9, 41, seq * 10)).toISOString(),
+  });
+  const tool = (seq: number, title: string, status = 'completed') => ({
+    ...base, kind: 'operation', item_id: 'cmd' + seq, started_seq: seq, status, category: 'tool',
+    name: 'terminal', arguments: { command: 'python audit.py', activity_title: title }, output: [], thought: [],
+  });
+  let seq = 6;
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: seq, status: seq < 8 ? 'running' : 'idle', active_run_id: seq < 8 ? 'run' : null,
+    timeline: [
+      message(1, 'user', '帮我检查这批数据，看看能不能用来训练。'),
+      message(2, 'assistant', '我先看几条样本，确认图片和标签能否一一对应。'),
+      tool(3, '检查数据格式'), tool(4, '核对图片和标签'),
+      message(5, 'assistant', '抽查的样本都能匹配。我接着检查训练集和验证集有没有重复，避免高估模型效果。'),
+      tool(6, '检查训练集和验证集是否重叠', seq === 6 ? 'running' : 'completed'),
+      ...(seq >= 7 ? [tool(7, '核对样本来源', seq === 7 ? 'running' : 'completed')] : []),
+      ...(seq === 8 ? [message(8, 'assistant', '检查完成，两个集合没有重复样本。')] : []),
+    ],
+  } }));
+  await open('available');
+  const log = page.getByRole('log', { name: 'EchoMind 对话记录' });
+  await log.getByText('正在检查训练集和验证集是否重叠…', { exact: true }).waitFor();
+  const text = await log.innerText();
+  assert.match(text, /我先看.*核对图片和标签.*抽查的样本.*检查训练集和验证集是否重叠/s);
+  const reply = log.locator('[data-chat-source="agent"]').first();
+  const body = await reply.locator('.markdown-body').boundingBox();
+  const row = await reply.boundingBox();
+  const time = await reply.locator('time').boundingBox();
+  assert.ok(body && row && Math.abs(body.width - row.width) < 2);
+  assert.ok(body && time && Math.abs(time.x - body.x) < 2 && time.y >= body.y + body.height);
+  assert.equal(await page.getByText(/Request failed/).count(), 0);
+  assert.doesNotMatch(text, /本轮耗时|运行命令|audit\.py/);
+  assert.equal(await log.locator('[data-tool-running-indicator]').count(), 1);
+  const current = log.locator('summary').last();
+  await current.click();
+  await log.locator('details[open]').waitFor();
+  seq = 7;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await log.getByText('正在核对样本来源…', { exact: true }).waitFor();
+  assert.equal(await log.locator('summary').count(), 2);
+  assert.doesNotMatch(await current.innerText(), /正在检查训练集/);
+  assert.equal(await log.locator('details[open]').count(), 1);
+  await current.click();
+  seq = 8;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await log.getByText('检查完成，两个集合没有重复样本。').waitFor();
+  assert.equal(await log.locator('[data-tool-running-indicator], details[open]').count(), 0);
+  assert.match(await log.innerText(), /核对样本来源.*检查完成/s);
+  await log.getByText('核对图片和标签', { exact: true }).click();
+  await log.locator('details[open]').getByText('运行命令 2 次', { exact: true }).waitFor();
+  const calls = log.getByRole('button', { name: /terminal/ });
+  await calls.last().waitFor();
+  assert.equal(await calls.count(), 2);
+  assert.deepEqual(writes, []);
+});
+
 test('the context chart follows snapshot refreshes, shows compaction gaps and closes on Escape', async t => {
   const { page, open, writes } = await setup(t);
   const readings: (number | null)[] = [41000, 95000, null];
