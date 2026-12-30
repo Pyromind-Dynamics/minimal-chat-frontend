@@ -1,4 +1,6 @@
-import type { MessageEvent, UserInputExchange } from '../types';
+import { memo, useState } from 'react';
+import Markdown, { type ExtraProps } from 'react-markdown';
+import { hasMessageContent, type MessageEvent, type UserInputExchange } from '../types';
 import { ContentList } from './ContentList';
 
 const messageTimeFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -14,6 +16,42 @@ export function MessageBubble({ event }: MessageBubbleProps) {
   if (event.user_input_exchange?.length) {
     return <UserInputHistoryCard exchanges={event.user_input_exchange} />;
   }
+  const reasoning = event.source === 'agent' && event.llm_message.role === 'assistant'
+    && typeof event.reasoning === 'string' && event.reasoning.trim() ? event.reasoning : null;
+  return <>
+    {reasoning && <ReasoningBlock key={event.id} text={reasoning} />}
+    {(event.source === 'user' || hasMessageContent(event.llm_message.content)) && <MessageBody event={event} />}
+  </>;
+}
+
+const ReasoningBlock = memo(function ReasoningBlock({ text }: { text: string }) {
+  const [open, setOpen] = useState(true);
+  const literal = ({ node }: ExtraProps) => text.slice(node?.position?.start.offset, node?.position?.end.offset);
+  return (
+    <details data-message-reasoning open={open} onToggle={event => setOpen(event.currentTarget.open)}
+      className="group/reasoning mb-2 min-w-0 text-slate-600">
+      <summary className="flex min-h-7 w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 pr-2 text-xs font-medium hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
+        思考
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+          strokeLinecap="round" strokeLinejoin="round"
+          className="size-3 transition-transform group-open/reasoning:rotate-90 motion-reduce:transition-none">
+          <path d="m6 4 4 4-4 4" />
+        </svg>
+      </summary>
+      <div className="ml-0.5 border-l-2 border-slate-200 pl-3 text-[13px] leading-5 whitespace-pre-wrap wrap-anywhere">
+        <Markdown components={{
+          a: literal,
+          img: literal,
+          strong: ({ children }) => <strong className="font-medium">
+            {typeof children === 'string' ? children.replaceAll('****', '\n') : children}
+          </strong>,
+        }}>{text}</Markdown>
+      </div>
+    </details>
+  );
+});
+
+function MessageBody({ event }: MessageBubbleProps) {
   const isUser = event.source === 'user';
   const timestamp = Date.parse(event.timestamp);
   return (

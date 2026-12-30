@@ -237,6 +237,10 @@ function ChatApp() {
         dispatch({ type: 'APPLY_MESSAGE_EVENTS', events: [event] });
         if (event.type === 'message.started') return;
       }
+      if (event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
+        flushStreamingDeltas();
+        dispatch({ type: 'APPLY_OPERATION_EVENT', event });
+      }
       if (snapshotRefreshTimerRef.current !== null) {
         window.clearTimeout(snapshotRefreshTimerRef.current);
       }

@@ -1,5 +1,6 @@
 import { groupSubagentOperations, subagentDisplay } from './subagentPresentation.ts';
 import { answeredUserInput } from './userInput.ts';
+import { hasMessageContent } from './types.ts';
 import type { ExperimentExecution } from './experimentExecutions.ts';
 import type {
   ActionEvent,
@@ -52,6 +53,8 @@ export function snapshotToChatEvents(
   for (const item of snapshot.timeline) {
     const ownership = { turn_id: item.turn_id, task_id: item.task_id, started_seq: item.started_seq };
     if (item.kind === 'message') {
+      const content = item.content.map(toLegacyContent);
+      const reply = item.project_reply || item.preparation_reply;
       events.push({
         ...ownership,
         kind: 'MessageEvent',
@@ -64,10 +67,12 @@ export function snapshotToChatEvents(
           ? {delivery_status: item.status === 'completed' ? 'acknowledged' as const : 'pending' as const} : {}),
         preparation_reply: Boolean(item.preparation_reply),
         project_reply: Boolean(item.project_reply),
+        ...(item.role === 'assistant' && item.reasoning?.trim() ? { reasoning: item.reasoning } : {}),
         execution_notice: item.execution_notice,
         llm_message: {
           role: item.role,
-          content: item.content.map(toLegacyContent),
+          content: item.role === 'assistant' && reply && !hasMessageContent(content)
+            ? [{ type: 'text', text: reply }] : content,
         },
       });
       continue;
@@ -224,6 +229,7 @@ export function toObservation(item: TimelineOperation): ObservationEvent {
   return {
     kind: 'ObservationEvent',
     id: `${item.item_id}:observation`,
+    run_id: item.run_id,
     timestamp: subagentDisplay(item.details)?.ended_at ?? item.completed_at ?? '',
     source: 'environment',
     tool_name: item.name,

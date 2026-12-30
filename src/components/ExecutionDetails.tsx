@@ -27,7 +27,8 @@ export function ExecutionDetails({ label, summary, workingText, running = false,
   const intervals = useMemo(() => timing !== undefined ? timing ?? [null] : startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt, timing]);
   const hasDetails = events.length > 0 || Boolean(children);
   if (!hasDetails && !running && !timing) return null;
-  const plan = open ? getLatestPlan(events) : undefined;
+  const plan = getLatestPlan(events);
+  const explanation = typeof plan?.explanation === 'string' && plan.explanation.trim() ? plan.explanation : null;
   const rowClasses = 'flex min-h-8 w-fit max-w-full items-center gap-2 rounded-md py-1 pr-2 text-sm leading-5 text-gray-500';
   const heading = <>
     <span role={running ? 'img' : undefined} aria-label={running ? '执行中' : undefined}
@@ -51,6 +52,7 @@ export function ExecutionDetails({ label, summary, workingText, running = false,
 
   return (
     <ToolTimingScope running={running}>
+      {explanation && <p className="mb-1 whitespace-pre-wrap text-sm leading-6 text-slate-700 wrap-anywhere">{explanation}</p>}
       <details onToggle={event => setOpen(event.currentTarget.open)} className="group/activity mb-2 min-w-0">
         <summary className={`${rowClasses} cursor-pointer list-none hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden`}>
           {heading}

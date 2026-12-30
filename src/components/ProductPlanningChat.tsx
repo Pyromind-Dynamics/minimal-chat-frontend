@@ -447,7 +447,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       // A redacted completion still advances the snapshot's context measurements.
       if (event.type !== 'message.completed') return;
     }
-    if (isProject && event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
+    if (event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
       dispatch({ type: 'APPLY_OPERATION_EVENT', event });
     }
     if (event.type === 'subagent.activity') {
@@ -457,7 +457,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       void refreshProjects().catch(failure => console.warn('Project list refresh failed:', messageOf(failure)));
     }
     scheduleRefresh();
-  }, [dispatch, isProject, refreshProjects, scheduleRefresh]);
+  }, [dispatch, refreshProjects, scheduleRefresh]);
 
   const connection = useProductEventStream({
     conversationId: loading || openError ? null : state.conversationId,
