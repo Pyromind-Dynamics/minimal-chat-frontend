@@ -17,6 +17,14 @@ export interface OpenAIImageContent {
 
 export type ContentItem = TextContent | ImageContent | OpenAIImageContent;
 
+export function hasMessageContent(content: ContentItem[]): boolean {
+  return content.some(item => {
+    if (item.type === 'text') return Boolean(item.text.trim());
+    if (item.type === 'image') return item.image_urls.some(url => url.trim().length > 0);
+    return item.type === 'image_url' && Boolean(item.image_url.url.trim());
+  });
+}
+
 export interface ExecutionNoticeLink {
   source_message_id?: string;
   source_seq?: number;
@@ -38,6 +46,7 @@ export interface MessageEvent {
   command_id?: string | null;
   preparation_reply?: boolean;
   project_reply?: boolean;
+  reasoning?: string | null;
   user_input_exchange?: UserInputExchange[];
   delivery_status?: PendingOutboundMessage['status'];
   awaiting_main_agent?: boolean;
@@ -126,6 +135,7 @@ export interface WorkflowFileObservation extends BaseObservation {
 export interface ObservationEvent {
   kind: 'ObservationEvent';
   id: string;
+  run_id?: string | null;
   timestamp: string;
   source: 'environment';
   tool_name?: string;
@@ -271,6 +281,7 @@ export interface TimelineMessage {
   command_id?: string | null;
   preparation_reply?: string | null;
   project_reply?: string | null;
+  reasoning?: string | null;
   execution_notice?: ExecutionNoticeLink;
   item_id: string;
   started_seq: number;

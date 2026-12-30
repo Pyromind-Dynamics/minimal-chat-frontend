@@ -38,21 +38,28 @@ export function projectTimelineEvents(
       message = { ...message, content: content(event.payload.content) };
     } else if (event.type === 'message.delta' && message.status === 'streaming') {
       const text = typeof event.payload.text === 'string' ? event.payload.text : '';
-      const blocks = [...message.content];
+      const blocks = text ? [...message.content] : message.content;
       const last = blocks.at(-1);
-      if (last?.type === 'text') blocks[blocks.length - 1] = { ...last, text: last.text + text };
-      else blocks.push({ type: 'text', text });
+      if (text && last?.type === 'text') blocks[blocks.length - 1] = { ...last, text: last.text + text };
+      else if (text) blocks.push({ type: 'text', text });
+      const reasoning = event.payload.reasoning_delta;
       const projectDelta = event.payload.project_reply_delta;
       const preparationDelta = event.payload.preparation_reply_delta;
       message = { ...message, content: blocks,
+        ...(message.role === 'assistant' && typeof reasoning === 'string'
+          ? { reasoning: (message.reasoning ?? '') + reasoning } : {}),
         preparation_reply: typeof preparationDelta === 'string' ? (message.preparation_reply ?? '') + preparationDelta : message.preparation_reply,
         project_reply: typeof projectDelta === 'string' ? (message.project_reply ?? '') + projectDelta : message.project_reply };
     } else if (event.type === 'message.completed') {
       const projectReply = event.payload.project_reply;
+      const preparationReply = event.payload.preparation_reply;
+      const reasoning = event.payload.reasoning;
       message = {
         ...message, status: 'completed', completed_seq: event.seq,
-        content: 'content' in event.payload ? content(event.payload.content) : message.content,
-        preparation_reply: typeof event.payload.preparation_reply === 'string' ? event.payload.preparation_reply : message.preparation_reply,
+        ...(message.role === 'assistant' && typeof reasoning === 'string' ? { reasoning: reasoning || null } : {}),
+        content: 'content' in event.payload ? content(event.payload.content)
+          : projectReply === null || preparationReply === null ? [] : message.content,
+        preparation_reply: typeof preparationReply === 'string' || preparationReply === null ? preparationReply : message.preparation_reply,
         project_reply: typeof projectReply === 'string' || projectReply === null ? projectReply : message.project_reply,
       };
     }
@@ -85,7 +92,9 @@ function applyOperationEvent(timeline: TimelineItem[], event: ProductEvent) {
       kind: 'operation', item_id: id, started_seq: event.seq, name: typeof name === 'string' ? name : 'operation',
       started_at: starting ? event.occurred_at : undefined,
       category: starting && category !== 'observation' ? 'tool' : 'observation', status: 'running',
-      arguments: starting ? args ?? {} : {}, output: [], thought: [], details: null,
+      arguments: starting ? args ?? {} : {}, output: [], details: null,
+      thought: starting ? content(event.payload.thought).flatMap(block =>
+        block?.type === 'text' && typeof block.text === 'string' ? [{ type: 'text' as const, text: block.text }] : []) : [],
       run_id: event.run_id, task_id: event.task_id, turn_id: event.turn_id,
     };
   if (!starting) {

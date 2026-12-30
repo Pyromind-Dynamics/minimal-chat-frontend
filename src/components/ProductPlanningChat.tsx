@@ -26,6 +26,7 @@ import {
 } from '../requestOverrides';
 import { PreparationWelcome } from './PreparationWelcome';
 import { ChatEventList, ChatPanel } from './ChatPanel';
+import { ActivityTimeline } from './MessageBubble';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
 import { ToolDuration } from './ToolDuration';
@@ -447,7 +448,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       // A redacted completion still advances the snapshot's context measurements.
       if (event.type !== 'message.completed') return;
     }
-    if (isProject && event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
+    if (event.type.startsWith('operation.') && typeof event.payload.operation_id === 'string') {
       dispatch({ type: 'APPLY_OPERATION_EVENT', event });
     }
     if (event.type === 'subagent.activity') {
@@ -457,7 +458,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       void refreshProjects().catch(failure => console.warn('Project list refresh failed:', messageOf(failure)));
     }
     scheduleRefresh();
-  }, [dispatch, isProject, refreshProjects, scheduleRefresh]);
+  }, [dispatch, refreshProjects, scheduleRefresh]);
 
   const connection = useProductEventStream({
     conversationId: loading || openError ? null : state.conversationId,
@@ -1192,18 +1193,21 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
               </header>
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
                 timeline={projectTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
-                  {projectTimeline.map(entry => {
-                    if (entry.kind === 'workflow') return <WorkflowStatus
-                      key={`workflow:${entry.task.task_id}`} task={entry.task} />;
-                    if (entry.kind === 'conversation') return <EchoMindConversationTimeline key={`conversation:${entry.id}`}
-                      events={entry.events} executionEvents={entry.tools} snapshot={state.snapshot}
-                      options={options} onOpenConfirmation={() => openConfirmation()} />;
-                    if (entry.kind === 'reply') return <ChatEventList key={`message:${entry.message.id}`}
-                      events={[entry.message]} requestOptions={options} />;
-                    const activity = summarizeToolActivity(entry.events);
-                    return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                      timing={timing(entry.events, entry.run) ?? undefined} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
-                  })}
+                  <ActivityTimeline items={projectTimeline} eventFor={entry =>
+                    entry.kind === 'reply' ? entry.message : entry.kind === 'tools' ? entry.events[0] : undefined}>
+                    {entry => {
+                      if (entry.kind === 'workflow') return <WorkflowStatus
+                        key={`workflow:${entry.task.task_id}`} task={entry.task} />;
+                      if (entry.kind === 'conversation') return <EchoMindConversationTimeline key={`conversation:${entry.id}`}
+                        events={entry.events} executionEvents={entry.tools} snapshot={state.snapshot}
+                        options={options} onOpenConfirmation={() => openConfirmation()} />;
+                      if (entry.kind === 'reply') return <ChatEventList key={`message:${entry.message.id}`}
+                        events={[entry.message]} requestOptions={options} />;
+                      const activity = summarizeToolActivity(entry.events);
+                      return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
+                        timing={timing(entry.events, entry.run) ?? undefined} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
+                    }}
+                  </ActivityTimeline>
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} workingText={projectWorkingText} running={liveProjectActivity.running}
                     timing={timing(liveProjectTools, snapshot?.active_run_id, true) ?? undefined} events={liveProjectTools} options={options} />}

@@ -1,4 +1,4 @@
-import type { ChatEvent, ConversationSnapshot, MessageEvent } from './types';
+import { hasMessageContent, type ChatEvent, type ConversationSnapshot, type MessageEvent } from './types.ts';
 import { executionProgressLabel, type ExperimentExecution } from './experimentExecutions.ts';
 import { projectContinuationTaskId } from './preparation.ts';
 import { workflowPositions } from './workflowStatus.ts';
@@ -18,11 +18,13 @@ export function hasVisibleMessage(event: ChatEvent): event is MessageEvent {
   // Cached snapshots from older runtimes may still carry workflow notices.
   if (event.source === 'agent' && (event.id.startsWith('execution-notice:studio:')
     || /^external-task:.+:(continuation|notice)$/.test(event.id))) return false;
-  return event.llm_message.content.some(item => {
-    if (item.type === 'text') return item.text.trim().length > 0;
-    if (item.type === 'image') return item.image_urls.length > 0;
-    return item.image_url.url.length > 0;
-  });
+  return hasMessageContent(event.llm_message.content)
+    || (event.llm_message.role === 'assistant' && Boolean(event.reasoning?.trim()));
+}
+
+function isReasoningOnly(event: ChatEvent) {
+  return event.kind === 'MessageEvent' && Boolean(event.reasoning?.trim())
+    && !hasMessageContent(event.llm_message.content);
 }
 
 export function presentEchoMindMessage<T extends ChatEvent>(event: T): T {
@@ -59,13 +61,14 @@ export function preparationChatEvents(events: ChatEvent[], externalTasks: Extern
     .map(task => task.task_id));
   return publicChatEvents(events.filter(event => {
     if (event.kind === 'MessageEvent' && (event.user_input_exchange?.length || event.preparation_reply)) return true;
-    if (event.kind === 'MessageEvent' && event.project_reply && !event.execution_notice
+    if (event.kind === 'MessageEvent' && (event.project_reply || isReasoningOnly(event)) && !event.execution_notice
       && event.task_id && preparationTasks.has(event.task_id)
       && event.run_id?.startsWith(`callback:${event.task_id}:`)) return true;
     if (isImmediateMessage(event)) return false;
     if (event.task_id) {
       const callback = event.task_id.startsWith('preparation-');
-      return callback && ((event.kind === 'MessageEvent' && event.source === 'user' && Boolean(event.command_id))
+      return callback && (isReasoningOnly(event)
+        || (event.kind === 'MessageEvent' && event.source === 'user' && Boolean(event.command_id))
         || (event.kind === 'ServerErrorEvent' && event.severity === 'error'));
     }
     return event.kind !== 'MessageEvent' || !event.project_reply;
@@ -76,7 +79,7 @@ type MainAgentMessage = Extract<ChatEvent, { kind: 'MessageEvent' }>;
 
 function isMainAgentMessage(event: ChatEvent): event is MainAgentMessage {
   return hasVisibleMessage(event) && (Boolean(event.user_input_exchange?.length) || isImmediateMessage(event)
-    || (event.source === 'agent' && event.project_reply === true));
+    || (event.source === 'agent' && (event.project_reply === true || isReasoningOnly(event))));
 }
 
 export function mainAgentMessages(events: ChatEvent[], activeRunId?: string | null, status?: ConversationSnapshot['status']): MainAgentMessage[] {
@@ -113,9 +116,10 @@ export function mainAgentProjectEntries(
   const visibleReplies = new Map(replies.map(message => [message.id, message]));
   const keyFor = (event: ChatEvent) => 'id' in event && event.id ? event.id : event;
   const conversationMessages = new Map(preparation?.messages.map(message => [keyFor(message), message]));
-  const turns = new Map<string, MainAgentConversationEntry>();
-  const actions = new Map(tools.flatMap(event => event.kind === 'ActionEvent' ? [[event.id, event] as const] : []));
-  const observations = observationsFor(tools);
+  const turns = new Set<string>();
+  const allTools = preparation?.tools.length ? tools.concat(preparation.tools) : tools;
+  const actions = new Map(allTools.flatMap(event => event.kind === 'ActionEvent' ? [[event.id, event] as const] : []));
+  const observations = observationsFor(allTools);
   const entries: MainAgentEntry[] = [];
   const ordered = withRecoveredMessages(events);
   const positions = workflowPositions(ordered, workflows);
@@ -130,16 +134,22 @@ export function mainAgentProjectEntries(
     addWorkflows(index);
     const key = keyFor(event);
     const conversation = conversationMessages.get(key);
-    if (conversation) {
+    // A project reply or workflow can split a single turn. Only attach tools
+    // to the current conversation segment, never to one above that boundary.
+    const previous = entries.at(-1);
+    const inPreparation = previous?.kind === 'conversation' && !event.task_id
+      && event.turn_id && turns.has(event.turn_id);
+    if (conversation && (!isReasoningOnly(conversation) || inPreparation)) {
       let group = entries.at(-1);
       if (group?.kind !== 'conversation') {
+        turns.clear();
         group = { kind: 'conversation', id: typeof key === 'string' ? key : `notice:${entries.length}`, events: [], tools: [] };
         entries.push(group);
       }
       group.events.push(conversation);
       if (conversation.kind === 'MessageEvent' && conversation.llm_message.role === 'user') {
         const turn = conversation.turn_id ?? conversation.command_id ?? conversation.id;
-        if (!turns.has(turn)) turns.set(turn, group);
+        turns.add(turn);
       }
     } else if (event.kind === 'MessageEvent') {
       const message = visibleReplies.get(event.id);
@@ -147,6 +157,12 @@ export function mainAgentProjectEntries(
     } else if (event.kind === 'ActionEvent') {
       const action = actions.get(event.id);
       if (!action) continue;
+      const observation = observations.get(action.id);
+      if (inPreparation) {
+        previous.tools.push(action);
+        if (observation) previous.tools.push(observation);
+        continue;
+      }
       const run = action.run_id ?? action.task_id ?? action.turn_id ?? action.id;
       let group = entries.at(-1);
       if (group?.kind !== 'tools' || group.run !== run) {
@@ -154,14 +170,10 @@ export function mainAgentProjectEntries(
         entries.push(group);
       }
       group.events.push(action);
-      const observation = observations.get(action.id);
       if (observation) group.events.push(observation);
     }
   }
   addWorkflows(ordered.length);
-  for (const tool of preparation?.tools ?? []) {
-    if (tool.turn_id) turns.get(tool.turn_id)?.tools.push(tool);
-  }
   return entries;
 }
 
@@ -202,7 +214,8 @@ export function mainAgentToolbars(
   for (const entry of entries.toReversed()) {
     if (entry.kind !== 'tools') {
       history.push(entry);
-      if (entry.kind === 'reply' && entry.message.source === 'agent' && isSent(entry.message)) laterReplies.add(entry.message);
+      if (entry.kind === 'reply' && entry.message.source === 'agent'
+        && (entry.message.reasoning || isSent(entry.message))) laterReplies.add(entry.message);
       continue;
     }
     const observations = observationsFor(entry.events);
@@ -236,7 +249,7 @@ export function mergeChatHistory(manager: ChatEvent[], chat: ChatEvent[]): ChatE
       result.push(next);
       index++;
     }
-    result.push('id' in event && event.id ? { ...event, id: 'chat:' + event.id } : event);
+    result.push('id' in event && event.id ? { ...event, id: 'chat:' + event.id, started_seq: undefined } : event);
   }
   return result.concat(manager.slice(index));
 }
@@ -405,6 +418,7 @@ export function groupEchoMindTurns(
   const queuedTasks = new Set(executionSnapshot?.experiment_queue?.map(task => task.task_id));
   const taskOrigins = new Map(Object.entries(executionSnapshot?.task_origins ?? {}));
   const turnsById = new Map<string, EchoMindTurn>();
+  const reasoningTurns = new Map<string, EchoMindTurn>();
   for (const event of chatEvents) {
     if (!hasVisibleMessage(event) || event.llm_message.role !== 'user') continue;
     const id = event.turn_id ?? event.command_id ?? event.id;
@@ -448,6 +462,10 @@ export function groupEchoMindTurns(
         continue;
       }
       const message = presentEchoMindMessage(event);
+      if (owner && message.kind === 'MessageEvent' && message.reasoning && message.run_id
+        && message.started_seq !== undefined && !message.turn_id) {
+        reasoningTurns.set(message.run_id, owner);
+      }
       (owner?.messages ?? leading).push(message);
       const last = entries.at(-1);
       if (last?.kind === 'messages' && last.turn === owner) last.messages.push(message);
@@ -522,7 +540,8 @@ export function groupEchoMindTurns(
     const run = lineage.experimentForEvent(event);
     const root = rootForTask(lineage.taskForEvent(event)) ?? rootForTask(run?.platform_task_id ?? undefined);
     const state = progress.get(root ?? '');
-    const directTurn = !run?.stage_id && event.turn_id ? turnsById.get(event.turn_id) : undefined;
+    const directTurn = !run?.stage_id && event.turn_id ? turnsById.get(event.turn_id)
+      : !event.turn_id && 'run_id' in event && event.run_id ? reasoningTurns.get(event.run_id) : undefined;
     if (state) {
       state.turn.execution.push(event);
       state.hasActivity = true;
@@ -661,8 +680,10 @@ export function executionLineage(snapshot: ConversationSnapshot | null) {
     if (item?.kind === 'operation' && item.execution) return experiments.get(item.execution.task_run_id);
     const taskId = taskForEvent(event);
     const runId = item && 'run_id' in item ? item.run_id : undefined;
+    // Launching a stage does not transfer the parent turn's own tools into it.
+    const parent = runId && !(event.turn_id && !event.task_id) ? byParentRun.get(runId) : undefined;
     return (taskId ? byPlatformTask.get(taskId) : undefined)
-      ?? (runId ? experiments.get(runId) ?? byParentRun.get(runId) ?? undefined : undefined);
+      ?? (runId ? experiments.get(runId) : undefined) ?? parent ?? undefined;
   };
   return { items, taskForRun, taskForEvent, experiments, taskByExperiment, experimentForEvent };
 }

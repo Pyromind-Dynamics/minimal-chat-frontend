@@ -1,4 +1,6 @@
-import type { MessageEvent, UserInputExchange } from '../types';
+import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react';
+import Markdown, { type ExtraProps } from 'react-markdown';
+import { hasMessageContent, type ChatEvent, type MessageEvent, type UserInputExchange } from '../types';
 import { ContentList } from './ContentList';
 
 const messageTimeFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -10,10 +12,91 @@ interface MessageBubbleProps {
   event: MessageEvent;
 }
 
+function reasoningText(event: MessageEvent) {
+  return event.source === 'agent' && event.llm_message.role === 'assistant'
+    && !event.user_input_exchange?.length && typeof event.reasoning === 'string' && event.reasoning.trim() ? event.reasoning : null;
+}
+
 export function MessageBubble({ event }: MessageBubbleProps) {
   if (event.user_input_exchange?.length) {
     return <UserInputHistoryCard exchanges={event.user_input_exchange} />;
   }
+  const reasoning = reasoningText(event);
+  return <>
+    {reasoning && <ReasoningBlock key={event.id} id={event.id} text={reasoning} />}
+    {(event.source === 'user' || hasMessageContent(event.llm_message.content)) && <MessageBody event={event} />}
+  </>;
+}
+
+const ReasoningVisibility = createContext<{
+  first: string; open: boolean; setOpen: (open: boolean) => void;
+} | null>(null);
+
+function ReasoningGroup({ first, children }: { first: string; children: ReactNode }) {
+  const [open, setOpen] = useState(true);
+  const visibility = useMemo(() => ({ first, open, setOpen }), [first, open]);
+  return <ReasoningVisibility.Provider value={visibility}>{children}</ReasoningVisibility.Provider>;
+}
+
+// Share a disclosure across the assistant's consecutive steps. The tool rows
+// remain siblings of the text, so folding never hides a call or its result.
+export function ActivityTimeline<T>({ items, eventFor, children }: {
+  items: T[];
+  eventFor: (item: T) => ChatEvent | undefined;
+  children: (item: T, index: number) => ReactNode;
+}) {
+  const output: ReactNode[] = [];
+  let group: { first: Extract<ChatEvent, { kind: 'MessageEvent' }>; rows: ReactNode[] } | undefined;
+  function flush() {
+    if (!group) return;
+    output.push(<ReasoningGroup key={`thinking:${group.first.id}`} first={group.first.id}>{group.rows}</ReasoningGroup>);
+    group = undefined;
+  }
+  items.forEach((item, index) => {
+    const event = eventFor(item);
+    const thinking = event?.kind === 'MessageEvent' && reasoningText(event) ? event : undefined;
+    const step = event?.kind === 'ActionEvent' ? event : thinking;
+    if (group && (!step || (step.turn_id ?? null) !== (group.first.turn_id ?? null)
+      || (step.task_id ?? null) !== (group.first.task_id ?? null)
+      || (step.run_id ?? null) !== (group.first.run_id ?? null))) flush();
+    if (!group && thinking) group = { first: thinking, rows: [] };
+    (group?.rows ?? output).push(children(item, index));
+    if (event?.kind === 'MessageEvent' && hasMessageContent(event.llm_message.content)) flush();
+  });
+  flush();
+  return output;
+}
+
+const ReasoningBlock = memo(function ReasoningBlock({ id, text }: { id: string; text: string }) {
+  const group = useContext(ReasoningVisibility);
+  const literal = ({ node }: ExtraProps) => text.slice(node?.position?.start.offset, node?.position?.end.offset);
+  const body = <div className="ml-2 mb-1 border-l-2 border-slate-200 pl-4 text-[13px] leading-5 text-slate-600 whitespace-pre-wrap wrap-anywhere">
+    <Markdown components={{
+      a: literal,
+      img: literal,
+      strong: ({ children }) => <strong className="font-medium">
+        {typeof children === 'string' ? children.replaceAll('****', '\n') : children}
+      </strong>,
+    }}>{text}</Markdown>
+  </div>;
+  if (group && group.first !== id) return group.open ? body : null;
+  return (
+    <details data-message-reasoning open={group?.open ?? true} onToggle={event => group?.setOpen(event.currentTarget.open)}
+      className="group/reasoning mb-1 min-w-0 text-slate-600">
+      <summary className="flex min-h-7 w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 pr-2 text-xs font-medium hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
+        思考
+        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+          strokeLinecap="round" strokeLinejoin="round"
+          className="size-3 transition-transform group-open/reasoning:rotate-90 motion-reduce:transition-none">
+          <path d="m6 4 4 4-4 4" />
+        </svg>
+      </summary>
+      {body}
+    </details>
+  );
+});
+
+function MessageBody({ event }: MessageBubbleProps) {
   const isUser = event.source === 'user';
   const timestamp = Date.parse(event.timestamp);
   return (

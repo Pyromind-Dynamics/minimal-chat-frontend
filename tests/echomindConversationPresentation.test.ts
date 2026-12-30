@@ -3,7 +3,11 @@ import test from 'node:test';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createServer } from 'vite';
-import { groupEchoMindTurns, isImmediateMessage, mainAgentEvents, mainAgentMessages, mainAgentProjectEntries, mergeChatHistory, preparationChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../src/echomindConversationPresentation.ts';
+import {
+  groupEchoMindTurns, isImmediateMessage, mainAgentEvents, mainAgentMessages, mainAgentProjectEntries,
+  mainAgentToolbars, mergeChatHistory, preparationChatEvents, publicChatEvents, splitPreparationTools,
+  toolsAfterMessages, visibleExecutionEvents,
+} from '../src/echomindConversationPresentation.ts';
 import { snapshotToChatEvents } from '../src/productSnapshot.ts';
 import { projectTimelineEvents } from '../src/productMessages.ts';
 import { summarizeToolActivity, toolActivityHeading } from '../src/toolActivityPresentation.ts';
@@ -201,6 +205,21 @@ test('the activity heading falls back to the tool label for private or multiline
   }
 });
 
+test('the collapsed heading keeps completed calls in order and flags failures during a later call', () => {
+  const items = ['read', 'read', 'write', 'read', 'terminal'].map((name, index) =>
+    operation('tool-' + index, index + 1, 'run', {name, arguments: {command: 'private command'},
+      status: index === 2 ? 'failed' : index === 4 ? 'running' : 'completed'}));
+  const heading = toolActivityHeading(snapshotToChatEvents(snapshot(items)));
+  assert.deepEqual(heading?.finished, [
+    {title: '读取文件', count: 2, failed: false},
+    {title: '写入文件', count: 1, failed: true},
+    {title: '读取文件', count: 1, failed: false},
+  ]);
+  assert.equal(heading?.failed, 1);
+  assert.equal(heading?.active, true);
+  assert.equal(heading?.title, '运行命令');
+});
+
 test('tool activity changes from a running action to a compact outcome without exposing arguments', () => {
   const completed = ['read', 'read', 'write', 'product_versions'].map((name, index) =>
     operation(`completed-${index}`, index + 1, 'run', { name, status: 'completed',
@@ -235,6 +254,62 @@ test('preparation tool calls appear under their direct turn while unbound activi
   const toolIds = (items: typeof tools) => items.filter(event => event.kind === 'ActionEvent').map(event => event.id);
   assert.deepEqual(turns.map(turn => toolIds(turn.execution)), [['slow-read'], ['terminal-job']]);
   assert.deepEqual(toolIds(background), ['unbound']);
+});
+
+test('launching a stage keeps calls in order between reasoning messages on the parent turn', () => {
+  const turn_id = 'request';
+  const state = snapshot([
+    { ...message('user', 1, 'user', 'parent'), turn_id },
+    { ...message('first', 2, 'assistant', 'parent'), turn_id, content: [], reasoning: 'First' },
+    { ...operation('read', 3, 'parent', { status: 'completed' }), turn_id },
+    { ...message('second', 4, 'assistant', 'parent'), turn_id, content: [], reasoning: 'Second' },
+    { ...operation('check', 5, 'parent'), turn_id },
+    { ...operation('stage-call', 6, 'callback'), turn_id, task_id: 'workflow' },
+  ], {
+    external_tasks: [{ task_id: 'workflow', run_id: 'parent', status: 'running' }],
+    experiment_executions: [{
+      run_id: 'stage-run', task_id: 'training', project_id: 'project', stage_id: 'train', task_name: 'Train',
+      role_id: 'main', state: 'waiting_platform', report_state: 'not_started', platform_task_id: 'workflow',
+      plan_revision: null, fingerprint: null, proposal: null, metrics: null, artifacts: [],
+    }],
+  });
+  const events = snapshotToChatEvents(state);
+  const tools = visibleExecutionEvents(events).filter(event => event.kind !== 'MessageEvent');
+  const { turns, background } = groupEchoMindTurns(preparationChatEvents(events), tools, state);
+  assert.deepEqual([...toolsAfterMessages(turns)].map(([anchor, group]) => [anchor.id, ...group.map(e => e.id)]), [
+    ['first', 'read', 'read:observation'],
+    ['second', 'check', 'check:observation'],
+  ]);
+  assert.deepEqual(background.map(e => e.id), ['stage-call', 'stage-call:observation']);
+});
+
+test('a project reply or workflow splits a turn without moving later calls back above it', () => {
+  const turn_id = 'request';
+  for (const boundary of ['reply', 'workflow']) {
+    const state = snapshot([
+      { ...message('user', 1, 'user', 'run'), turn_id },
+      { ...operation('before', 2, 'run', { status: 'completed', name: 'submit_workflow',
+        details: { task_id: 'workflow' } }), turn_id },
+      ...(boundary === 'reply' ? [{ ...message('reply', 3, 'assistant', 'run'), turn_id, project_reply: 'Update' }] : []),
+      { ...operation('after', 4, 'run', { status: 'completed' }), turn_id },
+      { ...message('progress', 5, 'assistant', 'run'), turn_id, reasoning: 'Next', content: [] },
+      { ...operation('current', 6, 'run'), turn_id },
+    ], { active_run_id: 'run' });
+    const events = snapshotToChatEvents(state);
+    const messages = preparationChatEvents(events);
+    const tools = visibleExecutionEvents(events).filter(event => event.kind !== 'MessageEvent');
+    const split = splitPreparationTools(messages, tools);
+    const entries = mainAgentProjectEntries(events, split.project, mainAgentMessages(events),
+      { messages, tools: split.preparation },
+      boundary === 'workflow' ? [{ task_id: 'workflow', run_id: 'run', status: 'running' }] : []);
+    const { history, live } = mainAgentToolbars(entries, state, state.status);
+    assert.deepEqual(history.map(entry => {
+      if (entry.kind === 'workflow') return entry.task.task_id;
+      if (entry.kind === 'reply') return entry.message.id;
+      return (entry.kind === 'conversation' ? entry.events.concat(entry.tools) : entry.events).map(e => e.id);
+    }), [['user', 'before', 'before:observation'], boundary, ['after', 'after:observation'], 'progress']);
+    assert.deepEqual(live.map(e => e.id), ['current', 'current:observation']);
+  }
 });
 
 test('only tools directly invoked in the preparation conversation move with its messages', () => {

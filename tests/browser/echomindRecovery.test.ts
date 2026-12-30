@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { before, after, test, type TestContext } from 'node:test';
-import { chromium, type Browser } from 'playwright-core';
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { preview, type PreviewServer } from 'vite';
 
 let browser: Browser;
@@ -205,6 +205,49 @@ test('persistent gateway errors keep the retry action and the requested conversa
   await page.locator('header').getByText('available').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
   await input.fill('重试成功');
+});
+
+test('public progress stays between tool groups during streaming and replay, with no invented commentary', async t => {
+  const { page, open } = await setup(t);
+  const turn = { run_id: 'run', turn_id: 'turn' };
+  const state = { ...snapshot('available'), status: 'running', active_run_id: 'run' };
+  const text = '已核对训练输入，接下来检查可用 GPU。';
+  const user = { ...turn, kind: 'message', item_id: 'question', role: 'user', status: 'completed',
+    started_seq: 1, content: [{ type: 'text', text: '核对训练条件' }] };
+  const tool = { ...turn, kind: 'operation', category: 'tool', output: [], thought: [], details: null };
+  const read = { ...tool, item_id: 'read', name: 'read', started_seq: 2, status: 'completed', arguments: {} };
+  const next = { ...tool, item_id: 'next', name: 'terminal', started_seq: 6, status: 'running',
+    arguments: { command: 'PRIVATE_COMMAND' } };
+  const progress = { ...turn, kind: 'message', role: 'assistant', item_id: 'progress', started_seq: 4,
+    status: 'completed', content: [{ type: 'text', text }] };
+  let replay = false;
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: replay
+    ? { ...state, through_seq: 6, timeline: [user, read, progress, next] }
+    : { ...state, timeline: [user] } }));
+  const frames = [
+    { type: 'operation.started', payload: { operation_id: 'read', name: 'read' } },
+    { type: 'operation.completed', payload: { operation_id: 'read' } },
+    { type: 'message.delta', payload: { message_id: 'progress', text } },
+    { type: 'message.completed', payload: { message_id: 'progress', role: 'assistant', content: progress.content } },
+    { type: 'operation.started', payload: { operation_id: 'next', name: 'terminal', arguments: next.arguments } },
+  ].map((frame, index) => 'data: ' + JSON.stringify({ ...frame, ...turn, seq: index + 2, conversation_id: 'available' }) + '\n\n');
+  await page.route('**/available/events?*', route => route.fulfill({
+    contentType: 'text/event-stream', body: replay ? ': connected\n\n' : frames.join(''),
+  }));
+  const log = page.getByRole('log', { name: 'EchoMind 对话记录' });
+  for (const mode of ['stream', 'replay']) {
+    replay = mode === 'replay';
+    if (replay) await page.reload();
+    else await open('available');
+    await log.locator('summary').getByText('正在运行命令…', { exact: true }).waitFor();
+    const transcript = await log.innerText();
+    assert.match(transcript, /核对训练条件.*读取文件.*已核对训练输入，接下来检查可用 GPU。.*正在运行命令…/s);
+    assert.equal(await log.locator('summary').first().getByTitle('读取文件 1 次', { exact: true }).count(), 1);
+    assert.equal(await log.getByText(text, { exact: true }).count(), 1);
+    assert.equal(await log.locator('summary').count(), 2);
+    assert.equal(await log.locator('[data-tool-running-indicator]').count(), 1);
+    assert.doesNotMatch(transcript, /PRIVATE_COMMAND|已读取文件|已运行命令/);
+  }
 });
 
 test('history opens before chat and fetches a tool result only on expansion', async t => {
@@ -422,10 +465,7 @@ test('the context chart follows snapshot refreshes, shows compaction gaps and cl
   assert.deepEqual(writes, []);
 });
 
-test('private completions refresh context without rendering messages or polling per event', async t => {
-  const { page, open, writes } = await setup(t);
-  await page.clock.install();
-  // Keep the stream open so a reconnect cannot accidentally refresh the chart.
+async function mockOpenStream(page: Page) {
   await page.addInitScript(() => {
     const fetch = window.fetch.bind(window);
     window.fetch = (input, init) => {
@@ -440,6 +480,59 @@ test('private completions refresh context without rendering messages or polling 
       }), { headers: { 'Content-Type': 'text/event-stream' } }));
     };
   });
+}
+
+test('reasoning streams in place and stays collapsed when the answer arrives', async t => {
+  const { page, open } = await setup(t);
+  await mockOpenStream(page);
+  const turn = { turn_id: 'turn', run_id: 'run' };
+  const user = { ...turn, kind: 'message', item_id: 'question', role: 'user', status: 'completed',
+    started_seq: 1, content: [{ type: 'text', text: '问题' }] };
+  const first = '**片段一**';
+  const second = '**片段二**\n\n普通段落一\n\n普通段落二';
+  const message = { ...turn, kind: 'message', item_id: 'assistant', role: 'assistant', status: 'completed',
+    started_seq: 2, reasoning: first + second, content: [{ type: 'text', text: '正文' }] };
+  let replay = false;
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: replay ? 4 : 1, timeline: replay ? [user, message] : [user],
+  } }));
+  const send = (seq: number, type: string, payload: Record<string, unknown>) =>
+    page.evaluate(detail => { window.dispatchEvent(new CustomEvent('test-sse', { detail })); },
+      { ...turn, seq, type, conversation_id: 'available', payload: { message_id: 'assistant', role: 'assistant', ...payload } });
+  await open('available');
+  const log = page.getByRole('log', { name: 'EchoMind 对话记录' });
+  await log.getByText('问题', { exact: true }).waitFor();
+  const block = log.locator('details[data-message-reasoning]');
+  const toggle = block.locator('summary');
+  await send(2, 'message.delta', { reasoning_delta: first, text: '' });
+  await block.getByText('片段一', { exact: true }).waitFor();
+  assert.equal(await toggle.innerText(), '思考');
+  await toggle.click();
+  await send(3, 'message.delta', { reasoning_delta: second, text: '' });
+  const last = block.getByText('普通段落二', { exact: true });
+  await last.waitFor({ state: 'attached' });
+  assert.equal(await last.isVisible(), false);
+  assert.match(await block.textContent(), /片段一\s+片段二.*普通段落一.*普通段落二/s);
+  await send(4, 'message.completed', { reasoning: message.reasoning, content: message.content });
+  await log.getByText('正文', { exact: true }).waitFor();
+  assert.equal(await last.isVisible(), false);
+  await toggle.press('Enter');
+  await last.waitFor();
+  assert.match(await log.innerText(), /问题.*思考.*片段一\s+片段二.*普通段落一.*普通段落二.*正文/s);
+  replay = true;
+  await page.reload();
+  await last.waitFor();
+  assert.equal(await toggle.innerText(), '思考');
+  assert.doesNotMatch(await block.innerText(), /思考摘要|\*\*/);
+  assert.equal(await block.count(), 1);
+  assert.equal(await log.getByText('正文', { exact: true }).count(), 1);
+});
+
+test('private completions refresh context without rendering messages or polling per event', async t => {
+  const { page, open, writes } = await setup(t);
+  await page.clock.install();
+  // Keep the stream open so a reconnect cannot accidentally refresh the chart.
+  await mockOpenStream(page);
   let reads = 0;
   const tokens = [42000];
   await page.route(snapshotUrl('available'), route => {

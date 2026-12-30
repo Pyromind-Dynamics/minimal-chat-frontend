@@ -5,6 +5,7 @@ import { preview } from 'vite';
 
 async function setupOverview(t: TestContext, {
   withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '', revisions = false,
+  timeline = [] as unknown[],
 } = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
@@ -41,7 +42,7 @@ async function setupOverview(t: TestContext, {
   })) : [];
   const current = history.length + 1;
   const snapshot = {
-    conversation_id: 'c', status: withBaseline ? 'paused' : 'idle', through_seq: 5, capabilities: {}, timeline: [],
+    conversation_id: 'c', status: withBaseline ? 'paused' : 'idle', through_seq: Math.max(5, timeline.length), capabilities: {}, timeline,
     experiment_executions: revisions ? history.map(({plan_sequence}) => ({
       project_id: projectId, plan_sequence, stage_id:'data', task_id:'export', role_id:'main', state:'succeeded',
       run_id:'export-' + plan_sequence, plan_attempt:1, task_name:'Export', report_state:'not_started',
@@ -148,6 +149,44 @@ async function setupOverview(t: TestContext, {
   assert.equal(reports, 0);
   return {page, overview, expand, errors, pending, counts: () => ({reads, reports, catalog})};
 }
+
+test('Main Agent interleaves calls with reasoning and folds only the text up to the next reply', async t => {
+  const turn = {run_id: 'run', turn_id: 'run', status: 'completed'};
+  const message = (seq: number, reasoning: string, reply?: string) => ({
+    ...turn, kind: 'message', item_id: 'm' + seq, started_seq: seq, role: 'assistant', reasoning,
+    project_reply: reply, content: reply ? [{type: 'text', text: reply}] : [],
+  });
+  const tool = (seq: number, name: string, status = 'completed') => ({
+    ...turn, kind: 'operation', item_id: 't' + seq, started_seq: seq, category: 'tool', name, status,
+    arguments: {path: 'sample.json'}, output: [], thought: [],
+  });
+  const {page, errors} = await setupOverview(t, {timeline: [
+    {...message(1, ''), role: 'user', content: [{type: 'text', text: '检查这批数据。'}]},
+    tool(2, 'ls'), message(3, '', '已找到数据目录。'),
+    message(4, '核对训练样本'), tool(5, 'read'), tool(6, 'read'),
+    message(7, '检查工作流'), tool(8, 'write', 'failed'), tool(9, 'validate_workflow_dsl'),
+    message(10, '确认检查结果'), message(11, '', '配置检查完成。'),
+    message(12, '检查可用资源'), tool(13, 'get_available_gpu'),
+  ]});
+  const log = page.getByRole('log', {name: 'Main Agent 消息记录'});
+  await log.getByText('查询可用算力', {exact: true}).waitFor();
+  const toggles = log.locator('details[data-message-reasoning] > summary');
+  assert.equal(await toggles.count(), 2);
+  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*读取文件\s*×2.*检查工作流.*写入文件.*检查工作流配置.*失败 1 次.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
+  assert.doesNotMatch(await log.innerText(), /sample\.json/);
+  await toggles.first().click();
+  await log.getByText('确认检查结果', {exact: true}).waitFor({state: 'hidden'});
+  assert.doesNotMatch(await log.innerText(), /核对训练样本|检查工作流\s*\n|确认检查结果/);
+  assert.match(await log.innerText(), /读取文件.*写入文件.*失败 1 次.*配置检查完成.*检查可用资源/s);
+  await log.getByText('读取文件', {exact: true}).click();
+  const calls = log.getByRole('region', {name: 'Main Agent 工具活动'}).getByRole('button', {name: /read/});
+  await calls.last().waitFor();
+  assert.equal(await calls.count(), 2);
+  await toggles.first().press('Enter');
+  await log.getByText('确认检查结果', {exact: true}).waitFor();
+  assert.ok(await calls.first().isVisible());
+  assert.deepEqual(errors, []);
+});
 
 test('Overview shows completed datasets from consecutive revisions with the same stage ID', async t => {
   const {page, overview, expand, errors} = await setupOverview(t, {revisions: true});

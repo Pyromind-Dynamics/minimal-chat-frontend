@@ -172,7 +172,7 @@ export function ChatPanel({
           }}
         />
       ))}
-      {latestPlan && <PlanBlock plan={latestPlan.plan} />}
+      {latestPlan && <PlanBlock plan={latestPlan.plan} explanation={latestPlan.explanation} />}
       {children && <div ref={contentRef}>{children}</div>}
       {isCondensing && (
         <div
@@ -257,6 +257,9 @@ export function ChatEventList({
       if (event.action_id && actionIds.has(event.action_id)) {
         continue;
       }
+      // The snapshot's standalone plan already has a dedicated PlanBlock.
+      if (!event.action_id && event.tool_name === 'update_plan'
+        && event.observation.kind === 'UpdatePlanObservation' && !event.observation.is_error) continue;
       const workflowFile = getWorkflowFileObservation(event);
       if (isWorkflowFileObservationEvent(event) && workflowFile) {
         rendered.push(

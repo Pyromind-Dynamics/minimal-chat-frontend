@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { pendingTimelineEvents, projectTimelineEvents, receivedUserCommandIds } from '../src/productMessages.ts';
-import { mainAgentMessages } from '../src/echomindConversationPresentation.ts';
+import { groupEchoMindTurns, toolsAfterMessages, mainAgentMessages, mainAgentProjectEntries,
+  preparationChatEvents, publicChatEvents, visibleExecutionEvents } from '../src/echomindConversationPresentation.ts';
 import { snapshotToChatEvents } from '../src/productSnapshot.ts';
 import type { ConversationSnapshot, ProductEvent } from '../src/types.ts';
 
@@ -29,6 +30,51 @@ test('user and multiple assistant messages in one run retain separate identities
     event(7, 'message.delta', 'a2', 'final'),
   ]);
   assert.deepEqual(texts(result), ['hello', 'before tool', 'final']);
+});
+
+test('reasoning uses its own stream, survives rebasing and never becomes an answer', () => {
+  const delta = (seq: number, reasoning_delta: string) => ({
+    ...event(seq, 'message.delta', 'a'), payload: { message_id: 'a', text: '', reasoning_delta },
+  });
+  const first = delta(2, 'one');
+  const next = delta(3, ' two');
+  const partial = { ...projectTimelineEvents(snapshot, [first]), through_seq: 2 };
+  const live = projectTimelineEvents(partial, [next, { ...next, conversation_id: 'other', seq: 4 }, first, next]);
+  const end = (reasoning: string) => ({
+    ...event(4, 'message.completed', 'a'), payload: { message_id: 'a', role: 'assistant', content: [], reasoning },
+  });
+  assert.deepEqual(texts(live), ['hello', '']);
+  for (const state of [live, projectTimelineEvents(live, [end('one two')])]) {
+    const events = snapshotToChatEvents(state);
+    const agent = publicChatEvents(events).at(-1);
+    assert.ok(agent?.kind === 'MessageEvent');
+    assert.equal(agent.reasoning, 'one two');
+    assert.deepEqual(agent.llm_message.content, []);
+    assert.equal(preparationChatEvents(events).length, 2);
+    assert.equal(mainAgentMessages(events).length, 1);
+  }
+  const cleared = projectTimelineEvents(partial, [next, end('')]);
+  assert.equal(publicChatEvents(snapshotToChatEvents(cleared)).length, 1);
+});
+
+test('reasoning-only task messages stay between their tools in preparation and project history', () => {
+  const task_id = 'preparation-evidence:example';
+  const task = { task_id, run_id: 'callback' };
+  const tool = (seq: number) => ({ ...event(seq, 'operation.started', ''), ...task,
+    payload: { operation_id: 'tool' + seq, name: 'read' } });
+  const state = projectTimelineEvents(snapshot, [tool(2), {
+    ...event(3, 'message.completed', 'a'), ...task,
+    payload: { message_id: 'a', role: 'assistant', reasoning: 'display', content: [] },
+  }, tool(4)]);
+  const events = snapshotToChatEvents(state);
+  const messages = preparationChatEvents(events);
+  const tools = visibleExecutionEvents(events).filter(e => e.kind === 'ActionEvent' || e.kind === 'ObservationEvent');
+  const { turns, background } = groupEchoMindTurns(messages, tools, state);
+  assert.equal(background.length, 0);
+  const groups = toolsAfterMessages(turns);
+  assert.deepEqual([...groups].map(([anchor, group]) => [anchor.id, group[0].id]), [['user', 'tool2'], ['a', 'tool4']]);
+  const entries = mainAgentProjectEntries(events, tools, mainAgentMessages(events), { messages, tools: [] });
+  assert.deepEqual(entries.map(e => e.kind), ['conversation', 'tools', 'reply', 'tools']);
 });
 
 test('snapshot rebases deltas at its cursor and retains newer text and completion', () => {
@@ -85,6 +131,22 @@ test('tool status is projected from SSE and rebased on the snapshot cursor', () 
   assert.deepEqual(tool.output, update.payload.output);
   assert.equal(result.timeline.length, 2);
   assert.deepEqual(projectTimelineEvents({ ...result, through_seq: 4 }, [start, fail]).timeline, result.timeline);
+});
+
+test('parallel operations retain only their own product text through streaming and replay', () => {
+  const label = { type: 'text', text: '正在检查数据清单' };
+  const first = { ...event(2, 'operation.started', ''), payload: {
+    operation_id: 'a', name: 'read', thought: [{ ...label, private_field: 'omit' }, { type: 'thinking', text: 'omit' }],
+  } };
+  const second = { ...event(3, 'operation.started', ''), payload: { operation_id: 'b', name: 'read' } };
+  const finish = { ...event(4, 'operation.completed', ''), payload: { operation_id: 'b', thought: [label] } };
+  const other = { ...first, conversation_id: 'other', payload: { ...first.payload, thought: [] } };
+  const frames = [finish, second, first, first, other];
+  const partial = { ...projectTimelineEvents(snapshot, [first]), through_seq: 2 };
+  const live = projectTimelineEvents(snapshot, frames);
+  const actions = snapshotToChatEvents(live).filter(item => item.kind === 'ActionEvent');
+  assert.deepEqual(actions.map(item => [item.id, item.thought]), [['a', [label]], ['b', []]]);
+  assert.deepEqual(projectTimelineEvents(partial, frames).timeline, live.timeline);
 });
 
 test('an operation completed without a start frame appears immediately', () => {
@@ -156,6 +218,24 @@ test('Main Agent public reply is visible before completion and resumes without d
   const withdrawn = event(4, 'message.completed', 'main-result');
   withdrawn.payload.project_reply = null;
   assert.deepEqual(readMain(projectTimelineEvents(partial, [next, withdrawn])), []);
+});
+
+test('a public update with no content blocks uses the original reply exactly once and respects withdrawals', () => {
+  const text = '已核对训练输入，接下来检查可用 GPU。';
+  for (const field of ['preparation_reply', 'project_reply']) {
+    const delta = { ...event(2, 'message.delta', 'progress'), payload: { message_id: 'progress', [field + '_delta']: text } };
+    const finish = { ...event(3, 'message.completed', 'progress'), payload: { message_id: 'progress', content: [], [field]: text } };
+    const read = (state: ConversationSnapshot) => snapshotToChatEvents(state).flatMap(item =>
+      item.kind === 'MessageEvent' && item.source === 'agent' ? item.llm_message.content : []);
+    const live = projectTimelineEvents(snapshot, [delta]);
+    const completed = projectTimelineEvents(snapshot, [delta, finish]);
+    assert.deepEqual(read(live), [{ type: 'text', text }]);
+    assert.deepEqual(read(completed), read(live));
+    assert.deepEqual(read(projectTimelineEvents({ ...completed, through_seq: 3 }, [delta, finish])), read(live));
+    assert.deepEqual(read(projectTimelineEvents(snapshot, [delta, {
+      ...finish, payload: { message_id: 'progress', [field]: null },
+    }])), []);
+  }
 });
 
 test('delegated tools remain inspectable in a single card after stream or snapshot replay', () => {

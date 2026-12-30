@@ -11,7 +11,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
-  .execution-activity-status[data-tool-running-indicator] + .execution-activity-title {
+  .execution-activity-status[data-tool-running-indicator] + .execution-activity-title .execution-current {
     background: linear-gradient(105deg, #606570 40%, #a1a7af 50%, #606570 60%) 100% 0 / 240% 100%;
     background-clip: text;
     color: transparent;
