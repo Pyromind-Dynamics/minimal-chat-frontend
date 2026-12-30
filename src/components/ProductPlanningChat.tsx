@@ -228,7 +228,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     setProjects(items => items.filter(item => item.conversation_id !== id));
   }, []);
 
-  const newConversation = useCallback((unavailable?: { conversationId?: string }) => {
+  const [chooseModel, setChooseModel] = useState(false);
+  const newConversation = useCallback((unavailable?: { conversationId?: string }, selectModel = false) => {
+    setChooseModel(selectModel);
     resetRequests();
     didRestore.current = true;
     if (unavailable?.conversationId) excludeConversation(unavailable.conversationId);
@@ -1019,12 +1021,12 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     <p className="border-t bg-amber-50 px-4 py-2 text-xs text-amber-800">此会话已归档，仅可查看历史记录和产物。请新建会话继续。</p>
   </>;
 
+  const modelPicker = <ModelSettingsButton key={state.conversationId ?? 'new'} client={client} options={options}
+    preferenceKey={modelKey} conversationId={state.conversationId} initiallyOpen={chooseModel && !state.conversationId}
+    disabled={busy || loading || !!openError} onNew={() => newConversation(undefined, true)} />;
   const conversationActions = <div className="flex flex-wrap items-center gap-3 text-sm">
     {!currentProjectId && <span>用户 {userId}</span>}
     <a href="./" className="text-blue-700">Workbench</a>
-    <ModelSettingsButton key={state.conversationId ?? 'new'} client={client} options={options}
-      preferenceKey={modelKey} onSaved={setNotice}
-      disabled={busy || loading || !!openError || !!state.snapshot?.capabilities.read_only} />
     <button ref={newConversationButton} type="button" onClick={() => newConversation()} disabled={busy || loading}
       className="rounded border px-3 py-1 disabled:opacity-40">新会话</button>
   </div>;
@@ -1249,7 +1251,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
               className="mx-3 my-2 rounded-lg border px-4 py-2 text-sm hover:bg-slate-50"
               onClick={event => event.currentTarget.focus()}>查看归档对话</button>}
           /> : <EchoMindAgentChat key={state.snapshot.conversation_id} client={chatClient}
-            managerClient={client}
+            managerClient={client} modelPicker={modelPicker}
             placeholder={production ? '询问飞轮进度、评测结果或运行异常…' : undefined}
             allowImmediate={isManagerProject} immediateDisabled={!!state.snapshot.pending_permissions.length
               || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
@@ -1278,7 +1280,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
           </ChatPanel>}
           {state.snapshot && <ExecutionActions snapshot={state.snapshot} onOpenPlan={openPlan}
             onOpenConfirmation={() => openConfirmation()} />}
-          <MessageInput compact placeholder={ECHOMIND_MESSAGE_PLACEHOLDER}
+          <MessageInput compact modelPicker={modelPicker} placeholder={ECHOMIND_MESSAGE_PLACEHOLDER}
             runningMode="send" status={state.status} sending={busy} disabled={busy || pendingCount > 0}
             onSend={sendToMain} canInterrupt={false} onInterrupt={() => {}} />
         </>}

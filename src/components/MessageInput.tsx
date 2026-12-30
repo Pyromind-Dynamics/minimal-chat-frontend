@@ -1,8 +1,9 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { ExecutionStatus, GuidanceStatus } from '../types';
 
 interface MessageInputProps {
   compact?: boolean;
+  modelPicker?: ReactNode;
   placeholder?: string;
   /** Return false to restore a rejected draft without overwriting newer input. */
   onSend: (text: string) => void | Promise<void | boolean>;
@@ -21,7 +22,7 @@ interface MessageInputProps {
 }
 
 export function MessageInput({
-  onSend, onImmediateSend, immediateDisabled = false, compact = false, placeholder: inputHint,
+  modelPicker, onSend, onImmediateSend, immediateDisabled = false, compact = false, placeholder: inputHint,
   onInterrupt,
   canInterrupt,
   interrupting = false,
@@ -78,8 +79,8 @@ export function MessageInput({
   };
 
   return (
-    <form onSubmit={handleSubmit} className={compact ? "bg-white px-3 py-2" : "border-t bg-white p-4"}>
-      <div className="flex items-end gap-2">
+    <form onSubmit={handleSubmit} className={modelPicker ? "echo-composer" : compact ? "bg-white px-3 py-2" : "border-t bg-white p-4"}>
+      <div className={modelPicker ? "echo-composer-body" : "flex items-end gap-2"}>
         <textarea
           ref={inputRef}
           value={text}
@@ -95,24 +96,36 @@ export function MessageInput({
           disabled={disabled && !historyPanelId}
           readOnly={disabled && !!historyPanelId}
           rows={compact ? 1 : 2}
-          className={`${compact ? 'min-h-10' : 'min-h-14'} ${historyPanelId ? 'h-10 resize-none py-2' : 'resize-y py-2.5'} max-h-40 min-w-0 flex-1 rounded-lg border px-4 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100`}
+          className={modelPicker ? "echo-draft" : `${compact ? 'min-h-10' : 'min-h-14'} ${historyPanelId ? 'h-10 resize-none py-2' : 'resize-y py-2.5'} max-h-40 min-w-0 flex-1 rounded-lg border px-4 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-gray-100`}
         />
+        {modelPicker}
         <button
           type="submit"
           disabled={disabled || sending || interrupting || !text.trim()}
-          className="h-10 rounded-lg bg-blue-600 px-5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300"
+          className={modelPicker ? 'echo-send' : 'h-10 rounded-lg bg-blue-600 px-5 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-gray-300'}
         >
-          {queueing ? '加入队列' : guiding ? '引导' : '发送'}
+          {modelPicker ? <>
+            <span className="sr-only">发送</span>
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 20V4m-7 7 7-7 7 7"/>
+            </svg>
+          </> : queueing ? '加入队列' : guiding ? '引导' : '发送'}
         </button>
         {onImmediateSend && <button type="button"
           disabled={disabled || sending || interrupting || immediateDisabled || !text.trim()}
-          title={immediateDisabled ? '请先处理 Main Agent 的待确认事项' : '在 Main Agent 下一次工具决策前送达'}
+          aria-label="立即发给 Main Agent"
+          title={immediateDisabled ? '请先处理 Main Agent 的待确认事项' : '立即发给 Main Agent，在下一次工具决策前送达'}
           className="h-10 rounded-lg border border-blue-200 px-3 text-sm font-medium text-blue-700 enabled:hover:bg-blue-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:bg-gray-100 disabled:text-gray-400"
           onClick={async () => {
             inputRef.current?.focus();
             const draft = text;
             if (await onImmediateSend(draft.trim())) setText(current => current === draft ? '' : current);
-          }}>立即发给 Main Agent</button>}
+          }}>
+          {modelPicker ? <>
+            <span className="project-full-label">立即发给 Main Agent</span>
+            <span className="project-short-label">直发主控</span>
+          </> : '立即发给 Main Agent'}
+        </button>}
         {(!compact || canInterrupt) && <button
           type="button"
           onClick={() => {
@@ -121,11 +134,12 @@ export function MessageInput({
           }}
           disabled={!canInterrupt || interrupting}
           aria-label={interrupting ? '正在中断当前会话' : interruptLabel ?? '中断当前会话'}
+          title={interrupting ? '正在中断当前会话' : interruptLabel ?? '中断当前会话'}
           aria-busy={interrupting}
-          className="flex h-10 shrink-0 items-center gap-2 rounded-lg border border-red-200 px-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:text-gray-400 disabled:hover:bg-transparent"
+          className="echo-stop flex h-10 shrink-0 items-center gap-2 rounded-lg border border-red-200 px-3 text-sm font-medium text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-200 disabled:text-gray-400 disabled:hover:bg-transparent"
         >
           <span aria-hidden="true" className="h-3 w-3 rounded-sm bg-current" />
-          {interrupting ? '中断中…' : interruptLabel ?? '中断'}
+          <span className="project-full-label">{interrupting ? '中断中…' : interruptLabel ?? '中断'}</span>
         </button>}
       </div>
       {helperText && !historyPanelId && (!compact || canInterrupt) && (

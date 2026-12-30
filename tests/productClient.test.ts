@@ -24,6 +24,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'compilePublication',
       'consolidationJobs',
       'controlConsolidationJob',
+      'conversationModel',
       'create',
       'createPublicationDraft',
       'dashboard',
@@ -80,6 +81,7 @@ test('workbench client exposes conversation, project, publication, and graph-run
       'startDebugGraphRun',
       'startGraphRepairDebug',
       'startGraphRun',
+      'testModelConnection',
       'trainingSeries',
     ]);
     assert.equal(PROJECTS_PATH, '/api/echomind/projects');

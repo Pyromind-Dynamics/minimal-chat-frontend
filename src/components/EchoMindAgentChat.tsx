@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RequestOptions } from '../api';
 import { ChatProvider, useChatContext } from '../ChatContext';
 import { TurnRecovery } from './TurnRecovery';
@@ -15,6 +15,7 @@ import { ProjectChatDrawer } from './ProjectChatDrawer';
 interface AgentChatProps {
   client: EchoMindChatClient;
   managerId: string;
+  modelPicker?: ReactNode;
   managerClient: Pick<ProductClient, 'command'>;
   allowImmediate: boolean;
   placeholder?: string;
@@ -29,7 +30,7 @@ export function EchoMindAgentChat(props: AgentChatProps) {
 }
 
 function AgentChat({
-  client, managerId, managerClient, placeholder, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity,
+  client, managerId, modelPicker, managerClient, placeholder, allowImmediate, immediateDisabled, options, initialSnapshot, onActivity,
 }: AgentChatProps) {
   const { state, dispatch } = useChatContext();
   const [stream, setStream] = useState<{ managerId: string; afterSeq: number } | null>(() =>
@@ -211,7 +212,7 @@ function AgentChat({
       {error && <p role="alert" className="px-4 py-2 text-sm text-red-700">{error}</p>}
     </>}
     composer={panel => (
-      <MessageInput compact placeholder={placeholder ?? ECHOMIND_MESSAGE_PLACEHOLDER}
+      <MessageInput compact modelPicker={modelPicker} placeholder={placeholder ?? ECHOMIND_MESSAGE_PLACEHOLDER}
         runningMode="send" interruptLabel="停止回复" historyPanelId={panel.id}
         onImmediateSend={allowImmediate ? sendImmediate : undefined} immediateDisabled={immediateDisabled}
         onSend={text => { void send(text); }} status={state.status} sending={busy}
