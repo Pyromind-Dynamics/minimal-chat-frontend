@@ -1,3 +1,5 @@
+import { savedModel } from '../productClient';
+import { ModelSettingsButton } from './ModelSettings';
 import { BaselineReport } from './observations/BaselineReport';
 import { BaselineSummary } from './observations/BaselineSummary';
 import './ProductPlanningChat.css';
@@ -157,6 +159,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [afterSeq, setAfterSeq] = useState(0);
   const [hasConnected, setHasConnected] = useState(false);
   const selectedKey = `${storageNamespace}.${userId}.selected`;
+  const modelKey = `${storageNamespace}.${userId}.model`;
   const newKey = `${storageNamespace}.${userId}.new`;
   const activeId = useRef<string | null>(null);
   const dashboardRequests = useRef(new Map<string, string>());
@@ -480,7 +483,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     try {
       let id = activeId.current;
       if (!id) {
-        const snapshot = await client.create(options);
+        const snapshot = await client.create(options, savedModel(modelKey));
         id = snapshot.conversation_id;
         activeId.current = id;
         request.current = new AbortController();
@@ -504,7 +507,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const ensureManager = async () => {
     if (activeId.current) return activeId.current;
     const epoch = generation.current;
-    const snapshot = await client.create(options);
+    const snapshot = await client.create(options, savedModel(modelKey));
     if (epoch !== generation.current) throw new Error('会话已切换');
     const id = snapshot.conversation_id;
     activeId.current = id;
@@ -1013,9 +1016,12 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     <p className="border-t bg-amber-50 px-4 py-2 text-xs text-amber-800">此会话已归档，仅可查看历史记录和产物。请新建会话继续。</p>
   </>;
 
-  const conversationActions = <div className="flex items-center gap-3 text-sm">
+  const conversationActions = <div className="flex flex-wrap items-center gap-3 text-sm">
     {!currentProjectId && <span>用户 {userId}</span>}
     <a href="./" className="text-blue-700">Workbench</a>
+    <ModelSettingsButton key={state.conversationId ?? 'new'} client={client} options={options}
+      preferenceKey={modelKey} onSaved={setNotice}
+      disabled={busy || loading || !!openError || !!state.snapshot?.capabilities.read_only} />
     <button ref={newConversationButton} type="button" onClick={() => newConversation()} disabled={busy || loading}
       className="rounded border px-3 py-1 disabled:opacity-40">新会话</button>
   </div>;
