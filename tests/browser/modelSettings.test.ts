@@ -53,6 +53,11 @@ test('EchoMind model preferences are applied only when a new conversation is cre
   await page.goto('/?chat=echomind&userId=42');
   await open();
   await url.selectOption(tokenPlan);
+  assert.equal(await url.getAttribute('title'),tokenPlan);
+  await page.setViewportSize({width:375,height:780});
+  await page.locator('dialog div').filter({hasText:tokenPlan}).last().waitFor();
+  assert.equal(await page.locator('dialog').evaluate(el => el.scrollWidth <= el.clientWidth),true);
+  await page.setViewportSize({width:1280,height:720});
   assert.equal(await page.getByRole('button',{name:'应用设置'}).isDisabled(),true);
   await password.fill('clear-on-change');
   await select();
