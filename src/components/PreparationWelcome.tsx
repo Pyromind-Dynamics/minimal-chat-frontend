@@ -1,21 +1,20 @@
 export function PreparationWelcome() {
-  return <section aria-label="开始任务" className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-6">
-    <div className="w-full max-w-3xl py-8">
+  return <section aria-label="开始任务" className="flex min-h-0 flex-1 items-start justify-center overflow-y-auto px-6 py-5 sm:pt-9">
+    <div className="w-full max-w-3xl">
       <p className="text-xs font-semibold uppercase tracking-widest text-violet-700">从对话开始</p>
       <h2 className="mt-3 text-3xl font-semibold text-slate-900">今天想完成什么任务？</h2>
-      <p className="mt-3 max-w-2xl text-sm leading-7 text-slate-500">描述目标，或提供数据与模型的位置。训练任务会先核对数据、抽样评测基模，再根据预测结果生成训练计划。</p>
-      <ol className="mt-8 grid gap-3 sm:grid-cols-3">
+      <p className="mt-3 text-sm leading-7 text-slate-500">描述目标，或提供数据与模型的位置。EchoMind 会先核对数据、评测基模，再生成训练计划。</p>
+      <ol className="mt-5 grid gap-3 sm:grid-cols-3">
         {[
           ['01', '收集信息', '核对数据、模型和目标，查看基模预测。'],
-          ['02', '审阅计划', '查看 workflowPLAN，通过对话修改，确认后启动执行。'],
+          ['02', '审阅计划', '查看工作流计划，通过对话修改，确认后启动执行。'],
           ['03', '阶段执行', '在工作台查看各阶段的任务、执行状态和产物登记进度。'],
         ].map(([number, title, description]) => <li key={number} className="rounded-xl border border-slate-200 bg-slate-50 p-4">
           <span className="text-xs font-semibold text-violet-600">{number}</span>
-          <h3 className="mt-3 text-sm font-semibold">{title}</h3>
+          <h3 className="ml-2 inline text-sm font-semibold">{title}</h3>
           <p className="mt-2 text-xs leading-6 text-slate-500">{description}</p>
         </li>)}
       </ol>
-      <p className="mt-6 text-xs text-slate-400">在下方输入任务目标，开始准备。</p>
     </div>
   </section>;
 }

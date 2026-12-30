@@ -5,6 +5,7 @@ import { preview } from 'vite';
 
 async function setupOverview(t: TestContext, {
   withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '',
+  chatRunning = false,
 } = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
@@ -77,6 +78,13 @@ async function setupOverview(t: TestContext, {
       return route.fulfill({json: []});
     }
     if (path === base + '/summaries') return route.fulfill({ json: [{...snapshot, title:'Demo'}] });
+    if (path === base + '/c/model-settings') return route.fulfill({json: {
+      model:'deepseek-v4.1-flash-1017', base_url:'https://token-plan-cn-east-1.pyromind-asia.cn/v1', api_key_configured:true,
+    }});
+    if (path === base + '/c/chat/snapshot') return route.fulfill({json: chatRunning ? {
+      conversation_id:'chat', status:'running', through_seq:1, capabilities:{}, timeline:[],
+      pending_inputs:[], pending_permissions:[], usage:{},
+    } : null});
     if (path === base + '/c/snapshot') return route.fulfill({ json: snapshot });
     if (path.endsWith('/events')) return route.fulfill({contentType:'text/event-stream', body:': ok\n\n'});
     if (path.endsWith('/lineage/runs')) {
@@ -167,6 +175,41 @@ test('Overview reopens before revalidation, with no repeat reads for a report co
   pending.resolve();
   await overview.getByRole('button', {name:/Train.*completed/}).waitFor();
   assert.equal(counts().reads, 2);
+  assert.deepEqual(errors, []);
+});
+
+test('research composer keeps model and all actions in one row as the sidebar changes width', async t => {
+  const {page, expand, pending, errors} = await setupOverview(t, {withBaseline:true, chatRunning:true});
+  pending.resolve();
+  const body = page.locator('.project-chat-composer .echo-composer-body');
+  const model = body.getByRole('button', {name:/查看会话模型.*deepseek/});
+  await model.waitFor();
+  await body.getByRole('button', {name:'停止回复'}).waitFor();
+  await body.getByRole('button', {name:'立即发给 Main Agent'}).waitFor();
+  const draft = body.locator('textarea');
+  await draft.fill('保留未发送内容');
+  await expand.click();
+  for (const width of [1440, 1280, 1101, 1024, 820, 390, 320]) {
+    if (width === 390) await page.getByRole('button', {name:'Collapse RSI Overview'}).click();
+    await page.setViewportSize({width, height:760});
+    const boxes = await body.getByRole('button').evaluateAll(buttons => buttons.map(button => {
+      const {left, right, top, height} = button.getBoundingClientRect();
+      return {left, right, center:top + height / 2, send:button.matches('[type=submit]')};
+    }).sort((a,b) => a.left - b.left));
+    const frame = await body.boundingBox();
+    const chat = await page.locator('.main-agent-messages').boundingBox();
+    assert.ok(frame && chat && Math.abs(frame.x - chat.x) < 1 && Math.abs(frame.width - chat.width) < 1);
+    assert.ok(frame.height <= 82);
+    assert.equal(boxes.length, 4);
+    assert.ok(boxes.every((box, i) => Math.abs(box.center - boxes[0].center) < 1 &&
+      box.right > box.left && (!i || box.left >= boxes[i-1].right)), 'overlap or wrapping at ' + width);
+    assert.ok(boxes[0].left >= frame.x && boxes[3].send && boxes[3].right <= frame.x + frame.width);
+    assert.equal(await draft.inputValue(), '保留未发送内容');
+  }
+  await model.click();
+  const panel = page.getByRole('dialog', {name:'当前会话模型'});
+  await panel.getByText('deepseek-v4.1-flash-1017').waitFor();
+  await panel.getByText('https://token-plan-cn-east-1.pyromind-asia.cn/v1').waitFor();
   assert.deepEqual(errors, []);
 });
 

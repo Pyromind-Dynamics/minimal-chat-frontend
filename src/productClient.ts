@@ -136,6 +136,8 @@ async function sendCommand(url: string, command: Record<string, unknown>, option
 }
 
 export type ModelChoice = { model: string; base_url: string; key_ref?: string };
+export type ConnectionResult = { ok: boolean; message: string; latency_ms: number };
+export type ConversationModel = { model: string; base_url: string | null; api_key_configured: boolean };
 export type ModelSettings = { default: ModelChoice; gateways: string[]; requires_api_key?: string[] };
 
 export function savedModel(key: string): ModelChoice | undefined {
@@ -146,6 +148,11 @@ export function savedModel(key: string): ModelChoice | undefined {
         ...(typeof item.key_ref === 'string' ? {key_ref: item.key_ref} : {}) };
     }
   } catch { /* Ignore invalid browser preferences. */ }
+}
+
+function modelBody(choice: ModelChoice, apiKey?: string) {
+  return JSON.stringify({model: choice.model, base_url: choice.base_url,
+    ...(apiKey ? {api_key: apiKey} : {key_ref: choice.key_ref})});
 }
 
 export function createProductClient(path: string) {
@@ -161,13 +168,18 @@ export function createProductClient(path: string) {
     return runId ? `${runs}/${encodeURIComponent(runId)}` : runs;
   };
   return {
+    conversationModel: (id: string, options: RequestOptions, signal: AbortSignal) =>
+      productRequest<ConversationModel>(`${base}/${encodeURIComponent(id)}/model-settings`, { signal, cache: 'no-store' }, options),
     modelSettings: (options: RequestOptions, signal: AbortSignal) =>
       productRequest<ModelSettings>(base + '/model-settings', { signal, cache: 'no-store' }, options),
+    testModelConnection: (choice: ModelChoice, options: RequestOptions, apiKey: string, signal: AbortSignal) =>
+      productRequest<ConnectionResult>(base + '/model-settings/test', {
+        method: 'POST', body: modelBody(choice, apiKey), signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+      }, options),
     prepareModel: (choice: ModelChoice, options: RequestOptions, apiKey?: string) =>
       productRequest<ModelChoice>(base + '/model-settings', {
         method: 'PUT',
-        body: JSON.stringify({model: choice.model, base_url: choice.base_url,
-          ...(apiKey ? {api_key: apiKey} : {key_ref: choice.key_ref})}),
+        body: modelBody(choice, apiKey),
       }, options),
     create: (options: RequestOptions, choice?: ModelChoice) => productRequest<ConversationSnapshot>(base, {
       method: 'POST', body: JSON.stringify({ llm: choice ? { ...choice, use_gateway: true } : path === ECHOMIND_CONVERSATIONS_PATH ? {} : { model: LLM_MODEL || undefined, api_key: LLM_API_KEY || undefined, base_url: LLM_BASE_URL || undefined }, extra: {} }),
