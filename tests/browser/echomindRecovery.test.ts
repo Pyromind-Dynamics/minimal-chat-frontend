@@ -178,11 +178,30 @@ test('switching conversations while a missing snapshot is loading keeps the new 
   assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
 });
 
-test('a server error keeps the retry action and the requested conversation', async t => {
-  const { page, input, open } = await setup(t);
+test('one gateway error restores the requested conversation automatically', async t => {
+  const { page, input, open, writes } = await setup(t);
   await page.route(snapshotUrl('available'), route => route.fulfill({ status: 503 }), { times: 1 });
   await open('available');
-  await page.getByRole('button', { name: '重试' }).click();
+  await page.locator('header').getByText('available').waitFor();
+  assert.equal(await page.getByRole('button', { name: '重试' }).count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
+  await input.fill('自动恢复');
+  assert.deepEqual(writes, []);
+});
+
+test('persistent gateway errors keep the retry action and the requested conversation', async t => {
+  const { page, input, open, writes } = await setup(t);
+  let attempts = 0;
+  await page.route(snapshotUrl('available'), route => {
+    attempts++;
+    return route.fulfill({ status: 503 });
+  }, { times: 5 });
+  await open('available');
+  const retry = page.getByRole('button', { name: '重试' });
+  await retry.waitFor({ timeout: 23000 });
+  assert.equal(attempts, 5);
+  assert.deepEqual(writes, []);
+  await retry.click();
   await page.locator('header').getByText('available').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
   await input.fill('重试成功');
