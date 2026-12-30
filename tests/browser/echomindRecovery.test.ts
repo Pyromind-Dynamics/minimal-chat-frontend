@@ -364,6 +364,39 @@ test('recovery controls use the current revision and never send a new user messa
   assert.deepEqual(writes, []);
 });
 
+test('a workflow badge rotates only while running and respects reduced motion', async t => {
+  const { page, open, writes } = await setup(t);
+  let finished = false;
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: finished ? 3 : 2, status: finished ? 'idle' : 'waiting_for_external_task',
+    external_tasks: [{ task_id: '123', kind: 'workflow_run',
+      status: finished ? 'succeeded' : 'running' }],
+  } }));
+  await open('available');
+  const receipt = page.locator('.workflow-status');
+  await receipt.getByText('运行中').waitFor();
+  assert.match(await receipt.innerText(), /工作流.*ID #123/s);
+  assert.equal(await page.locator('[data-tool-running-indicator]').count(), 0);
+  const badge = receipt.getByRole('status');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const rotation = await badge.evaluate(el => getComputedStyle(el, '::before').transform);
+  await page.waitForFunction(initial => {
+    const el = document.querySelector('.workflow-status [role="status"]');
+    const transform = el && getComputedStyle(el, '::before').transform;
+    return transform && transform !== 'none' && transform !== initial;
+  }, rotation, { timeout: 2000 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  assert.equal(await badge.evaluate(el => getComputedStyle(el, '::before').animationName), 'none');
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  finished = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await receipt.getByText('已完成').waitFor();
+  assert.equal(await badge.evaluate(el => getComputedStyle(el, '::before').content), 'none');
+  assert.equal(await receipt.count(), 1);
+  assert.equal(await page.locator('[data-chat-source="agent"]').count(), 0);
+  assert.deepEqual(writes, []);
+});
+
 test('a lost receipt is retried with byte-identical request data', async t => {
   const { page, open, input } = await setup(t);
   const bodies: string[] = [];
