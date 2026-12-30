@@ -104,8 +104,8 @@ export function ModelSettingsButton({client, options, preferenceKey, disabled, o
     </button>
     <dialog ref={dialog} aria-labelledby="model-title" onClose={() => { request.current?.abort(); setApiKey(''); }}
       onCancel={event => { if (saving) event.preventDefault(); }}
-      className="m-auto w-[min(28rem,calc(100vw-2rem))] rounded-2xl bg-white text-left text-slate-900 shadow-xl backdrop:bg-slate-950/30">
-      <form className="grid gap-5 p-6" onSubmit={event => { event.preventDefault(); void save(); }}>
+      className="m-auto w-[min(32rem,calc(100vw-2rem))] rounded-2xl bg-white text-left text-slate-900 shadow-xl backdrop:bg-slate-950/30">
+      <form className="grid grid-cols-1 gap-5 p-4 sm:p-6" onSubmit={event => { event.preventDefault(); void save(); }}>
         <div>
           <h2 id="model-title" className="font-semibold">新会话模型设置</h2>
           <div className="mt-1 text-xs leading-5 text-slate-500">
@@ -134,11 +134,15 @@ export function ModelSettingsButton({client, options, preferenceKey, disabled, o
               <div id="model-gateway-hint" className={'mt-2 text-xs leading-5 ' + (invalid ? 'text-red-700' : 'text-slate-500')}>
                 {invalid ? '请使用 HTTPS 地址，不含账号、查询参数或片段。本机可用 HTTP。' : '请填写可信网关的 API 根地址。后续请求和会话上下文将发往此地址。'}
               </div>
-            </> : <select id="model-gateway" required aria-label="LLM_BASE_URL" className={field} value={draft.base_url} disabled={saving}
-              onChange={e => changeGateway(e.target.value)}>
-              {!draft.base_url && <option value="" disabled>原网关未配置，请重新选择</option>}
-              {settings.gateways.map(url => <option key={url} value={url}>{url}</option>)}
-            </select>}
+            </> : <>
+              <select id="model-gateway" required aria-label="LLM_BASE_URL" title={draft.base_url}
+                className={field} value={draft.base_url} disabled={saving}
+                onChange={e => changeGateway(e.target.value)}>
+                {!draft.base_url && <option value="" disabled>原网关未配置，请重新选择</option>}
+                {settings.gateways.map(url => <option key={url} value={url}>{url}</option>)}
+              </select>
+              <div className="mt-2 break-all font-mono text-xs text-slate-500 sm:hidden">{draft.base_url}</div>
+            </>}
           </div>
           <div>
             <div className="flex flex-wrap items-center justify-between gap-1">
