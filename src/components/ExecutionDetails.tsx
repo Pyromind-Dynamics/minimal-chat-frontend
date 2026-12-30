@@ -1,5 +1,5 @@
 import './ExecutionDetails.css';
-import { useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useMemo, useState, type ReactNode } from 'react';
 import { toolActivityHeading } from '../toolActivityPresentation';
 import type { RequestOptions } from '../api';
 import { getLatestPlan, type ChatEvent } from '../types';
@@ -22,8 +22,9 @@ export function ExecutionDetails({ label, summary, workingText, running = false,
   const [open, setOpen] = useState(false);
   const tool = useMemo(() => toolActivityHeading(events), [events]);
   const activity = running && workingText && !tool?.active ? undefined : tool;
-  const title = running && activity?.active && activity.name !== 'ask_user'
-    ? runningTitle(activity.title) : activity?.title ?? workingText ?? summary;
+  const status = activity?.active
+    ? running && activity.name !== 'ask_user' ? runningTitle(activity.title) : activity.title
+    : !activity ? workingText ?? summary : null;
   const intervals = useMemo(() => timing !== undefined ? timing ?? [null] : startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt, timing]);
   const hasDetails = events.length > 0 || Boolean(children);
   if (!hasDetails && !running && !timing) return null;
@@ -37,16 +38,26 @@ export function ExecutionDetails({ label, summary, workingText, running = false,
         strokeLinecap="round" strokeLinejoin="round">
         {activity?.name === 'terminal' || activity?.name === 'bash'
           ? <><rect x="2" y="2.5" width="16" height="15" rx="3" /><path d="m5.5 7 2.8 3-2.8 3m5-1h4" /></>
-          : activity?.name === 'read' ? <path d="M4 2.5h8l4 4v11H4zM7 10h6m-6 3h4" />
-          : activity ? <><circle cx="8.5" cy="8.5" r="5.75" /><path d="m13 13 4.5 4.5" /></>
+          : activity?.name === 'read' || activity?.name === 'write' || activity?.name === 'edit'
+            ? <path d="M4 2.5h8l4 4v11H4zM7 10h6m-6 3h4" />
+          : activity?.name === 'ls' ? <path d="M2 5a1 1 0 0 1 1-1h5l2 2h7a1 1 0 0 1 1 1v9H2z" />
+          : activity ? <path d="M7 5h10M7 10h10M7 15h10M3 5h.5M3 10h.5M3 15h.5" />
           : <path d="M2 10h.5m7.25 0h.5m7.25 0h.5" strokeWidth="3" />}
       </svg>
     </span>
-    <span className="execution-activity-title min-w-0 truncate text-left group-open/activity:whitespace-normal [overflow-wrap:anywhere]" title={summary}>
-      {title}
+    <span className="execution-activity-title flex min-w-0 items-center gap-1 text-left [overflow-wrap:anywhere]" title={summary}>
+      {!!tool?.finished.length && <span className="line-clamp-2 min-w-0 group-open/activity:line-clamp-none">
+        {tool.finished.map(({title, count, failed}, index) => <Fragment key={index}>
+          {index > 0 && ' · '}
+          <span className={failed ? 'text-amber-700' : undefined}>{title}</span>
+          {count > 1 && <span className="text-xs"> ×{count}</span>}
+        </Fragment>)}
+      </span>}
+      {status && !!tool?.finished.length && <span>·</span>}
+      {status && <span className="execution-current line-clamp-2 min-w-0 shrink-0 max-w-full not-only:max-w-[70%] group-open/activity:line-clamp-none">{status}</span>}
     </span>
-    {activity?.failed && <span className="shrink-0 text-xs text-amber-700">失败</span>}
-    {activity?.interrupted && <span className="shrink-0 text-xs">已中断</span>}
+    {!!tool?.failed && <span className="shrink-0 text-xs text-amber-700">失败 {tool.failed} 次</span>}
+    {!!tool?.interrupted && <span className="shrink-0 text-xs">已中断{tool.interrupted > 1 && ` ${tool.interrupted} 次`}</span>}
   </>;
   if (!hasDetails) return <div role="status" aria-label={label} className={`mb-2 ${rowClasses}`}>{heading}</div>;
 

@@ -4,6 +4,7 @@ import { groupEchoMindTurns, toolsAfterMessages, type EchoMindTurn } from '../ec
 import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
 import type { ChatEvent, ConversationSnapshot } from '../types';
 import { ChatEventList } from './ChatPanel';
+import { ActivityTimeline } from './MessageBubble';
 import { turnClock, type ToolInterval } from '../toolDuration';
 import { ExecutionDetails } from './ExecutionDetails';
 
@@ -46,18 +47,20 @@ export function EchoMindConversationTimeline({
       const active = turn === activeTurn;
       const latest = active || turn.progress.length || turn.needsConfirmation
         ? turn.messages.at(-1) : turn.messages.findLast(message => groups.has(message));
-      return entry.messages.map((message, index) => {
-        const tools = groups.get(message);
-        return <Fragment key={'id' in message && message.id || `${entry.id}:${index}`}>
-          <ChatEventList events={[message]} requestOptions={options} />
-          {message === latest ? <TurnExecution turn={turn} events={tools ?? []} options={options}
-            preparing={!projectChat && active}
-            timing={timing([...turn.messages, ...turn.execution], turn.id, active)} onOpenConfirmation={onOpenConfirmation}
-            workingText={active ? currentWork : undefined} />
-            : tools && <ExecutionDetails label="执行详情" events={tools} options={options}
-              summary={summarizeToolActivity(tools)?.text ?? '执行详情'} />}
-        </Fragment>;
-      });
+      return <ActivityTimeline key={entry.id} items={entry.messages} eventFor={message => message}>
+        {(message, index) => {
+          const tools = groups.get(message);
+          return <Fragment key={'id' in message && message.id || `${entry.id}:${index}`}>
+            <ChatEventList events={[message]} requestOptions={options} />
+            {message === latest ? <TurnExecution turn={turn} events={tools ?? []} options={options}
+              preparing={!projectChat && active}
+              timing={timing([...turn.messages, ...turn.execution], turn.id, active)} onOpenConfirmation={onOpenConfirmation}
+              workingText={active ? currentWork : undefined} />
+              : tools && <ExecutionDetails label="执行详情" events={tools} options={options}
+                summary={summarizeToolActivity(tools)?.text ?? '执行详情'} />}
+          </Fragment>;
+        }}
+      </ActivityTimeline>;
     })}
     {background.length > 0 && <ExecutionDetails label="会话执行记录"
       summary={backgroundStatus ? `会话执行记录 · ${backgroundStatus.text}` : '会话执行记录'}

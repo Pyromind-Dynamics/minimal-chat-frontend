@@ -116,9 +116,10 @@ export function mainAgentProjectEntries(
   const visibleReplies = new Map(replies.map(message => [message.id, message]));
   const keyFor = (event: ChatEvent) => 'id' in event && event.id ? event.id : event;
   const conversationMessages = new Map(preparation?.messages.map(message => [keyFor(message), message]));
-  const turns = new Map<string, MainAgentConversationEntry>();
-  const actions = new Map(tools.flatMap(event => event.kind === 'ActionEvent' ? [[event.id, event] as const] : []));
-  const observations = observationsFor(tools);
+  const turns = new Set<string>();
+  const allTools = preparation?.tools.length ? tools.concat(preparation.tools) : tools;
+  const actions = new Map(allTools.flatMap(event => event.kind === 'ActionEvent' ? [[event.id, event] as const] : []));
+  const observations = observationsFor(allTools);
   const entries: MainAgentEntry[] = [];
   const ordered = withRecoveredMessages(events);
   const positions = workflowPositions(ordered, workflows);
@@ -133,19 +134,22 @@ export function mainAgentProjectEntries(
     addWorkflows(index);
     const key = keyFor(event);
     const conversation = conversationMessages.get(key);
-    // Reasoning can arrive before a reply identifies the message as project
-    // or preparation. Keep it on the same timeline as its tools.
-    const inPreparation = !event.task_id && event.turn_id && turns.has(event.turn_id);
+    // A project reply or workflow can split a single turn. Only attach tools
+    // to the current conversation segment, never to one above that boundary.
+    const previous = entries.at(-1);
+    const inPreparation = previous?.kind === 'conversation' && !event.task_id
+      && event.turn_id && turns.has(event.turn_id);
     if (conversation && (!isReasoningOnly(conversation) || inPreparation)) {
       let group = entries.at(-1);
       if (group?.kind !== 'conversation') {
+        turns.clear();
         group = { kind: 'conversation', id: typeof key === 'string' ? key : `notice:${entries.length}`, events: [], tools: [] };
         entries.push(group);
       }
       group.events.push(conversation);
       if (conversation.kind === 'MessageEvent' && conversation.llm_message.role === 'user') {
         const turn = conversation.turn_id ?? conversation.command_id ?? conversation.id;
-        if (!turns.has(turn)) turns.set(turn, group);
+        turns.add(turn);
       }
     } else if (event.kind === 'MessageEvent') {
       const message = visibleReplies.get(event.id);
@@ -153,6 +157,12 @@ export function mainAgentProjectEntries(
     } else if (event.kind === 'ActionEvent') {
       const action = actions.get(event.id);
       if (!action) continue;
+      const observation = observations.get(action.id);
+      if (inPreparation) {
+        previous.tools.push(action);
+        if (observation) previous.tools.push(observation);
+        continue;
+      }
       const run = action.run_id ?? action.task_id ?? action.turn_id ?? action.id;
       let group = entries.at(-1);
       if (group?.kind !== 'tools' || group.run !== run) {
@@ -160,14 +170,10 @@ export function mainAgentProjectEntries(
         entries.push(group);
       }
       group.events.push(action);
-      const observation = observations.get(action.id);
       if (observation) group.events.push(observation);
     }
   }
   addWorkflows(ordered.length);
-  for (const tool of preparation?.tools ?? []) {
-    if (tool.turn_id) turns.get(tool.turn_id)?.tools.push(tool);
-  }
   return entries;
 }
 
@@ -674,8 +680,10 @@ export function executionLineage(snapshot: ConversationSnapshot | null) {
     if (item?.kind === 'operation' && item.execution) return experiments.get(item.execution.task_run_id);
     const taskId = taskForEvent(event);
     const runId = item && 'run_id' in item ? item.run_id : undefined;
+    // Launching a stage does not transfer the parent turn's own tools into it.
+    const parent = runId && !(event.turn_id && !event.task_id) ? byParentRun.get(runId) : undefined;
     return (taskId ? byPlatformTask.get(taskId) : undefined)
-      ?? (runId ? experiments.get(runId) ?? byParentRun.get(runId) ?? undefined : undefined);
+      ?? (runId ? experiments.get(runId) : undefined) ?? parent ?? undefined;
   };
   return { items, taskForRun, taskForEvent, experiments, taskByExperiment, experimentForEvent };
 }

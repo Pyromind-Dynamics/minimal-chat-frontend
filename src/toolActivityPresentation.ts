@@ -21,6 +21,7 @@ const toolActivities: Record<string, string> = {
   df_submit_pipeline: '提交数据处理',
   submit_workflow: '提交工作流',
   validate_workflow_dsl: '检查工作流配置',
+  run_checkpoint_eval: '评测检查点',
   get_storage_url: '获取文件预览链接',
   sdk_query: '查询平台数据',
   sdk_describe: '查看平台接口说明',
@@ -33,6 +34,13 @@ const toolActivities: Record<string, string> = {
   ask_user: '询问用户',
 };
 
+function actionStatus(action: ActionEvent, result?: ObservationEvent['observation']) {
+  if (getUserInputInterruption(action.tool_call.name, result)
+    || (result && 'status' in result && result.status === 'cancelled')) return 'interrupted';
+  if (result?.is_error || result?.operation_status === 'failed') return 'failed';
+  return !result || result.operation_status === 'running' ? 'running' : 'completed';
+}
+
 export function summarizeToolActivity(events: ChatEvent[], { showFinishedCount = false } = {}):
   { text: string; status: 'running' | 'waiting' | 'finished' } | null {
   const observations = observationsFor(events);
@@ -44,14 +52,13 @@ export function summarizeToolActivity(events: ChatEvent[], { showFinishedCount =
   let interrupted = 0;
   for (const event of events) {
     if (event.kind !== 'ActionEvent') continue;
-    const observation = observations.get(event.id)?.observation;
+    const status = actionStatus(event, observations.get(event.id)?.observation);
     const label = activityLabel(event);
-    if (observation && (getUserInputInterruption(event.tool_call.name, observation)
-      || ('status' in observation && observation.status === 'cancelled'))) {
+    if (status === 'interrupted') {
       interrupted++;
-    } else if (observation?.is_error || observation?.operation_status === 'failed') {
+    } else if (status === 'failed') {
       failed++;
-    } else if (!observation || observation.operation_status === 'running') {
+    } else if (status === 'running') {
       const waiting = event.tool_call.name === 'ask_user';
       current = waiting ? '等待用户回复' : `正在${label}`;
       running++;
@@ -101,31 +108,47 @@ function activityLabel(event: ActionEvent): string {
   return Object.hasOwn(toolActivities, name) ? toolActivities[name] : '调用工具';
 }
 
-export function toolActivityHeading(events: ChatEvent[]) {
-  const results = observationsFor(events);
-  const actions = events.filter(event => event.kind === 'ActionEvent');
-  const current = actions.findLast(action => {
-    const result = results.get(action.id)?.observation;
-    return !result || (result.operation_status === 'running' && !getUserInputInterruption(action.tool_call.name, result));
-  });
-  const action = current ?? actions.at(-1);
-  if (!action) return;
+function activityTitle(action: ActionEvent, active: boolean) {
   const { name, arguments: raw } = action.tool_call;
-  const result = results.get(action.id)?.observation;
-  let title = activityLabel(action);
   if (name === 'terminal' || name === 'bash') {
     const args = parseToolArgs(raw);
     const nested = args.mode === 'functions.terminal' && args.parameters;
     const value = args.activity_title ?? (nested && typeof nested === 'object' && 'activity_title' in nested
       ? nested.activity_title : undefined);
     if (typeof value === 'string' && value.trim() && value.length <= 80 && !isPrivatePreview(value) && !/[\r\n`<>]/.test(value)) {
-      title = value.trim();
+      return value.trim();
     }
   }
-  if (name === 'ask_user' && current) title = '等待用户回复';
-  const interrupted = getUserInputInterruption(name, result) || (result && 'status' in result && result.status === 'cancelled');
-  const failed = !interrupted && (result?.is_error || result?.operation_status === 'failed');
-  return { name, title, failed, interrupted: Boolean(interrupted), active: Boolean(current) };
+  if (name === 'ask_user' && active) return '等待用户回复';
+  const label = activityLabel(action);
+  return !active && label === '调用工具' && /^[\w.-]{1,64}$/.test(name) && !isPrivatePreview(name) ? name : label;
+}
+
+export function toolActivityHeading(events: ChatEvent[]) {
+  const results = observationsFor(events);
+  const finished: { title: string; count: number; failed: boolean }[] = [];
+  let heading: { name: string; title: string; active: boolean } | undefined;
+  let failed = 0;
+  let interrupted = 0;
+  for (const action of events) {
+    if (action.kind !== 'ActionEvent') continue;
+    const status = actionStatus(action, results.get(action.id)?.observation);
+    const active = status === 'running';
+    const title = activityTitle(action, active);
+    if (active || !heading?.active) heading = { name: action.tool_call.name, title, active };
+    if (active) continue;
+    if (status === 'failed') failed++;
+    if (status === 'interrupted') interrupted++;
+    // Only collapse adjacent repeats, preserving the order of distinct calls.
+    const previous = finished.at(-1);
+    if (previous?.title === title) {
+      previous.count++;
+      previous.failed ||= status === 'failed';
+    } else {
+      finished.push({ title, count: 1, failed: status === 'failed' });
+    }
+  }
+  if (heading) return { ...heading, finished, failed, interrupted };
 }
 
 export function observationsFor(events: ChatEvent[]): Map<string, ObservationEvent> {
