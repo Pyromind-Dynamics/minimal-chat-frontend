@@ -786,7 +786,7 @@ test('one collapsed Platform card spans progress replies until control is handed
   assert.deepEqual(writes, []);
 });
 
-test('Platform shows only delegation timing and loads only the requested tool result', async t => {
+test('Platform shows per-call durations without dividers and only loads the requested result', async t => {
   const { page, open, writes } = await setup(t);
   const call = (seq: number, name: string, status = 'completed') => ({
     kind: 'operation', item_id: 'call' + seq, name, agent_role: name === 'handoff_to_platform' ? 'main' : 'platform',
@@ -812,12 +812,25 @@ test('Platform shows only delegation timing and loads only the requested tool re
   await card.locator('summary').click();
   assert.match(await card.innerText(), /Platform Agent.*已回传.*工具调用 2 次.*失败 1 次.*编辑文件.*检查评测文件.*未找到评测文件/s);
   assert.match(await card.innerText(), /本轮耗时 6 秒/);
-  assert.doesNotMatch(await card.innerText(), /执行耗时|工具总耗时/);
+  assert.equal(await card.getByLabel('执行耗时 1.2 s').count(), 2);
+  assert.equal(await card.locator('[aria-label^="工具总耗时"]').count(), 0);
+  assert.ok(await card.locator('.platform-call').evaluateAll(rows => rows.length === 2 &&
+    rows.every(row => getComputedStyle(row).borderBlockWidth === '0px')));
+  await page.setViewportSize({width: 320, height: 800});
+  const edges = await card.getByLabel('执行耗时 1.2 s').evaluateAll(clocks =>
+    clocks.map(clock => clock.getBoundingClientRect().right));
+  assert.equal(edges[0], edges[1]);
+  assert.ok(await card.getByLabel('执行耗时 1.2 s').evaluateAll(clocks => clocks.every(clock => {
+    const button = clock.closest('button')!;
+    return button.scrollWidth <= button.clientWidth &&
+      clock.getBoundingClientRect().left > button.getBoundingClientRect().left + button.clientWidth / 2;
+  })));
   await card.getByText('只看失败').click();
   assert.doesNotMatch(await card.innerText(), /编辑文件|audit\.py/);
   assert.equal(reads, 0);
   await card.getByRole('button', {name:/检查评测文件/}).click();
   await card.getByText('评测文件未生成，请检查输出目录。').waitFor();
+  assert.equal(await card.getByLabel('执行耗时 1.2 s').count(), 1);
   assert.match(await card.innerText(), /python audit\.py/);
   assert.equal(reads, 1);
   await card.getByText('查看全部').click();

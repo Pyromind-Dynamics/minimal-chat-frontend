@@ -566,7 +566,7 @@ test('chat notices show their severity and keep legacy errors visible', async ()
   } finally { await server.close(); }
 });
 
-test('compact tool groups show inline failure previews without timers', async () => {
+test('compact tools show individual durations and inline failures without a group timer', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false},
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   try {
@@ -586,13 +586,14 @@ test('compact tool groups show inline failure previews without timers', async ()
     const group = renderToStaticMarkup(createElement(ChatEventList, {
       events, requestOptions: {}, compactTools: true,
     }));
-    assert.match(group, /terminal.*运行命令.*validate_workflow_dsl.*失败.*ValueError/);
+    assert.match(group, /terminal.*运行命令.*执行耗时 2 s.*validate_workflow_dsl.*执行耗时 1.4 s.*失败.*ValueError/);
     assert.doesNotMatch(group, /credential-argument|runtime checked|ls -la/);
     const { ExecutionDetails } = await server.ssrLoadModule('/src/components/ExecutionDetails.tsx');
     const header = renderToStaticMarkup(createElement(ExecutionDetails, {
       label: '执行详情', summary: '调用工具', events, options: {},
     }));
-    assert.doesNotMatch(header + group, /工具总耗时|本轮耗时|执行耗时/);
+    assert.doesNotMatch(header + group, /工具总耗时|本轮耗时/);
+    assert.doesNotMatch(header, /执行耗时/);
     assert.match(header, /工具调用 .*2 次/);
     const { ContextMeter } = await server.ssrLoadModule('/src/components/ContextMeter.tsx');
     const meter = (tokens: number | null) => renderToStaticMarkup(createElement(ContextMeter, {

@@ -127,12 +127,18 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
           onClick={() => { setLoadFailed(false); setIsExpanded(!isExpanded); }}
           className={`flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-slate-50 focus-visible:outline-offset-[-2px] ${isError ? 'bg-orange-50/60 text-orange-800' : running ? 'bg-violet-50/70 text-violet-700' : 'text-slate-700'}`}>
           <ToolIcon name={toolName} />
-          <span className="max-w-[55%] shrink-0 truncate font-medium" title={title}>{title}</span>
-          {title !== toolName && <span className="sr-only">{toolName}</span>}
-          {target && <span className="min-w-0 truncate text-xs text-slate-500" title={target}>{target}</span>}
-          <span className="ml-auto" />
-          <span className={state === '已成功' ? 'sr-only' : 'shrink-0 text-xs'}>{state}</span>
-          {state === '已成功' && <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4 shrink-0 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m4 10 4 4 8-9"/></svg>}
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="max-w-full shrink-0 truncate font-medium" title={title}>{title}</span>
+            {title !== toolName && <span className="sr-only">{toolName}</span>}
+            {target && <span className="min-w-0 truncate text-xs text-slate-500" title={target}>{target}</span>}
+          </span>
+          <ToolDuration intervals={[toolInterval(action.timestamp, summaryObservation ?? observation)]} />
+          <span className="inline-flex w-9 shrink-0 justify-center whitespace-nowrap text-xs">
+            {state === '已成功' ? <>
+              <span className="sr-only">{state}</span>
+              <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m4 10 4 4 8-9"/></svg>
+            </> : state}
+          </span>
           <svg aria-hidden="true" viewBox="0 0 16 16" className={`size-3.5 shrink-0 text-slate-400 ${isExpanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m6 4 4 4-4 4"/></svg>
         </button>
         {isError && !isExpanded && <p className="bg-orange-50/60 px-4 pb-2 text-xs leading-5 wrap-anywhere text-orange-800 sm:pl-9">

@@ -5,7 +5,7 @@ import { activityTitle } from '../toolActivityPresentation';
 import { toAction, toObservation } from '../productSnapshot';
 import { MessageBubble, ReasoningBlock, ReasoningText } from './MessageBubble';
 import { ToolCallBlock } from './ToolCallBlock';
-import { ToolDuration } from './ToolDuration';
+import { ToolDuration, ToolTimingScope } from './ToolDuration';
 import { WorkflowStatus } from './WorkflowStatus';
 
 // Keep each receipt at its submission point. Only the long, successful middle
@@ -69,22 +69,24 @@ export function PlatformProgress({activity, options}: {activity: PlatformActivit
           {failures.size > 0 && <button type="button" aria-pressed={filter} onClick={() => setOnlyFailed(v => !v)}
             className="ml-auto shrink-0 cursor-pointer rounded px-1 py-1 text-xs text-violet-700 hover:bg-violet-50">{filter ? '查看全部' : '只看失败'}</button>}
         </div>
-        {rows.map((row, index) => {
-          if (row.kind === 'workflow') return open && <WorkflowStatus key={row.task.task_id} task={row.task} />;
-          if (filter && !failures.has(row.id)) return null;
-          if (middle && index >= middle.start && index < middle.end && !showMiddle) {
-            return index === middle.start && <button key="more" type="button" className="platform-more"
-              onClick={() => setShowMiddle(true)}>展开{middle.messages ? ` ${middle.messages} 条进度和` : ''} {middle.count} 次工具调用 ⌄</button>;
-          }
-          if (row.kind === 'MessageEvent') return <MessageBubble key={row.id} event={{...row, reasoning: null}} />;
-          if (row.id === delegation.returned?.item_id) return <p key={row.id} className="py-2 text-xs text-emerald-700">结果已交还 Main Agent</p>;
-          const op = operations.get(row.id);
-          if (!op) return null;
-          const action = op.output_deferred ? {...row, deferredOutputConversationId: conversationId} : row;
-          return <div key={row.id} className="platform-call">
-            <ToolCallBlock action={action} observation={toObservation(op)} compact requestOptions={options} />
-          </div>;
-        })}
+        <ToolTimingScope running={running && open}>
+          {rows.map((row, index) => {
+            if (row.kind === 'workflow') return open && <WorkflowStatus key={row.task.task_id} task={row.task} />;
+            if (filter && !failures.has(row.id)) return null;
+            if (middle && index >= middle.start && index < middle.end && !showMiddle) {
+              return index === middle.start && <button key="more" type="button" className="platform-more"
+                onClick={() => setShowMiddle(true)}>展开{middle.messages ? ` ${middle.messages} 条进度和` : ''} {middle.count} 次工具调用 ⌄</button>;
+            }
+            if (row.kind === 'MessageEvent') return <MessageBubble key={row.id} event={{...row, reasoning: null}} />;
+            if (row.id === delegation.returned?.item_id) return <p key={row.id} className="py-2 text-xs text-emerald-700">结果已交还 Main Agent</p>;
+            const op = operations.get(row.id);
+            if (!op) return null;
+            const action = op.output_deferred ? {...row, deferredOutputConversationId: conversationId} : row;
+            return <div key={row.id} className="platform-call">
+              <ToolCallBlock action={action} observation={toObservation(op)} compact requestOptions={options} />
+            </div>;
+          })}
+        </ToolTimingScope>
       </div>}
     </details>
     {!open && workflows.map(task => <WorkflowStatus key={task.task_id} task={task} />)}

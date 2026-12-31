@@ -96,7 +96,7 @@ function ExecutionRow({ label, summary, workingText, running = false, children, 
           {!status && preview}
         </summary>
         {open && <div role="region" aria-label={label} tabIndex={0}
-          className={`mt-1 min-w-0 divide-y divide-slate-100 overflow-auto rounded-lg border border-slate-200 sm:ml-6 ${group ? '' : 'max-h-[min(22rem,45dvh)]'}`}>
+          className={`mt-1 min-w-0 overflow-auto sm:ml-6 ${group ? '' : 'max-h-[min(22rem,45dvh)]'}`}>
           {children}
           <ChatEventList events={events} requestOptions={options} compactTools />
           {plan && <PlanBlock plan={plan.plan} />}

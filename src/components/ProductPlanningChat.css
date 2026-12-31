@@ -372,20 +372,16 @@
 }
 .platform-body > [data-chat-source] { margin-block: 10px; }
 .platform-body [data-chat-source="agent"] > div { font-size: 14px; }
-.platform-call { border-block: 1px solid #edf1f6; }
-.platform-call + .platform-call { border-top: 0; }
 .platform-call > div > button { padding-inline: 0; min-height: 35px; padding-block: 6px; }
 .platform-more {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  display: block;
+  text-align: center;
   margin-block: 10px;
   color: #586f94;
   width: 100%;
   cursor: pointer;
   font-size: 13px;
 }
-.platform-more::before, .platform-more::after { content: ''; flex: 1; border-top: 1px solid #e5eaf2; }
 .platform-more:hover { color: #6d28d9; }
 .platform-body .workflow-status { margin: 10px -16px; }
 [data-platform-card] .workflow-status { box-shadow: inset 0 1px 0 color-mix(in srgb, var(--status-text) 13%, white); }

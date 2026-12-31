@@ -195,6 +195,7 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
   });
   const tool = (seq: number, name: string, status = 'completed') => ({
     ...turn, kind: 'operation', item_id: 't' + seq, started_seq: seq, category: 'tool', agent_role: 'main', name, status,
+    started_at: new Date(1000 * seq).toISOString(), completed_at: new Date(1000 * seq + 350).toISOString(),
     arguments: {path: 'sample.json'}, output: [], thought: [],
   });
   const {page, errors} = await setupOverview(t, {timeline: [
@@ -235,6 +236,9 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
   const calls = log.getByRole('region', {name: 'Main Agent 工具活动'}).getByRole('button', {name: /read/});
   await calls.last().waitFor();
   assert.equal(await calls.count(), 2);
+  assert.equal(await tools.getByLabel('执行耗时 350 ms').count(), 4);
+  assert.ok(await tools.locator('[role="region"], [role="region"] > div').evaluateAll(rows =>
+    rows.every(row => getComputedStyle(row).borderBlockWidth === '0px')));
   await toggles.first().press('Enter');
   await log.getByText('确认检查结果', {exact: true}).waitFor();
   assert.ok(await calls.first().isVisible());
