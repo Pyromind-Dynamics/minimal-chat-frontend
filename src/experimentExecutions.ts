@@ -34,7 +34,7 @@ export interface ExperimentExecution {
 }
 
 const labels: Record<string, string> = {
-  paused: '已暂停',
+  paused: '已暂停', waiting: '等待中', running: '执行中',
   prepared: '方案已准备 · 未提交平台',
   needs_input: '执行受阻', queued: '排队中', preparing: '准备执行', awaiting_confirmation: '等待执行确认',
   waiting_user: '等待用户确认', waiting_confirmation: '等待工作流确认',
