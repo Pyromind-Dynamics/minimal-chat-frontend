@@ -75,6 +75,12 @@ test('EchoMind model preferences are applied only when a new conversation is cre
   };
   await page.goto('/?chat=echomind&userId=42');
   assert.equal(await page.locator('header').getByText('模型设置').count(),0);
+  const notice = page.locator('.echo-composer-body').getByText('模型筛选仅供测试，线上不提供', {exact:true});
+  await notice.waitFor();
+  const send = page.locator('.echo-send');
+  const sendColor = () => send.evaluate(el => getComputedStyle(el).backgroundColor);
+  const sendOpacity = () => send.evaluate(el => getComputedStyle(el).opacity);
+  const purple = 'rgb(112, 80, 200)';
   const border = () => page.locator('.echo-composer-body').evaluate(el => getComputedStyle(el).borderColor);
   await input.blur();
   const idleBorder = await border();
@@ -85,7 +91,7 @@ test('EchoMind model preferences are applied only when a new conversation is cre
   await input.press('Tab');
   assert.equal(await border(), idleBorder);
   await page.getByRole('button',{name:/选择新会话模型 gpt-6.2-sol/}).waitFor();
-  assert.equal(await page.locator('.echo-send').evaluate(el => getComputedStyle(el).backgroundColor),'rgb(112, 80, 200)');
+  assert.equal(await sendColor(), purple);
   await open();
   const names = ['deepseek/deepseek-flash','deepseek-v4-pro-0813','qwen3.8-flash','glm-5.3','glm-5.4','glm-5.3-flash','glm-5.3-flashx'];
   const group = page.getByRole('group',{name:'Token Plan'});
@@ -171,6 +177,9 @@ test('EchoMind model preferences are applied only when a new conversation is cre
       return {left:rect.left + parseFloat(style.paddingLeft), right:rect.right - parseFloat(style.paddingRight)};
     });
     const frame = await page.locator('.echo-composer-body').boundingBox();
+    const note = await notice.boundingBox();
+    assert.ok(note && frame && note.x >= frame.x && note.x + note.width <= frame.x + frame.width
+      && note.y + note.height <= frame.y + frame.height);
     assert.ok(frame && frame.height <= 96, 'single-line composer stays compact');
     assert.ok(Math.abs(frame.x - bounds.left) < 1 && Math.abs(frame.x + frame.width - bounds.right) < 1,
       'composer should align with both edges of the message content at ' + width);
@@ -191,7 +200,16 @@ test('EchoMind model preferences are applied only when a new conversation is cre
   await page.getByRole('button',{name:/查看会话模型 custom\/test-b/}).waitFor();
   await peer.evaluate(([key,value]) => localStorage.setItem(key,value), [preference, JSON.stringify(custom)]);
   await peer.close();
+  assert.ok(await send.isDisabled());
+  assert.equal(await sendOpacity(), '0.38');
+  assert.equal(await sendColor(), purple);
   await input.fill('continue');
+  assert.ok(await send.isEnabled());
+  assert.equal(await sendOpacity(), '1');
+  assert.equal(await sendColor(), purple);
+  assert.equal(await send.locator('svg').evaluate(el => getComputedStyle(el).stroke), 'rgb(255, 255, 255)');
+  await send.hover();
+  assert.equal(await sendColor(), 'rgb(91, 62, 174)');
   await input.press('Enter');
   assert.deepEqual(writes,previous);
   assert.ok(reads.some(url => url.endsWith('/active/model-settings')));

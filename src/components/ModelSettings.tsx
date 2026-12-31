@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ProductApiError, type RequestOptions } from '../api';
 import { savedModel, type ConnectionResult, type ConversationModel, type ModelChoice, type ModelSettings, type ProductClient } from '../productClient';
@@ -82,6 +82,7 @@ function presets(settings: ModelSettings, selected: ModelChoice) {
 }
 
 export function ModelSettingsButton({client, options, preferenceKey, conversationId, initiallyOpen, disabled, onNew}: Props) {
+  const noteId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(initiallyOpen);
@@ -188,13 +189,16 @@ export function ModelSettingsButton({client, options, preferenceKey, conversatio
   }
 
   return <>
-    <button ref={trigger} type="button" className="echo-model" data-new={!conversationId} aria-haspopup="dialog" aria-expanded={open}
-      disabled={disabled && !conversationId} title={display ? [display.model, display.base_url].filter(Boolean).join(' · ') : label}
-      aria-label={(conversationId ? '查看会话模型' : '选择新会话模型') + ' ' + label + ' ' + gateway}
-      onClick={() => { setOpen(true); setError(''); setReload(value => value + 1); }}>
-      <Icon name={conversationId ? 'lock' : 'layers'}/><b>{label}</b>
-      {gateway && <span>{gateway}</span>}<Icon name={open ? 'up' : 'down'} size={14}/>
-    </button>
+    <div className="echo-model-slot">
+      <button ref={trigger} type="button" className="echo-model" aria-describedby={noteId} aria-haspopup="dialog" aria-expanded={open}
+        disabled={disabled && !conversationId} title={display ? [display.model, display.base_url].filter(Boolean).join(' · ') : label}
+        aria-label={(conversationId ? '查看会话模型' : '选择新会话模型') + ' ' + label + ' ' + gateway}
+        onClick={() => { setOpen(true); setError(''); setReload(value => value + 1); }}>
+        <Icon name={conversationId ? 'lock' : 'layers'}/><b>{label}</b>
+        {gateway && <span>{gateway}</span>}<Icon name={open ? 'up' : 'down'} size={14}/>
+      </button>
+      <small id={noteId} className="echo-model-note">模型筛选仅供测试，线上不提供</small>
+    </div>
     {open && createPortal(<dialog ref={panel} aria-label={conversationId ? '当前会话模型' : '新会话模型'}
       className={`model-panel ${edit ? 'editing' : conversationId ? 'locked' : ''}`}
       onClick={event => { if (event.target === panel.current && !saving) close(); }}

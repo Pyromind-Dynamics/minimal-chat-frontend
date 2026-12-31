@@ -262,19 +262,25 @@ test('research composer keeps model and all actions in one row as the sidebar ch
   await body.getByRole('button', {name:'立即发给 Main Agent'}).waitFor();
   const draft = body.locator('textarea');
   await draft.fill('保留未发送内容');
+  assert.equal(await body.locator('.echo-send').evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(112, 80, 200)');
   await expand.click();
-  for (const width of [1440, 1280, 1101, 1024, 820, 390, 320]) {
+  for (const width of [1920, 1440, 1280, 1101, 1024, 820, 390, 320]) {
     if (width === 390) await page.getByRole('button', {name:'Collapse RSI Overview'}).click();
     await page.setViewportSize({width, height:760});
     const boxes = await body.getByRole('button').evaluateAll(buttons => buttons.map(button => {
       const {left, right, top, height} = button.getBoundingClientRect();
-      return {left, right, center:top + height / 2, send:button.matches('[type=submit]')};
+      return {left, right, bottom:top + height, center:top + height / 2, send:button.matches('[type=submit]')};
     }).sort((a,b) => a.left - b.left));
     const frame = await body.boundingBox();
     const chat = await page.locator('.main-agent-messages').boundingBox();
     assert.ok(frame && chat && Math.abs(frame.x - chat.x) < 1 && Math.abs(frame.width - chat.width) < 1);
     assert.ok(frame.height <= 82);
+    const note = await body.getByText('模型筛选仅供测试，线上不提供', {exact:true}).boundingBox();
+    assert.ok(note && note.x >= frame.x && note.x + note.width <= frame.x + frame.width
+      && note.y + note.height <= frame.y + frame.height);
     assert.equal(boxes.length, 4);
+    assert.ok(boxes.every(box => box.bottom <= note.y || box.right <= note.x || box.left >= note.x + note.width),
+      'model notice overlaps an action at ' + width);
     assert.ok(boxes.every((box, i) => Math.abs(box.center - boxes[0].center) < 1 &&
       box.right > box.left && (!i || box.left >= boxes[i-1].right)), 'overlap or wrapping at ' + width);
     assert.ok(boxes[0].left >= frame.x && boxes[3].send && boxes[3].right <= frame.x + frame.width);
