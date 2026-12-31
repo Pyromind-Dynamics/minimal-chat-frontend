@@ -15,6 +15,7 @@ export function isImmediateMessage(event: ChatEvent): event is MessageEvent & { 
 
 export function hasVisibleMessage(event: ChatEvent): event is MessageEvent {
   if (event.kind !== 'MessageEvent') return false;
+  if (event.platformActivity) return true;
   // Cached snapshots from older runtimes may still carry workflow notices.
   if (event.source === 'agent' && (event.id.startsWith('execution-notice:studio:')
     || /^external-task:.+:(continuation|notice)$/.test(event.id))) return false;

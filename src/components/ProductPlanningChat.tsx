@@ -1,4 +1,4 @@
-import { PlatformProgress } from './PlatformProgress';
+import { platformTimeline } from '../platformActivity';
 import { savedModel } from '../productClient';
 import { ModelSettingsButton } from './ModelSettings';
 import { BaselineReport } from './observations/BaselineReport';
@@ -30,9 +30,7 @@ import { ChatEventList, ChatPanel } from './ChatPanel';
 import { ActivityTimeline } from './MessageBubble';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
-import { ToolDuration } from './ToolDuration';
 import { ContextMeter } from './ContextMeter';
-import { toolInterval, turnClock } from '../toolDuration';
 import { MessageInput } from './MessageInput';
 import { ECHOMIND_MESSAGE_PLACEHOLDER, mainAgentMessages, mainAgentProjectEntries, mainAgentToolbars, mergeChatHistory, preparationChatEvents, projectChatEvents, publicChatEvents, splitPreparationTools, visibleExecutionEvents } from '../echomindConversationPresentation';
 import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresentation';
@@ -826,7 +824,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     ? (state.snapshot.pending_inputs?.length ?? 0) + state.snapshot.pending_permissions.length : 0;
   const workspaceUnavailable = loading || !!openError;
   const queuedCount = state.snapshot?.experiment_queue?.length ?? 0;
-  const { workflows, waitingForWorkflow } = useMemo(() => visibleWorkflows(snapshot), [snapshot]);
+  const { workflows: receipts, waitingForWorkflow } = useMemo(() => visibleWorkflows(snapshot), [snapshot]);
   const activeSubagents = new Map((snapshot?.active_subagents ?? []).map(agent => [agent.job_id, agent]));
   for (const event of subagentUpdates) {
     if (!snapshot || event.conversation_id !== snapshot.conversation_id || event.seq <= snapshot.through_seq) continue;
@@ -854,40 +852,33 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     deleting: '正在删除',
     closed: '已关闭',
   }[state.status];
+  const { events: displayEvents, workflows, platformRunning } = useMemo(() => {
+    const visible = preparationChatEvents(state.events, snapshot?.external_tasks);
+    if (isProject) visible.push(...mainAgentMessages(state.events));
+    return platformTimeline(snapshot, state.events, receipts, visible, isProject);
+  }, [snapshot, state.events, receipts, isProject]);
   const executionEvents = useMemo(() => visibleExecutionEvents(
-    isProject ? managerChatEvents(state.events) : state.events,
-  ), [isProject, state.events]);
+    isProject ? managerChatEvents(displayEvents) : displayEvents,
+  ), [isProject, displayEvents]);
   const conversationExecutionEvents = useMemo(() => executionEvents.filter(event =>
     event.kind === 'ActionEvent' || event.kind === 'ObservationEvent'), [executionEvents]);
-  const preparationMessages = useMemo(() => preparationChatEvents(state.events, state.snapshot?.external_tasks),
-    [state.events, state.snapshot?.external_tasks]);
-  const projectMessages = useMemo(() => mainAgentMessages(state.events, state.snapshot?.active_run_id, state.status),
-    [state.events, state.snapshot?.active_run_id, state.status]);
+  const preparationMessages = useMemo(() => preparationChatEvents(displayEvents, state.snapshot?.external_tasks),
+    [displayEvents, state.snapshot?.external_tasks]);
+  const projectMessages = useMemo(() => mainAgentMessages(displayEvents, state.snapshot?.active_run_id, state.status),
+    [displayEvents, state.snapshot?.active_run_id, state.status]);
   const projectTools = useMemo(() => splitPreparationTools(preparationMessages, conversationExecutionEvents),
     [preparationMessages, conversationExecutionEvents]);
-  const projectEntries = useMemo(() => mainAgentProjectEntries(state.events,
+  const projectEntries = useMemo(() => mainAgentProjectEntries(displayEvents,
     state.snapshot?.capabilities.read_only ? [] : projectTools.project, projectMessages,
     { messages: preparationMessages, tools: projectTools.preparation }, isManagerProject ? workflows : []),
-    [state.events, state.snapshot?.capabilities.read_only, projectTools, projectMessages, preparationMessages, isManagerProject, workflows]);
+    [displayEvents, state.snapshot?.capabilities.read_only, projectTools, projectMessages, preparationMessages, isManagerProject, workflows]);
   const mainAgentHistory = useMemo(() => projectEntries.flatMap(entry =>
     entry.kind === 'reply' ? [entry.message] : entry.kind === 'conversation' ? entry.events : []), [projectEntries]);
   const canShowLiveActivity = !workspaceUnavailable && !snapshot?.capabilities.read_only;
   const conversationWorking = canShowLiveActivity && state.status === 'running';
   const { history: projectTimeline, live: liveProjectTools } = useMemo(() =>
     mainAgentToolbars(projectEntries, state.snapshot, state.status), [projectEntries, state.snapshot, state.status]);
-  // A run can have several public updates and many private steps. Put its
-  // elapsed time on the final toolbar only, including while it is live.
-  const lastToolbar = useMemo(() => {
-    const byRun = new Map<string, string>();
-    for (const entry of projectTimeline) {
-      if (entry.kind !== 'tools') continue;
-      const hasWork = entry.events.some(e => e.kind === 'ActionEvent' && !e.tool_call.name.startsWith('handoff_to_'));
-      if (hasWork || !byRun.has(entry.run)) byRun.set(entry.run, entry.id);
-    }
-    return byRun;
-  }, [projectTimeline]);
-  const projectWorkingText = conversationWorking ? '正在执行项目…' : undefined;
-  const timing = useMemo(() => turnClock(state.snapshot), [state.snapshot]);
+  const projectWorkingText = conversationWorking && !platformRunning ? '正在执行项目…' : undefined;
   const liveProjectActivity = liveToolActivity(summarizeToolActivity(liveProjectTools), projectWorkingText);
   const activityTimeline = liveProjectActivity && liveProjectTools.length
     ? [...projectTimeline, { kind: 'live' as const, events: liveProjectTools, activity: liveProjectActivity }]
@@ -1209,7 +1200,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 {managerStatus}
               </header>
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
-                timeline={projectTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
+                timeline={activityTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
                   <ActivityTimeline items={activityTimeline}
                     toolsFor={entry => entry.kind === 'tools' || entry.kind === 'live' ? entry.events : undefined} eventFor={entry =>
                     entry.kind === 'reply' ? entry.message : entry.kind === 'tools' || entry.kind === 'live' ? entry.events[0] : undefined}>
@@ -1223,29 +1214,25 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                         events={[entry.message]} requestOptions={options} />;
                       if (entry.kind === 'live') return <ExecutionDetails key="live" label="Main Agent 实时工具活动"
                         summary={entry.activity.text} workingText={projectWorkingText} running={entry.activity.running}
-                        timing={timing(entry.events, snapshot?.active_run_id, true) ?? undefined} events={entry.events} options={options} />;
+                        events={entry.events} options={options} />;
                       const activity = summarizeToolActivity(entry.events);
-                      const showTime = lastToolbar.get(entry.run) === entry.id
-                        && !(liveProjectActivity && entry.run === snapshot?.active_run_id);
                       return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                        timing={showTime ? timing(entry.events, entry.run) ?? undefined : undefined} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
+                        summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
                     }}
                   </ActivityTimeline>
                   {!liveProjectTools.length && liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} workingText={projectWorkingText} running={liveProjectActivity.running}
-                    timing={timing(liveProjectTools, snapshot?.active_run_id, true) ?? undefined} events={liveProjectTools} options={options} />}
-                  <PlatformProgress options={options} snapshot={snapshot} />
+                    events={liveProjectTools} options={options} />}
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;
                     const status = tool ?? subagentStatuses[agent.role]
                       ?? (agent.phase === 'analysis' ? '正在分析' : '正在整理报告');
                     return <ExecutionDetails key={agent.job_id} label={`Subagent · ${role} 工具活动`}
-                      summary={`Subagent · ${role} · ${status}`} running startedAt={agent.started_at} events={[]} options={options}>
+                      summary={`Subagent · ${role} · ${status}`} running events={[]} options={options}>
                       <p className="text-xs leading-5 text-slate-600">{agent.task_name}</p>
                       {tool && <p className="flex items-center gap-2 text-xs leading-5 text-slate-600">
                         <span className="min-w-0 truncate">{tool}</span>
-                        <ToolDuration intervals={[toolInterval(agent.tool_started_at ?? '')]} />
                       </p>}
                     </ExecutionDetails>;
                   })}
@@ -1288,12 +1275,11 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             timeline={(conversationWorking || history.length > 0 || conversationExecutionEvents.length > 0) && <EchoMindConversationTimeline
               events={history} executionEvents={conversationExecutionEvents} snapshot={state.snapshot}
               options={options} onOpenConfirmation={() => openConfirmation()} activeRunId={snapshot?.active_run_id}
-              workingText={conversationWorking ? (state.isCondensing ? '正在整理上下文…' : '正在准备项目…') : undefined} />}
+              workingText={conversationWorking && !platformRunning ? (state.isCondensing ? '正在整理上下文…' : '正在准备项目…') : undefined} />}
             pendingInputs={state.snapshot.pending_inputs} pendingPermission={state.snapshot.pending_permissions[0]}
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}
             contentKey={state.snapshot.preparation?.revision}>
-            <PlatformProgress options={options} snapshot={state.snapshot} />
             {state.snapshot.preparation?.baseline && <BaselineSummary
               run={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence}
               report={<BaselineReport run={state.snapshot.preparation.baseline} conversationId={state.snapshot.conversation_id}

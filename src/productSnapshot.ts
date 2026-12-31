@@ -55,6 +55,10 @@ export function snapshotToChatEvents(
     if (item.kind === 'message') {
       const content = item.content.map(toLegacyContent);
       const reply = item.project_reply || item.preparation_reply;
+      // Older snapshots retain the routing marker alongside a public reply.
+      if (item.role === 'assistant' && reply && content[0]?.type === 'text') {
+        content[0] = { ...content[0], text: content[0].text.replace(/^\s*\[\[echomind:reply\]\]\s*/, '') };
+      }
       events.push({
         ...ownership,
         kind: 'MessageEvent',

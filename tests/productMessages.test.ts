@@ -318,3 +318,49 @@ test('a fresh handoff in a failure callback owns the retry tools', () => {
   assert.deepEqual(platformProgress(input).map(g => [g.start.item_id, g.tools.map(t => t.item_id), g.returned?.item_id]),
     [['a', ['a'], 'b'], ['c', ['d'], 'e']]);
 });
+
+import { platformTimeline } from '../src/platformActivity.ts';
+import { elapsedMs } from '../src/toolDuration.ts';
+
+test('one delegation spans a callback, excluding workflow time, idle gaps and Main Agent time', () => {
+  const at = (clock: string) => '2026-01-01T' + clock + 'Z';
+  const op = {kind:'operation', category:'tool', status:'completed', agent_role:'platform',
+    run_id:'main', turn_id:'turn', thought:[], output:[], arguments:{}};
+  const cb = {...op, run_id:'callback', task_id:'preparation-evidence:base'};
+  const input = {...snapshot, status:'idle',
+    preparation:{baseline:{run_id:'base', task_id:'123'}},
+    run_timings:{
+      main:{started_at:at('19:42:46.063'), completed_at:at('19:47:49.179')},
+      callback:{started_at:at('19:52:17.581'), completed_at:at('19:58:23.000')},
+    },
+    external_tasks:[{task_id:'123', run_id:'main', status:'succeeded', submitted_at:at('19:47:41.594'), updated_at:at('19:51:48.381')},
+      {task_id:'other', run_id:'other', status:'succeeded'}],
+    timeline:[
+      {...op, item_id:'start', started_seq:1, name:'handoff_to_platform', agent_role:'main', completed_at:at('19:44:05.055')},
+      {...op, item_id:'read', started_seq:2, name:'read'},
+      {kind:'message', item_id:'progress', role:'assistant', run_id:'main', started_seq:3, preparation_reply:'已核对',
+        content:[{type:'text',text:'[[echomind:reply]] 已核对'}]},
+      {...op, item_id:'submit', started_seq:4, name:'submit_workflow', details:{task_id:'123'}},
+      {...op, item_id:'pending', started_seq:5, name:'handoff_to_main', status:'failed'},
+      {...cb, item_id:'review', started_seq:6, name:'read'},
+      {...cb, item_id:'done', started_seq:7, name:'handoff_to_main', completed_at:at('19:53:23.641')},
+      {...cb, item_id:'next', started_seq:8, name:'ls', agent_role:'main'},
+    ]} as ConversationSnapshot;
+  const events = snapshotToChatEvents(input);
+  const receipts = input.external_tasks!;
+  const visible = preparationChatEvents(events);
+  const view = platformTimeline(input, events, receipts, visible, true);
+  assert.deepEqual(view.workflows.map(t => t.task_id), ['other']);
+  assert.equal(view.events.filter(e => e.kind === 'MessageEvent').length, 1);
+  assert.deepEqual(view.events.filter(e => e.kind === 'ActionEvent').map(e => e.id), ['next']);
+  const anchor = view.events[0];
+  assert.ok(anchor.kind === 'MessageEvent' && anchor.platformActivity);
+  const {rows, intervals, status} = anchor.platformActivity;
+  assert.equal(status, '已回传');
+  assert.deepEqual(rows.map(r => r.kind === 'workflow' ? r.task.task_id : r.id),
+    ['read','progress','submit','123','pending','review','done']);
+  assert.ok(rows[1].kind === 'MessageEvent');
+  assert.deepEqual(rows[1].llm_message.content, [{type:'text', text:'已核对'}]);
+  assert.equal(elapsedMs(intervals!, Date.now()), 282599);
+  assert.deepEqual(platformTimeline(input, [], receipts, [], true).workflows, receipts);
+});

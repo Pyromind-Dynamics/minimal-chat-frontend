@@ -47,55 +47,41 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
   children: (item: T, index: number) => ReactNode;
 }) {
   const output: ReactNode[] = [];
-  let group: { first: Step; platform: boolean; texts: ReactNode[]; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
+  let group: { first: Step; texts: ReactNode[]; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
   function flush() {
     if (!group) return;
-    output.push(<ReasoningGroup key={`thinking:${group.first.id}`} tools={group.tools}>
-      {group.texts.length > 0 && <ReasoningBlock>{group.texts}</ReasoningBlock>}
+    output.push(<ReasoningGroup key={group.first.id} tools={group.tools}>
+      <ReasoningBlock>{group.texts}</ReasoningBlock>
       {group.rows}
     </ReasoningGroup>);
     group = undefined;
   }
-  const steps = items.map(item => {
+  items.forEach((item, index) => {
+    const event = eventFor(item);
     const tools = toolsFor?.(item);
-    const actions = tools?.filter(e => e.kind === 'ActionEvent') ?? [];
-    return {event: eventFor(item), tools, actions};
-  });
-  steps.forEach(({event, tools, actions}, index) => {
-    const message = event?.kind === 'MessageEvent' ? event : undefined;
-    const text = message && reasoningText(message);
-    const reply = message && hasMessageContent(message.llm_message.content);
-    const next = steps[index + 1];
-    // Preparation attaches calls to a message. Project mode emits them as
-    // the following row. Only join public updates owned by platform calls.
-    const owner = !actions.length && next?.event?.kind === 'ActionEvent' ? next.actions : actions;
-    const platform = !!event && (event.kind === 'ActionEvent' || (event.kind === 'MessageEvent'
-      && event.source === 'agent' && !event.user_input_exchange?.length && !event.execution_notice))
-      && owner.length > 0 && owner.every(a => a.agent_role === 'platform' && sameExecution(a, event));
-    const step = event?.kind === 'ActionEvent' ? event : (text || platform) ? message : undefined;
-    if (group && (!step || !sameExecution(step, group.first) || (reply && !platform)
-      || (owner.length > 0 && platform !== group.platform))) flush();
-    const handoff = actions.some(a => a.tool_call.name.startsWith('handoff_to_'));
+    const text = event?.kind === 'MessageEvent' && reasoningText(event);
+    const step = event?.kind === 'ActionEvent' || (event?.kind === 'MessageEvent' && text) ? event : undefined;
+    const reply = event?.kind === 'MessageEvent' && hasMessageContent(event.llm_message.content);
+    if (group && (!step || reply || !sameExecution(step, group.first))) flush();
+    const handoff = tools?.some(a => a.kind === 'ActionEvent' && a.tool_call.name.startsWith('handoff_to_'));
     if (!group && step) {
-      const leading = !platform && event?.kind === 'ActionEvent' && !handoff && next?.event?.kind === 'MessageEvent'
-        && reasoningText(next.event) && !hasMessageContent(next.event.llm_message.content)
-        && sameExecution(event, next.event) ? next.event : undefined;
-      if (text || platform || leading) {
-        group = { first: leading ?? step, platform, texts: [], tools: [], rows: [] };
-      }
+      const next = index + 1 < items.length ? eventFor(items[index + 1]) : undefined;
+      const leading = step.kind === 'ActionEvent' && !handoff && next?.kind === 'MessageEvent'
+        && reasoningText(next) && !hasMessageContent(next.llm_message.content) && sameExecution(step, next);
+      if (text || leading) group = {first: step, texts: [], tools: [], rows: []};
     }
     if (group) {
-      if (message && text) group.texts.push(<ReasoningText key={message.id} text={text} />);
+      if (text && event) group.texts.push(<ReasoningText key={event.id} text={text} />);
       if (tools?.length) group.tools.push(tools);
     }
-    (group?.rows ?? output).push(children(items[index], index));
-    if ((reply && !platform) || handoff) flush();
+    (group?.rows ?? output).push(children(item, index));
+    if (reply || handoff) flush();
   });
   flush();
   return output;
 }
 
-const ReasoningText = memo(function ReasoningText({ text }: { text: string }) {
+export const ReasoningText = memo(function ReasoningText({ text }: { text: string }) {
   const literal = ({ node }: ExtraProps) => text.slice(node?.position?.start.offset, node?.position?.end.offset);
   return <div className="ml-2 mt-1 mb-3 border-l-2 border-violet-200 pl-4 text-sm leading-6 text-slate-600 whitespace-pre-wrap wrap-anywhere">
     <Markdown components={{
@@ -108,7 +94,7 @@ const ReasoningText = memo(function ReasoningText({ text }: { text: string }) {
   </div>;
 });
 
-const ReasoningBlock = memo(function ReasoningBlock({ children }: { children: ReactNode }) {
+export const ReasoningBlock = memo(function ReasoningBlock({ children }: { children: ReactNode }) {
   const group = useActivityDisclosure();
   const [localOpen, setLocalOpen] = useState(false);
   const open = group?.thinking ?? localOpen;
@@ -129,7 +115,6 @@ const ReasoningBlock = memo(function ReasoningBlock({ children }: { children: Re
           className="size-3 transition-transform group-open/reasoning:rotate-90 motion-reduce:transition-none">
           <path d="m6 4 4 4-4 4" />
         </svg>
-        {!open && group?.preview && <span className="truncate pl-1 text-xs font-normal text-slate-500">{group.preview}</span>}
       </summary>
       {children}
     </details>

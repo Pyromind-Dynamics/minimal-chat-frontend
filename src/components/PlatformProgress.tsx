@@ -1,80 +1,92 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import type { RequestOptions } from '../api';
-import { platformProgress, type Delegation } from '../platformProgress';
-import { toAction, toObservation } from '../productSnapshot';
+import type { PlatformActivity, PlatformRow } from '../platformActivity';
 import { activityTitle } from '../toolActivityPresentation';
-import { toolInterval } from '../toolDuration';
-import type { ConversationSnapshot } from '../types';
-import { PlatformSummary } from './ActivityDisclosure';
+import { toAction, toObservation } from '../productSnapshot';
+import { MessageBubble, ReasoningBlock, ReasoningText } from './MessageBubble';
 import { ToolCallBlock } from './ToolCallBlock';
-import { ToolDuration, ToolTimingScope } from './ToolDuration';
+import { ToolDuration } from './ToolDuration';
+import { WorkflowStatus } from './WorkflowStatus';
 
-export function PlatformProgress({ snapshot, options }: { snapshot: ConversationSnapshot | null; options: RequestOptions }) {
-  const groups = useMemo(() => snapshot ? platformProgress(snapshot) : [], [snapshot]);
-  if (!snapshot || !groups.length) return null;
-  return <div className="my-2 space-y-2">
-    {groups.map((group, index) => <DelegationCard key={snapshot.conversation_id + ':' + group.start.item_id}
-      group={group} index={index} last={index === groups.length - 1} snapshot={snapshot} options={options} />)}
-  </div>;
+// Keep each receipt at its submission point. Only the long, successful middle
+// of a run can be folded, never a failure, a running call, or the receipt.
+function middleOfRun(rows: PlatformRow[], completed: Set<string>) {
+  const stop = rows.findIndex(r => r.kind === 'workflow' || (r.kind === 'ActionEvent' && !completed.has(r.id)));
+  const prefix = rows.slice(0, stop < 0 ? rows.length : stop);
+  let calls = 0;
+  const start = prefix.findIndex(r => r.kind === 'ActionEvent' && ++calls === 5);
+  if (start === -1) return;
+  const middle = prefix.slice(start);
+  const count = middle.filter(r => r.kind === 'ActionEvent').length;
+  if (count < 5) return;
+  const messages = middle.filter(r => r.kind === 'MessageEvent' && r.llm_message.content.length).length;
+  return {start, end: prefix.length, count, messages};
 }
 
-function DelegationCard({ group: { start, tools, returned }, index, last, snapshot, options }: {
-  group: Delegation; index: number; last: boolean; snapshot: ConversationSnapshot; options: RequestOptions;
-}) {
-  const delegated = start.name === 'handoff_to_platform';
-  const latest = returned ?? tools.at(-1) ?? start;
-  const current = !returned && last &&
-    (!snapshot.active_run_id || latest.run_id === snapshot.active_run_id);
-  const waitingInput = current && (snapshot.status === 'waiting_for_input' ||
-    (latest.name === 'ask_user' && latest.status === 'running'));
-  const running = current && !waitingInput && snapshot.status === 'running';
-  const recent = tools.findLast(t => t.status === 'running') ?? tools.at(-1);
-  const failed = tools.filter(t => t.status === 'failed').length;
-  const status = returned ? '已回传 Main Agent' : running ? '执行中'
-    : waitingInput ? '等待回复'
-    : current && snapshot.status === 'paused' ? '已暂停'
-    : current && snapshot.status === 'waiting_for_external_task' ? '等待工作流'
-    : current && snapshot.status === 'error' ? '执行中断'
-    : current && snapshot.status.startsWith('waiting_for_') ? '等待确认'
-    : delegated ? '未收到回传' : '平台执行记录';
-  // Preserve the reader's choice through callbacks and handoff. Avoid creating
-  // tool components or fetching deferred results for folded history.
-  const [open, setOpen] = useState(false);
+export function PlatformProgress({activity, options}: {activity: PlatformActivity; options: RequestOptions}) {
+  const {rows, workflows, intervals, status, delegation, running, conversationId} = activity;
+  // Defer rendering tool details until the first visit, then preserve the
+  // user's disclosure state when the card is closed and reopened.
+  const [expanded, setExpanded] = useState<'initial' | 'open' | 'closed'>('initial');
+  const open = expanded === 'open';
   const [onlyFailed, setOnlyFailed] = useState(false);
-  const filtered = onlyFailed && failed > 0;
-  const calls = filtered ? tools.filter(t => t.status === 'failed') : tools;
-  const updated = Date.parse(latest.completed_at ?? latest.started_at ?? '');
-  return <ToolTimingScope running={running}>
-    <details open={open} data-platform-progress data-platform-card className="group/platform text-sm text-slate-700">
-      <PlatformSummary number={index + 1} status={status} count={tools.length} failed={failed}
-        onToggle={() => setOpen(v => !v)} succeeded={tools.length > 0 && tools.every(t => t.status === 'completed')}
-        duration={tools.length > 0 && <ToolDuration group intervals={tools.map(t => toolInterval(t.started_at ?? '', toObservation(t)))} />}
-        preview={recent && (running || waitingInput)
-          ? (recent.status === 'running' ? '正在执行' : '最近活动') + ' · ' + activityTitle(toAction(recent), recent.status === 'running')
-          : undefined} />
-      {open && <div className="platform-body">
-        <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-slate-500">
-          <span className="font-semibold text-slate-800">工具调用</span>
-          {Number.isFinite(updated) && <time dateTime={new Date(updated).toISOString()}>{new Date(updated).toLocaleTimeString()} 更新</time>}
-          {failed > 0 && <button type="button" aria-pressed={filtered} onClick={() => setOnlyFailed(v => !v)}
-            className="ml-auto cursor-pointer rounded px-1 py-0.5 text-violet-700 hover:bg-violet-50">{filtered ? '查看全部' : '只看失败'}</button>}
+  const [showMiddle, setShowMiddle] = useState(false);
+  const tools = delegation.tools.filter(t => t.name !== 'handoff_to_main');
+  const failures = new Set(delegation.tools.filter(t => t.status === 'failed').map(t => t.item_id));
+  const handoffFailures = delegation.tools.filter(t => t.name === 'handoff_to_main' && t.status === 'failed').length;
+  const failed = failures.size - handoffFailures;
+  const filter = onlyFailed && failures.size > 0;
+  const operations = new Map(delegation.tools.map(t => [t.item_id, t]));
+  const current = tools.findLast(t => t.status === 'running');
+  const thoughts = rows.flatMap(r => r.kind === 'MessageEvent' && r.reasoning?.trim()
+    ? [<ReasoningText key={r.id} text={r.reasoning} />] : []);
+  const middle = !filter && !running && middleOfRun(rows, new Set(tools.filter(t => t.status === 'completed').map(t => t.item_id)));
+  return <div data-platform-card className="my-3 text-sm text-slate-700">
+    <details open={open} data-platform-inline className="group/platform">
+      <summary onClick={event => { event.preventDefault(); setExpanded(open ? 'closed' : 'open'); }}
+        className="cursor-pointer list-none hover:bg-slate-50 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
+        <span className="platform-agent-name font-semibold">Platform Agent</span>
+        <span className={`platform-state ${delegation.returned ? 'text-emerald-700' : running ? 'text-violet-700' : 'text-slate-500'}`}>{status}</span>
+        <span className="platform-metrics">
+          <span>工具调用 {tools.length} 次</span>
+          {failed > 0 && <span className="text-orange-700">失败 {failed} 次</span>}
+          {handoffFailures > 0 && <span className="text-orange-700">交接失败 {handoffFailures} 次</span>}
+          <ToolDuration group turn intervals={intervals ?? [null]} />
+        </span>
+        <span className="platform-toggle">{open ? '收起' : '展开'}
+          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
+            className="size-3.5 transition-transform group-open/platform:rotate-90 motion-reduce:transition-none">
+            <path d="m6 4 4 4-4 4" />
+          </svg>
+        </span>
+        {!open && current && <span className="w-full truncate text-xs text-violet-700">
+          正在执行 · {activityTitle(toAction(current), true)}
+        </span>}
+      </summary>
+      {expanded !== 'initial' && <div className="platform-body">
+        <div className="flex items-start justify-between gap-2">
+          {thoughts.length > 0 && <ReasoningBlock>{thoughts}</ReasoningBlock>}
+          {failures.size > 0 && <button type="button" aria-pressed={filter} onClick={() => setOnlyFailed(v => !v)}
+            className="ml-auto shrink-0 cursor-pointer rounded px-1 py-1 text-xs text-violet-700 hover:bg-violet-50">{filter ? '查看全部' : '只看失败'}</button>}
         </div>
-        {calls.length ? <div role="region" aria-label={`Platform Agent 第 ${index + 1} 次工具活动`} tabIndex={0}
-          className="max-h-[min(22rem,45dvh)] divide-y divide-slate-100 overflow-auto rounded-lg border border-slate-200">
-          {calls.map(t => {
-            const action = toAction(t);
-            if (t.output_deferred) action.deferredOutputConversationId = snapshot.conversation_id;
-            return <ToolCallBlock key={t.item_id} action={action} observation={toObservation(t)}
-              compact requestOptions={options} />;
-          })}
-        </div> : <p className="py-2 text-xs text-slate-500">暂无工具调用</p>}
-        <div className="mt-2 flex items-center gap-2 text-xs text-slate-500">
-          {returned ? 'Main Agent 已接收结果' : running && delegated ? 'Main Agent 正在等待平台回传结果'
-            : delegated ? 'Main Agent 已交接' : '平台执行记录'}
-          <button type="button" className="ml-auto cursor-pointer rounded px-1 py-0.5 text-violet-700 hover:bg-violet-50"
-            onClick={() => setOpen(false)}>收起详情</button>
-        </div>
+        {rows.map((row, index) => {
+          if (row.kind === 'workflow') return open && <WorkflowStatus key={row.task.task_id} task={row.task} />;
+          if (filter && !failures.has(row.id)) return null;
+          if (middle && index >= middle.start && index < middle.end && !showMiddle) {
+            return index === middle.start && <button key="more" type="button" className="platform-more"
+              onClick={() => setShowMiddle(true)}>展开{middle.messages ? ` ${middle.messages} 条进度和` : ''} {middle.count} 次工具调用 ⌄</button>;
+          }
+          if (row.kind === 'MessageEvent') return <MessageBubble key={row.id} event={{...row, reasoning: null}} />;
+          if (row.id === delegation.returned?.item_id) return <p key={row.id} className="py-2 text-xs text-emerald-700">结果已交还 Main Agent</p>;
+          const op = operations.get(row.id);
+          if (!op) return null;
+          const action = op.output_deferred ? {...row, deferredOutputConversationId: conversationId} : row;
+          return <div key={row.id} className="platform-call">
+            <ToolCallBlock action={action} observation={toObservation(op)} compact requestOptions={options} />
+          </div>;
+        })}
       </div>}
     </details>
-  </ToolTimingScope>;
+    {!open && workflows.map(task => <WorkflowStatus key={task.task_id} task={task} />)}
+  </div>;
 }

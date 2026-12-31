@@ -47,7 +47,7 @@ export function formatDuration(ms: number | null): string {
 }
 
 // Keep only the portions of this turn outside the union of its workflow windows.
-function conversationIntervals(start: number, end: number | null, workflows: ToolInterval[]): ToolInterval[] {
+export function conversationIntervals(start: number, end: number | null, workflows: ToolInterval[]): ToolInterval[] {
   const parts: ToolInterval[] = [];
   const limit = end ?? Infinity;
   let cursor = start;

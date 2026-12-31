@@ -90,7 +90,7 @@
   padding-inline: var(--chat-inset);
 }
 @container (max-width: 510px) {
-  .is-production .project-chat-composer .echo-composer { padding-inline: 10px; }
+  .echomind-project-workspace .project-chat-composer .echo-composer { padding-inline: 10px; }
 }
 /* The project has up to three actions. Only the model column may shrink. */
 .project-chat-composer .echo-composer-body {

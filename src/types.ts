@@ -38,6 +38,7 @@ export interface ExecutionNoticeLink {
 
 // Message from user or agent
 export interface MessageEvent {
+  platformActivity?: import('./platformActivity').PlatformActivity;
   kind: 'MessageEvent';
   id: string;
   timestamp: string;

@@ -5,7 +5,6 @@ import { liveToolActivity, summarizeToolActivity } from '../toolActivityPresenta
 import type { ChatEvent, ConversationSnapshot } from '../types';
 import { ChatEventList } from './ChatPanel';
 import { ActivityTimeline } from './MessageBubble';
-import { turnClock, type ToolInterval } from '../toolDuration';
 import { ExecutionDetails } from './ExecutionDetails';
 
 export function EchoMindConversationTimeline({
@@ -21,9 +20,7 @@ export function EchoMindConversationTimeline({
 } & ({ projectChat: true; executionEvents?: never } | { projectChat?: false; executionEvents: ChatEvent[] })) {
   const { entries, turns, background } = useMemo(() => groupEchoMindTurns(events, executionEvents ?? [], snapshot, projectChat),
     [events, executionEvents, snapshot, projectChat]);
-  const timing = useMemo(() => turnClock(snapshot), [snapshot]);
   const groups = useMemo(() => toolsAfterMessages(turns), [turns]);
-  const latestBackgroundTool = background.findLast(event => event.kind === 'ActionEvent');
   const backgroundActivity = summarizeToolActivity(background);
   const currentWork = readOnly || snapshot?.capabilities.read_only ? undefined : workingText;
   // Guidance starts a new turn inside the original run. Its first turn ID
@@ -54,7 +51,7 @@ export function EchoMindConversationTimeline({
             <ChatEventList events={[message]} requestOptions={options} />
             {message === latest ? <TurnExecution turn={turn} events={tools ?? []} options={options}
               preparing={!projectChat && active}
-              timing={timing([...turn.messages, ...turn.execution], turn.id, active)} onOpenConfirmation={onOpenConfirmation}
+              onOpenConfirmation={onOpenConfirmation}
               workingText={active ? currentWork : undefined} />
               : tools && <ExecutionDetails label="执行详情" events={tools} options={options}
                 summary={summarizeToolActivity(tools)?.text ?? '执行详情'} />}
@@ -64,24 +61,23 @@ export function EchoMindConversationTimeline({
     })}
     {background.length > 0 && <ExecutionDetails label="会话执行记录"
       summary={backgroundStatus ? `会话执行记录 · ${backgroundStatus.text}` : '会话执行记录'}
-      timing={timing([], activeBackground ? activeRunId : latestBackgroundTool?.run_id, !!activeBackground)} running={backgroundStatus?.running}
+      running={backgroundStatus?.running}
       workingText={activeBackground ? currentWork : undefined} events={background} options={options} />}
     {currentWork && !activeTurn && !activeBackground && <ExecutionDetails label="实时工具活动"
-      summary={currentWork} running timing={timing([], activeRunId, true)} events={[]} options={options} />}
+      summary={currentWork} running events={[]} options={options} />}
   </>;
 }
 
-function TurnExecution({ turn, events, options, onOpenConfirmation, workingText, timing, preparing }: {
+function TurnExecution({ turn, events, options, onOpenConfirmation, workingText, preparing }: {
   turn: EchoMindTurn;
   events: ChatEvent[];
   preparing: boolean;
-  timing: ToolInterval[] | null;
   options: RequestOptions;
   onOpenConfirmation?: () => void;
   workingText?: string;
 }) {
   const { progress, needsConfirmation } = turn;
-  if (!progress.length && !events.length && !needsConfirmation && !workingText && !timing) return null;
+  if (!progress.length && !events.length && !needsConfirmation && !workingText) return null;
   const activity = summarizeToolActivity(events, { showFinishedCount: preparing });
   const attention = progress.filter(item => item.needsAttention);
   const primary = progress.find(item => !item.needsAttention && !item.settled)
@@ -96,7 +92,7 @@ function TurnExecution({ turn, events, options, onOpenConfirmation, workingText,
     ? activity.text : pendingProgress ?? activity?.text) ?? progressText ?? '执行详情';
   return <section aria-label="本轮执行" className="min-w-0">
     {primary && !events.length && !hasDetails && <p className="mb-2 break-words text-xs text-slate-600">{progressText}</p>}
-    <ExecutionDetails label="执行详情" timing={timing} summary={summary} workingText={workingText} running={live?.running} events={events} options={options}>
+    <ExecutionDetails label="执行详情" summary={summary} workingText={workingText} running={live?.running} events={events} options={options}>
       {hasDetails && <>
         {taskDetails.length > 0 && <ul className="mb-2 space-y-1 text-xs text-slate-700">
           {taskDetails.map(item => <li key={item.id} className="break-words">

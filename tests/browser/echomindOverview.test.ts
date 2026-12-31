@@ -178,9 +178,10 @@ test('workflow cards match both edges of Main Agent replies at wide and narrow w
     assert.deepEqual([a.x, a.width], [b.x, b.width]);
     const input = await page.locator('.project-chat-composer .echo-composer-body').boundingBox();
     assert.ok(input);
-    assert.deepEqual([a.x, a.width], [input.x, input.width]);
-    const inset = await log.evaluate(el => parseFloat(getComputedStyle(el.parentElement!).marginLeft));
-    assert.ok(width === 390 ? inset === 16 : inset > 30 && inset < 65);
+    const frame = await page.locator('.main-agent-messages').boundingBox();
+    assert.ok(frame);
+    assert.deepEqual([frame.x, frame.width], [input.x, input.width]);
+    assert.equal(a.x - frame.x, width === 390 ? 13 : 17);
     assert.ok(await log.evaluate(el => el.scrollWidth <= el.clientWidth));
   }
   assert.deepEqual(errors, []);
@@ -205,18 +206,19 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
     message(12, '检查可用资源'), tool(13, 'get_available_gpu'),
   ]});
   const log = page.getByRole('log', {name: 'Main Agent 消息记录'});
-  await log.getByRole('button', {name: /查询可用算力/}).waitFor();
+  await log.locator('summary').filter({hasText: '查询可用算力'}).waitFor();
   const toggles = log.locator('details[data-message-reasoning] > summary');
   assert.equal(await toggles.count(), 2);
   assert.equal(await log.getByText('Main Agent', {exact: true}).count(), 0);
   assert.equal(await log.locator('[data-platform-card]').count(), 0);
-  for (const element of [page.locator('.main-agent-messages'), toggles.first().locator('../..')]) {
-    assert.equal(await element.evaluate(el => getComputedStyle(el).borderWidth), '0px');
-  }
+  assert.equal(await page.locator('.main-agent-messages').evaluate(el => getComputedStyle(el).borderWidth), '1px');
+  assert.equal(await toggles.first().locator('../..').evaluate(el => getComputedStyle(el).borderWidth), '0px');
   assert.doesNotMatch(await log.innerText(), /核对训练样本|确认检查结果|检查可用资源/);
   const merged = log.locator('summary').filter({hasText: '工具调用 4 次'});
   assert.equal(await merged.count(), 1);
   assert.match(await merged.innerText(), /失败 1 次/);
+  assert.equal(await merged.locator('..').getAttribute('open'), null);
+  await merged.click();
   await toggles.first().click();
   await toggles.last().click();
   assert.equal(await merged.count(), 1);
@@ -226,7 +228,7 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
   await log.getByText('确认检查结果', {exact: true}).waitFor({state: 'hidden'});
   assert.doesNotMatch(await log.innerText(), /核对训练样本|检查工作流\s*\n|确认检查结果/);
   assert.match(await log.innerText(), /失败 1 次.*读取文件.*写入文件.*配置检查完成.*检查可用资源/s);
-  const tools = log.locator('details[data-tool-activity]').filter({has: page.locator('summary').filter({hasText: '工具调用'})}).first();
+  const tools = log.locator('details[data-tool-activity]').filter({has: page.locator('summary').filter({hasText: '工具调用 4 次'})}).first();
   await tools.locator('summary').click();
   assert.equal(await tools.getAttribute('open'), null);
   await tools.locator('summary').press('Enter');
@@ -926,30 +928,28 @@ test('toggling reasoning preserves the leading tool, live call and open details 
   await header.waitFor();
   assert.equal(await platform.getAttribute('open'), null);
   assert.match(await header.innerText(), /执行中.*工具调用 2 次.*失败 1 次.*运行命令/s);
-  assert.equal(await groups.nth(1).isVisible(), false);
+  assert.equal(await header.locator('svg').count(), 2); // timer and disclosure only
+  assert.equal(await header.locator('.platform-agent-name').evaluate(el => el.previousElementSibling === null), true);
+  assert.equal(await groups.count(), 1);
+  assert.match(await groups.first().innerText(), /工具调用 1 次.*读取文件/s);
+  assert.doesNotMatch(await groups.first().innerText(), /安排平台执行|耗时/);
+  assert.equal(await platform.getByRole('button', {name:/terminal/}).isVisible(), false);
   await header.click();
-  await groups.nth(1).getByRole('button', {name:/terminal/}).waitFor();
-  assert.equal(await groups.count(), 2);
-  assert.match(await groups.first().innerText(), /工具调用 2 次.*读取文件.*安排平台执行/s);
-  const current = groups.last().locator('summary');
-  assert.match(await current.innerText(), /工具调用 2 次.*正在运行命令.*失败 1 次/s);
-  const thinking = log.locator('[data-message-reasoning]').last();
-  const card = thinking.locator('..');
-  const disclosure = thinking.locator('summary');
-  const edit = card.getByRole('button', {name:/edit/});
+  await platform.getByRole('button', {name:/terminal/}).waitFor();
+  const disclosure = platform.locator('[data-message-reasoning] summary');
+  const edit = platform.getByRole('button', {name:/edit/});
   await edit.click();
-  const before = await current.innerText();
+  const before = await header.innerText();
   await disclosure.click();
-  await card.getByText('检查进展 6', {exact: true}).waitFor();
-  assert.equal(await card.locator('[data-tool-activity]').count(), 1);
-  assert.equal(await current.innerText(), before);
+  await platform.getByText('检查进展 6', {exact: true}).waitFor();
+  assert.equal(await platform.locator('.platform-call').count(), 2);
+  assert.equal(await header.innerText(), before);
   assert.equal(await edit.getAttribute('aria-expanded'), 'true');
-  assert.match(await card.innerText(), /思考.*检查进展 6.*工具调用 2 次.*编辑文件/s);
-  await current.click();
+  assert.match(await platform.innerText(), /思考.*检查进展 6.*编辑文件.*运行命令/s);
   await disclosure.press('Enter');
-  assert.equal(await card.locator('[data-tool-activity]').count(), 1);
-  assert.equal(await card.locator('[data-tool-activity][open]').count(), 0);
-  assert.match(await current.innerText(), /正在运行命令.*失败 1 次/s);
-  assert.equal(await groups.last().getByRole('button').count(), 0);
+  assert.equal(await edit.getAttribute('aria-expanded'), 'true');
+  await header.click();
+  assert.match(await header.innerText(), /失败 1 次.*正在执行.*运行命令/s);
+  assert.equal(await platform.getByRole('button').count(), 0);
   assert.deepEqual(errors, []);
 });

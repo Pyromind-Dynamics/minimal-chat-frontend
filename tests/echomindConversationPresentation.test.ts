@@ -122,9 +122,7 @@ test('running indicator follows the latest turn in a shared run and leaves earli
         }));
         const sections = [...html.matchAll(/<section aria-label="本轮执行"[^>]*>([\s\S]*?)<\/section>/g)];
         assert.equal(sections.length, count / 2);
-        if (count >= 4) assert.match(sections[0][0], /本轮耗时 3 s/);
-        if (count >= 8) assert.match(sections[1][0], /本轮耗时 3 s/);
-        if (!active) assert.match(sections[2][0], /本轮耗时 7 s/);
+        assert.doesNotMatch(html, /本轮耗时|工具总耗时|执行耗时/);
         assert.deepEqual(sections.flatMap(([section], index) => section.includes('data-tool-running-indicator') ? [index] : []),
           expected === -1 ? [] : [expected]);
       }
@@ -568,7 +566,7 @@ test('chat notices show their severity and keep legacy errors visible', async ()
   } finally { await server.close(); }
 });
 
-test('tool groups show the union of intervals and show inline previews alongside individual durations', async () => {
+test('compact tool groups show inline failure previews without timers', async () => {
   const server = await createServer({define: {'window.location.host': JSON.stringify('localhost:5173')}, server: {middlewareMode: true, ws: false},
     optimizeDeps: {noDiscovery: true, include: []}, appType: 'custom'});
   try {
@@ -588,18 +586,14 @@ test('tool groups show the union of intervals and show inline previews alongside
     const group = renderToStaticMarkup(createElement(ChatEventList, {
       events, requestOptions: {}, compactTools: true,
     }));
-    assert.match(group, /terminal.*运行命令.*执行耗时 2 s.*validate_workflow_dsl.*执行耗时 1.4 s.*失败.*ValueError/);
+    assert.match(group, /terminal.*运行命令.*validate_workflow_dsl.*失败.*ValueError/);
     assert.doesNotMatch(group, /credential-argument|runtime checked|ls -la/);
     const { ExecutionDetails } = await server.ssrLoadModule('/src/components/ExecutionDetails.tsx');
     const header = renderToStaticMarkup(createElement(ExecutionDetails, {
       label: '执行详情', summary: '调用工具', events, options: {},
     }));
-    assert.match(header, /工具总耗时 2.4 s/);
-    const turn = renderToStaticMarkup(createElement(ExecutionDetails, {
-      label: '执行详情', summary: '调用工具', events, options: {}, timing: [{ start: 0, end: 149419 }],
-    }));
-    assert.match(turn, /本轮耗时 2 m 29 s/);
-    assert.doesNotMatch(turn, /工具总耗时/);
+    assert.doesNotMatch(header + group, /工具总耗时|本轮耗时|执行耗时/);
+    assert.match(header, /工具调用 .*2 次/);
     const { ContextMeter } = await server.ssrLoadModule('/src/components/ContextMeter.tsx');
     const meter = (tokens: number | null) => renderToStaticMarkup(createElement(ContextMeter, {
       usage: { tokens, context_window: 128000 },

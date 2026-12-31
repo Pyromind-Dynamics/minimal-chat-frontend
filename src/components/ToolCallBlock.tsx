@@ -130,13 +130,15 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
           <span className="max-w-[55%] shrink-0 truncate font-medium" title={title}>{title}</span>
           {title !== toolName && <span className="sr-only">{toolName}</span>}
           {target && <span className="min-w-0 truncate text-xs text-slate-500" title={target}>{target}</span>}
-          <ToolDuration intervals={[toolInterval(action.timestamp, observation)]} />
+          <span className="ml-auto" />
           <span className={state === '已成功' ? 'sr-only' : 'shrink-0 text-xs'}>{state}</span>
           {state === '已成功' && <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4 shrink-0 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m4 10 4 4 8-9"/></svg>}
           <svg aria-hidden="true" viewBox="0 0 16 16" className={`size-3.5 shrink-0 text-slate-400 ${isExpanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m6 4 4 4-4 4"/></svg>
         </button>
         {isError && !isExpanded && <p className="bg-orange-50/60 px-4 pb-2 text-xs leading-5 wrap-anywhere text-orange-800 sm:pl-9">
-          {summary || (awaitingDetail ? '展开查看失败原因' : '未提供可展示的错误摘要')}
+          {toolName === 'handoff_to_main' && summary?.startsWith('A submitted platform task is pending.')
+            ? '交接时工作流仍在运行，等待回调后继续。'
+            : summary || (awaitingDetail ? '展开查看失败原因' : '未提供可展示的错误摘要')}
         </p>}
       </> : (
         <button

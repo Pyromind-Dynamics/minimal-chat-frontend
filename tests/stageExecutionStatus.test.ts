@@ -407,8 +407,8 @@ test('Main Agent keeps current tools below sent progress and archives them after
     const submitted = render({...platformWait, external_tasks: [workflow], timeline: [
       {...operation('submit_workflow', 'completed', 4), started_at: '2026-12-29T02:00:00Z', completed_at: '2026-12-29T02:00:02Z'},
     ]});
-    assert.match(submitted, /提交工作流 1 次.*工具总耗时 2 s.*workflow-status/);
-    // Legacy snapshots without a turn clock still show the known tool interval.
+    assert.match(submitted, /提交工作流 1 次.*workflow-status/);
+    // Neither clock is shown on Main Agent, even if timing data is available.
     const timed = {
       ...platformWait, status: 'idle', active_run_id: null,
       run_timings: {'main-run': {started_at: '2026-12-29T01:59:55Z', completed_at: '2026-12-29T02:00:05Z'}},
@@ -419,8 +419,8 @@ test('Main Agent keeps current tools below sent progress and archives them after
         timeline: [{...operation(name, 'completed', 4), started_at: '2026-12-29T02:00:00Z',
           completed_at: '2026-12-29T02:00:02Z', details: name === 'terminal' ? null : {task_id: '3821'}}],
       });
-      assert.match(complete, /本轮耗时 7 s.*workflow-status.*ID #3821.*已完成/);
-      assert.doesNotMatch(complete, /工具总耗时 2 s|data-tool-running-indicator/);
+      assert.match(complete, /workflow-status.*ID #3821.*已完成/);
+      assert.doesNotMatch(complete, /本轮耗时|工具总耗时|执行耗时|data-tool-running-indicator/);
     }
     const card = submitted.match(/class="workflow-status"[^>]*>(.*?)<\/article>/s)?.[1];
     assert.ok(card);

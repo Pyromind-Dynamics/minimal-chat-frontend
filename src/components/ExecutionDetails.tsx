@@ -5,8 +5,7 @@ import type { RequestOptions } from '../api';
 import { getLatestPlan, type ChatEvent } from '../types';
 import { useActivityDisclosure } from './useActivityDisclosure';
 import { ChatEventList } from './ChatPanel';
-import { toolInterval, toolIntervals, type ToolInterval } from '../toolDuration';
-import { ToolTimingScope, ToolDuration } from './ToolDuration';
+import { ToolTimingScope } from './ToolDuration';
 import { PlanBlock } from './PlanBlock';
 
 function runningTitle(title: string) {
@@ -17,8 +16,6 @@ function runningTitle(title: string) {
 type ExecutionProps = {
   label: string; summary: string; running?: boolean; children?: ReactNode; events: ChatEvent[]; options: RequestOptions;
   workingText?: string;
-  startedAt?: string | null;
-  timing?: ToolInterval[] | null;
 };
 
 export function ExecutionDetails(props: ExecutionProps) {
@@ -31,7 +28,7 @@ export function ExecutionDetails(props: ExecutionProps) {
   return <ExecutionRow {...props} />;
 }
 
-function ExecutionRow({ label, summary, workingText, running = false, children, events, options, startedAt, timing }: ExecutionProps) {
+function ExecutionRow({ label, summary, workingText, running = false, children, events, options }: ExecutionProps) {
   const group = useActivityDisclosure();
   const [localOpen, setLocalOpen] = useState(false);
   const open = group?.toolsOpen ?? localOpen;
@@ -41,12 +38,19 @@ function ExecutionRow({ label, summary, workingText, running = false, children, 
   const status = activity?.active
     ? running && activity.name !== 'ask_user' ? runningTitle(activity.title) : activity.title
     : !activity ? workingText ?? summary : null;
-  const intervals = useMemo(() => timing !== undefined ? timing ?? [null] : startedAt ? [toolInterval(startedAt)] : toolIntervals(events), [events, startedAt, timing]);
   const hasDetails = events.length > 0 || Boolean(children);
-  if (!hasDetails && !running && !timing) return null;
+  if (!hasDetails && !running) return null;
   const plan = getLatestPlan(events);
   const explanation = typeof plan?.explanation === 'string' && plan.explanation.trim() ? plan.explanation : null;
-  const rowClasses = `flex min-h-8 ${group ? 'w-full flex-wrap' : 'w-fit'} max-w-full items-center gap-2 rounded-md py-1 pr-2 text-sm leading-5 text-gray-500`;
+  const rowClasses = `flex min-h-8 ${group ? 'w-full' : 'w-fit'} max-w-full items-center gap-2 rounded-md py-1 pr-2 text-sm leading-5 text-gray-500`;
+  const preview = !open && !!tool?.finished.length && <span className="min-w-0 truncate text-[13px] text-slate-500">
+    {tool.finished.slice(0, 2).map(({title, count, failed}, index) => <Fragment key={index}>
+      {index > 0 && ' · '}
+      <span className={failed ? 'text-amber-700' : undefined}>{title}</span>
+      {count > 1 && <span className="text-xs"> ×{count}</span>}
+    </Fragment>)}
+    {tool.finished.length > 2 && ' 等'}
+  </span>;
   const heading = <>
     <span role={running ? 'img' : undefined} aria-label={running ? '执行中' : undefined}
       data-tool-running-indicator={running || undefined} className="execution-activity-status">
@@ -61,24 +65,17 @@ function ExecutionRow({ label, summary, workingText, running = false, children, 
           : <path d="M2 10h.5m7.25 0h.5m7.25 0h.5" strokeWidth="3" />}
       </svg>
     </span>
-    <span className="execution-activity-title flex min-w-0 flex-wrap items-center gap-1 text-left [overflow-wrap:anywhere]" title={summary}>
-      {tool && (group || open) && <span className="shrink-0 font-semibold text-slate-800">工具调用 <span className="ml-1 font-normal text-slate-500">{count} 次</span></span>}
-      {!open && !group && !!tool?.finished.length && <span className="line-clamp-2 min-w-0 group-open/activity:line-clamp-none">
-        {tool.finished.map(({title, count, failed}, index) => <Fragment key={index}>
-          {index > 0 && ' · '}
-          <span className={failed ? 'text-amber-700' : undefined}>{title}</span>
-          {count > 1 && <span className="text-xs"> ×{count}</span>}
-        </Fragment>)}
-      </span>}
+    <span className={`execution-activity-title flex flex-wrap items-center gap-1 text-left [overflow-wrap:anywhere] ${status ? 'min-w-0' : 'shrink-0'}`} title={summary}>
+      {tool && <span className="shrink-0 font-semibold text-slate-800">工具调用 <span className="ml-1 font-normal text-slate-500">{count} 次</span></span>}
+      {status && preview}
       {status && tool && (open || group || !!tool.finished.length) && <span>·</span>}
       {status && <span className="execution-current line-clamp-2 min-w-0 shrink-0 max-w-full not-only:max-w-[70%] group-open/activity:line-clamp-none">{status}</span>}
     </span>
-    {tool && (group || open) && !tool.active && !tool.failed && !tool.interrupted &&
+    {tool && open && !tool.active && !tool.failed && !tool.interrupted &&
       <span className="shrink-0 text-xs text-emerald-700">全部成功</span>}
     {!!tool?.failed && <span className="shrink-0 text-xs text-amber-700">失败 {tool.failed} 次</span>}
     {!!tool?.interrupted && <span className="shrink-0 text-xs">已中断{tool.interrupted > 1 && ` ${tool.interrupted} 次`}</span>}
   </>;
-  const duration = <ToolDuration intervals={intervals} group turn={timing !== undefined} agent={!!startedAt} />;
   if (!hasDetails) return <div role="status" aria-label={label} className={`mb-2 ${rowClasses}`}>{heading}</div>;
 
   return (
@@ -96,9 +93,8 @@ function ExecutionRow({ label, summary, workingText, running = false, children, 
             className="size-3.5 shrink-0 text-gray-400 transition-transform group-open/activity:rotate-90 motion-reduce:transition-none">
             <path d="m6 4 4 4-4 4" />
           </svg>
-          {group && duration}
+          {!status && preview}
         </summary>
-        {!group && <div className="mb-1 flex items-center gap-2 pl-6 sm:max-w-[80%]">{duration}</div>}
         {open && <div role="region" aria-label={label} tabIndex={0}
           className={`mt-1 min-w-0 divide-y divide-slate-100 overflow-auto rounded-lg border border-slate-200 sm:ml-6 ${group ? '' : 'max-h-[min(22rem,45dvh)]'}`}>
           {children}

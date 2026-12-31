@@ -19,6 +19,7 @@ import {
 import { ConfirmationDialog } from './ConfirmationDialog';
 import { CondensationBlock } from './CondensationBlock';
 import { ContentList } from './ContentList';
+import { PlatformProgress } from './PlatformProgress';
 import { MessageBubble } from './MessageBubble';
 import { PlanBlock } from './PlanBlock';
 import { SubAgentBlock } from './SubAgentBlock';
@@ -236,7 +237,9 @@ export function ChatEventList({
     const event = visibleEvents[i];
 
     if (event.kind === 'MessageEvent') {
-      rendered.push(<MessageBubble key={event.id} event={event} />);
+      rendered.push(event.platformActivity
+        ? <PlatformProgress key={event.id} activity={event.platformActivity} options={requestOptions} />
+        : <MessageBubble key={event.id} event={event} />);
     } else if (event.kind === 'ActionEvent') {
       const observation = observationsByActionId.get(event.id);
       rendered.push(

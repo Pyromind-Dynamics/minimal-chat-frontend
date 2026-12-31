@@ -2,7 +2,6 @@ import { createContext, useContext } from 'react';
 import type { ChatEvent } from '../types';
 
 type Disclosure = {
-  preview?: string;
   thinking: boolean;
   toggleThinking: () => void;
   toolsOpen: boolean;

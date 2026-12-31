@@ -27,10 +27,11 @@ export function ToolDuration({ intervals, group = false, turn = false, agent = f
   if (!intervals.length) return null;
   const duration = pending && !active ? null : elapsedMs(intervals, now);
   const label = turn ? '本轮耗时' : agent ? '子任务耗时' : group ? '工具总耗时' : '执行耗时';
-  const value = formatDuration(duration);
+  const formatted = formatDuration(duration);
+  const value = turn ? formatted.replace(' h ', ' 小时 ').replace(' m ', ' 分 ').replace(/ s$/, ' 秒') : formatted;
   return <span className="ml-auto inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs font-normal tabular-nums text-slate-500"
     aria-label={`${label} ${value}`}
-    title={duration === null ? '缺少完整的起止时间' : turn ? '本轮对话耗时，已扣除工作流从提交到结束的时间' : agent ? label : group ? '工具总耗时，重叠区间只计一次' : label}>
+    title={duration === null ? '缺少完整的起止时间' : turn ? '平台执行耗时，已扣除工作流运行和等待回调的时间' : agent ? label : group ? '工具总耗时，重叠区间只计一次' : label}>
     {group && <svg aria-hidden="true" className="size-3.5" viewBox="0 0 16 16" fill="none"
       stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
       <circle cx="8" cy="8" r="6.25" /><path d="M8 4.5V8l2.5 1.5" />
