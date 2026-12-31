@@ -322,6 +322,27 @@ test('a fresh handoff in a failure callback owns the retry tools', () => {
 import { platformTimeline } from '../src/platformActivity.ts';
 import { elapsedMs } from '../src/toolDuration.ts';
 
+test('an SDK Init success may precede its first preparation.changed event', () => {
+  const op = {kind:'operation', category:'tool', status:'completed', run_id:'sdk', thought:[], output:[], arguments:{}};
+  function status(result: string, project = false, run_id = 'sdk') {
+    const input = {...snapshot, status:'idle', preparation:null,
+      external_tasks:[{task_id:'4912', run_id, status:result}],
+      timeline:[
+        {...op, item_id:'send', started_seq:1, name:'handoff_to_platform', agent_role:'main'},
+        {...op, item_id:'submit', started_seq:2, name:'terminal', agent_role:'platform'},
+      ]} as ConversationSnapshot;
+    const events = snapshotToChatEvents(input);
+    const card = platformTimeline(input, events, input.external_tasks!, mainAgentMessages(events), project).events[0];
+    assert.ok(card.kind === 'MessageEvent' && card.platformActivity);
+    return card.platformActivity.status;
+  }
+  assert.equal(status('running'), '等待工作流');
+  assert.equal(status('succeeded'), '工作流已完成');
+  assert.equal(status('failed'), '未收到回传');
+  assert.equal(status('succeeded', true), '未收到回传');
+  assert.equal(status('succeeded', false, 'unrelated'), '未收到回传');
+});
+
 test('a finished Init waits for its own evidence without masking failed or missing returns', () => {
   const op = {kind:'operation', category:'tool', status:'completed', run_id:'r', thought:[], output:[], arguments:{}};
   const pending = {kind:'preparation_evidence', task_id:'preparation-evidence:base'};

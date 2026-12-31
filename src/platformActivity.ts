@@ -197,6 +197,11 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
       : current && snapshot.status.startsWith('waiting_for_') ? '等待确认'
       : current && snapshot.status === 'idle' && waitingForBaseline(snapshot, tasks) ? '等待基线回传'
       : savedDraft(group.tools) ? '计划已保存'
+      // Studio can finish before the preparation service binds Init to a
+      // baseline. Report only the workflow outcome, never an Agent return.
+      : current && !project && snapshot.status === 'idle' && !snapshot.preparation?.baseline
+        && !!run && tasks.length === 1 && tasks[0].run_id === run && tasks[0].status === 'succeeded'
+        ? '工作流已完成'
       : isHandoff(group.start) ? '未收到回传' : '执行记录';
     anchor.platformActivity = {delegation: group, rows, workflows: tasks, running, status,
       conversationId: snapshot.conversation_id, intervals: platformIntervals(snapshot, group, tasks, running)};
