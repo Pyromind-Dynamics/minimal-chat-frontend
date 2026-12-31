@@ -409,3 +409,25 @@ test('direct Platform starts own their thoughts even without any tools or prior 
     assert.equal(card.platformActivity.rows.length,1);
   }
 });
+
+test('Platform draft delivery needs a ready receipt and never implies a Main handoff', () => {
+  const receipt = {phase:'ready', approval_required:true};
+  const tool = {kind:'operation', category:'tool', run_id:'run', status:'completed', thought:[], arguments:{}, output:[]};
+  function status(details: unknown, result = 'completed', run = 'idle', returned = false) {
+    const s = {...snapshot, status:run, active_run_id:'run', timeline:[
+      {...tool, item_id:'send', started_seq:1, name:'handoff_to_platform', agent_role:'main'},
+      {...tool, item_id:'save', started_seq:2, name:'set_iteration_plan', agent_role:'platform', status:result, details},
+      ...(returned ? [{...tool, item_id:'back', started_seq:3, name:'handoff_to_main', agent_role:'platform'}] : []),
+    ]} as ConversationSnapshot;
+    const events = snapshotToChatEvents(s);
+    const card = platformTimeline(s, events, [], mainAgentMessages(events), true).events[0];
+    assert.ok(card.kind === 'MessageEvent' && card.platformActivity);
+    return card.platformActivity.status;
+  }
+  assert.equal(status(receipt), '计划已保存');
+  assert.equal(status(receipt, 'failed'), '未收到回传');
+  assert.equal(status({phase:'ready'}), '未收到回传');
+  assert.equal(status(receipt, 'completed', 'running'), '执行中');
+  assert.equal(status(receipt, 'completed', 'error'), '执行中断');
+  assert.equal(status(receipt, 'completed', 'idle', true), '已回传');
+});

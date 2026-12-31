@@ -20,6 +20,16 @@ export type PlatformActivity = {
 const time = (value?: string | null) => Date.parse(value ?? '');
 const pending = (task: WorkflowTask) => ['running', 'waiting', 'pending'].includes(task.status);
 
+// A saved draft ends at the review UI, without a handoff_to_main receipt.
+function savedDraft(tool: Delegation['tools'][number] | undefined) {
+  if (!tool || tool.status !== 'completed' ||
+      (tool.name !== 'set_preparation_plan' && tool.name !== 'set_iteration_plan')) return false;
+  const receipt = tool.details;
+  return !!receipt && typeof receipt === 'object' &&
+    'phase' in receipt && receipt.phase === 'ready' &&
+    'approval_required' in receipt && receipt.approval_required === true;
+}
+
 function operations(group: Delegation) {
   const items = [...group.tools];
   if (isHandoff(group.start)) items.unshift(group.start);
@@ -167,6 +177,7 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
       : current && snapshot.status === 'paused' ? '已暂停'
       : current && snapshot.status === 'error' ? '执行中断'
       : current && snapshot.status.startsWith('waiting_for_') ? '等待确认'
+      : savedDraft(last) ? '计划已保存'
       : isHandoff(group.start) ? '未收到回传' : '执行记录';
     anchor.platformActivity = {delegation: group, rows, workflows: tasks, running, status,
       conversationId: snapshot.conversation_id, intervals: platformIntervals(snapshot, group, tasks, running)};
