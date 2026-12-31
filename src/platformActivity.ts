@@ -21,8 +21,14 @@ const time = (value?: string | null) => Date.parse(value ?? '');
 const pending = (task: WorkflowTask) => ['running', 'waiting', 'pending'].includes(task.status);
 
 // A saved draft ends at the review UI, without a handoff_to_main receipt.
-function savedDraft(tool: Delegation['tools'][number] | undefined) {
-  if (!tool || tool.status !== 'completed' ||
+function savedDraft(tools: Delegation['tools']) {
+  // Read-only checks after a save can confirm the plan without changing it.
+  const run = tools.at(-1)?.run_id;
+  let index = tools.length - 1;
+  while (index >= 0 && tools[index].status === 'completed' && tools[index].run_id === run
+      && ['sdk_query', 'get_project_assets'].includes(tools[index].name)) index--;
+  const tool = tools[index];
+  if (!tool || tool.run_id !== run || tool.status !== 'completed' ||
       (tool.name !== 'set_preparation_plan' && tool.name !== 'set_iteration_plan')) return false;
   const receipt = tool.details;
   return !!receipt && typeof receipt === 'object' &&
@@ -177,7 +183,7 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
       : current && snapshot.status === 'paused' ? '已暂停'
       : current && snapshot.status === 'error' ? '执行中断'
       : current && snapshot.status.startsWith('waiting_for_') ? '等待确认'
-      : savedDraft(last) ? '计划已保存'
+      : savedDraft(group.tools) ? '计划已保存'
       : isHandoff(group.start) ? '未收到回传' : '执行记录';
     anchor.platformActivity = {delegation: group, rows, workflows: tasks, running, status,
       conversationId: snapshot.conversation_id, intervals: platformIntervals(snapshot, group, tasks, running)};
