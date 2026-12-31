@@ -53,8 +53,8 @@ export function PlatformHeading({ status, number }: { status: string; number?: n
     <svg viewBox="0 0 24 24" aria-hidden="true" className="size-5 text-violet-600" fill="none" stroke="currentColor" strokeWidth="1.6">
       <path d="M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3M19 2V8M16 5H22"/>
     </svg>
-    <span className="font-semibold">Platform Agent</span>
-    {number !== undefined && <span className="text-xs font-normal tabular-nums text-slate-500">执行记录 #{number}</span>}
+    <span className="platform-agent-name font-semibold">Platform Agent</span>
+    {number !== undefined && <span className="text-xs font-normal tabular-nums text-slate-500"><span className="platform-record-prefix">平台</span>执行记录 #{number}</span>}
     {status && <span className={`inline-flex items-center gap-1.5 text-xs font-normal ${color}`}>
       <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />{status}
     </span>}

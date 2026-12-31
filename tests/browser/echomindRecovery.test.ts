@@ -697,7 +697,7 @@ test('thinking starts folded, keeps manual choices through Platform handoff and 
   } }));
   await open('available');
   const thinking = page.locator('[data-message-reasoning]');
-  const platform = page.locator('summary').filter({hasText: 'Platform Agent'});
+  const platform = page.locator('[data-platform-progress] > summary');
   await platform.waitFor();
   const quote = page.locator('[data-platform-quote]').filter({has: thinking});
   await quote.getByText('Platform Agent', {exact: true}).waitFor();
@@ -741,6 +741,46 @@ test('thinking starts folded, keeps manual choices through Platform handoff and 
   await rows.nth(2).waitFor();
   assert.equal(await thinking.getAttribute('open'), null);
   assert.equal(await thinking.getByText('核对计划与评测结果。').isVisible(), false);
+  assert.deepEqual(writes, []);
+});
+
+test('one Platform quote spans progress replies until control is handed back', async t => {
+  const {page, open, writes} = await setup(t);
+  const turn = {run_id: 'run', turn_id: 'turn', status: 'completed'};
+  const message = (seq: number, text: string, reasoning = '') => ({
+    ...turn, kind: 'message', item_id: 'm' + seq, role: 'assistant', started_seq: seq, reasoning,
+    content: text ? [{type: 'text', text}] : [],
+  });
+  const tool = (seq: number, name: string) => ({
+    ...turn, kind: 'operation', item_id: 't' + seq, name, category: 'tool', started_seq: seq, completed_seq: seq + 1,
+    agent_role: name === 'handoff_to_platform' ? 'main' : 'platform', arguments: {}, thought: [], output: [],
+  });
+  await page.route(snapshotUrl('available'), route => route.fulfill({json: {
+    ...snapshot('available'), through_seq: 24, timeline: [
+      {...message(1, '检查数据'), role: 'user'}, tool(2, 'handoff_to_platform'),
+      message(4, '开始预览。', '检查样本。'), tool(5, 'read'),
+      message(7, '', '核对资源。'), tool(8, 'get_available_gpu'),
+      message(10, '样本已核对。', '检查配置。'), tool(11, 'terminal'),
+      message(13, '配置已核对。'), tool(14, 'read'), tool(16, 'handoff_to_main'),
+      message(18, '准备下一项。'), tool(19, 'handoff_to_platform'),
+      message(21, '正在评测。', '核对结果。'), tool(22, 'read'),
+    ],
+  }}));
+  await open('available');
+  const quotes = page.locator('div[data-platform-quote]');
+  await quotes.first().waitFor();
+  assert.equal(await quotes.count(), 2);
+  assert.equal(await page.locator('.platform-agent-name:visible').count(), 2);
+  assert.match(await page.locator('[data-platform-progress] > summary').first().innerText(), /平台执行记录 #1/);
+  const first = quotes.first();
+  assert.equal(await first.getByText('Platform Agent', {exact: true}).count(), 1);
+  assert.equal(await first.locator('[data-tool-activity]').count(), 1);
+  assert.match(await first.innerText(), /已回传.*开始预览。.*样本已核对。.*配置已核对。.*工具调用 5 次/s);
+  assert.doesNotMatch(await first.innerText(), /准备下一项|正在评测|检查样本/);
+  await first.locator('[data-message-reasoning] summary').click();
+  assert.match(await first.innerText(), /检查样本。.*核对资源。.*检查配置。/s);
+  assert.equal(await first.locator('[data-tool-activity] button').count(), 5);
+  assert.match(await quotes.last().innerText(), /正在评测。.*工具调用 1 次/s);
   assert.deepEqual(writes, []);
 });
 

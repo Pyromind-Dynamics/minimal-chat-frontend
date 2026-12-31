@@ -31,6 +31,13 @@ export function MessageBubble({ event }: MessageBubbleProps) {
   </>;
 }
 
+type Step = Extract<ChatEvent, {kind: 'MessageEvent' | 'ActionEvent'}>;
+
+function sameExecution(a: Step, b: Step) {
+  return (a.turn_id ?? null) === (b.turn_id ?? null) && (a.task_id ?? null) === (b.task_id ?? null)
+    && (a.run_id ?? null) === (b.run_id ?? null);
+}
+
 // Share a disclosure across the assistant's consecutive steps. The tool rows
 // remain siblings of the text, so folding never hides a call or its result.
 export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
@@ -40,43 +47,49 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
   children: (item: T, index: number) => ReactNode;
 }) {
   const output: ReactNode[] = [];
-  let group: { first: Extract<ChatEvent, { kind: 'MessageEvent' }>; texts: ReactNode[]; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
+  let group: { first: Step; platform: boolean; texts: ReactNode[]; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
   function flush() {
     if (!group) return;
     output.push(<ReasoningGroup key={`thinking:${group.first.id}`} tools={group.tools}>
-      <ReasoningBlock>{group.texts}</ReasoningBlock>
+      {group.texts.length > 0 && <ReasoningBlock>{group.texts}</ReasoningBlock>}
       {group.rows}
     </ReasoningGroup>);
     group = undefined;
   }
-  items.forEach((item, index) => {
-    const event = eventFor(item);
-    const text = event?.kind === 'MessageEvent' ? reasoningText(event) : null;
-    const thinking = event?.kind === 'MessageEvent' && text ? event : undefined;
-    const step = event?.kind === 'ActionEvent' ? event : thinking;
-    const reply = event?.kind === 'MessageEvent' && hasMessageContent(event.llm_message.content);
-    if (group && (reply || !step || (step.turn_id ?? null) !== (group.first.turn_id ?? null)
-      || (step.task_id ?? null) !== (group.first.task_id ?? null)
-      || (step.run_id ?? null) !== (group.first.run_id ?? null))) flush();
-    // A public reply may be followed by a tool before the first reasoning
-    // delta. Include that leading batch, but never reach across a handoff.
-    if (!group && event?.kind === 'ActionEvent' && index + 1 < items.length) {
-      const next = eventFor(items[index + 1]);
-      if (next?.kind === 'MessageEvent' && reasoningText(next) && !hasMessageContent(next.llm_message.content)
-        && next.run_id === event.run_id && next.task_id === event.task_id && next.turn_id === event.turn_id
-        && !toolsFor?.(item)?.some(e => e.kind === 'ActionEvent' && e.tool_call.name.startsWith('handoff_to_'))) {
-        group = { first: next, texts: [], tools: [], rows: [] };
+  const steps = items.map(item => {
+    const tools = toolsFor?.(item);
+    const actions = tools?.filter(e => e.kind === 'ActionEvent') ?? [];
+    return {event: eventFor(item), tools, actions};
+  });
+  steps.forEach(({event, tools, actions}, index) => {
+    const message = event?.kind === 'MessageEvent' ? event : undefined;
+    const text = message && reasoningText(message);
+    const reply = message && hasMessageContent(message.llm_message.content);
+    const next = steps[index + 1];
+    // Preparation attaches calls to a message. Project mode emits them as
+    // the following row. Only join public updates owned by platform calls.
+    const owner = !actions.length && next?.event?.kind === 'ActionEvent' ? next.actions : actions;
+    const platform = !!event && (event.kind === 'ActionEvent' || (event.kind === 'MessageEvent'
+      && event.source === 'agent' && !event.user_input_exchange?.length && !event.execution_notice))
+      && owner.length > 0 && owner.every(a => a.agent_role === 'platform' && sameExecution(a, event));
+    const step = event?.kind === 'ActionEvent' ? event : (text || platform) ? message : undefined;
+    if (group && (!step || !sameExecution(step, group.first) || (reply && !platform)
+      || (owner.length > 0 && platform !== group.platform))) flush();
+    const handoff = actions.some(a => a.tool_call.name.startsWith('handoff_to_'));
+    if (!group && step) {
+      const leading = !platform && event?.kind === 'ActionEvent' && !handoff && next?.event?.kind === 'MessageEvent'
+        && reasoningText(next.event) && !hasMessageContent(next.event.llm_message.content)
+        && sameExecution(event, next.event) ? next.event : undefined;
+      if (text || platform || leading) {
+        group = { first: leading ?? step, platform, texts: [], tools: [], rows: [] };
       }
     }
-    if (!group && thinking) group = { first: thinking, texts: [], tools: [], rows: [] };
     if (group) {
-      if (thinking && text) group.texts.push(<ReasoningText key={thinking.id} text={text} />);
-      const tools = toolsFor?.(item);
+      if (message && text) group.texts.push(<ReasoningText key={message.id} text={text} />);
       if (tools?.length) group.tools.push(tools);
     }
-    (group?.rows ?? output).push(children(item, index));
-    if (reply
-      || group?.tools.at(-1)?.some(e => e.kind === 'ActionEvent' && e.tool_call.name.startsWith('handoff_to_'))) flush();
+    (group?.rows ?? output).push(children(items[index], index));
+    if ((reply && !platform) || handoff) flush();
   });
   flush();
   return output;

@@ -318,6 +318,11 @@
   padding-inline-start: clamp(10px, 1vw, 16px);
 }
 
+/* With inline quotes, the separate history is a lookup, not another handoff. */
+.platform-record-prefix { display: none; }
+[role="log"]:has(div[data-platform-quote]) [data-platform-progress] .platform-agent-name { display: none; }
+[role="log"]:has(div[data-platform-quote]) .platform-record-prefix { display: inline; }
+
 .project-chat-composer {
   --text-xs: calc(0.75rem - 1px);
   --text-sm: calc(0.875rem - 1px);
