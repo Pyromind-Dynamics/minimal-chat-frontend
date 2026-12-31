@@ -434,3 +434,29 @@ test('Platform draft delivery needs a ready receipt and never implies a Main han
   assert.equal(status(receipt, 'completed', 'error'), '执行中断');
   assert.equal(status(receipt, 'completed', 'idle', true), '已回传');
 });
+
+test('a superseding user update ends Platform timing even if Main reuses the run', () => {
+  const at = (clock: string) => '2026-12-31T' + clock + 'Z';
+  const op = {kind:'operation', category:'tool', status:'completed', agent_role:'platform',
+    run_id:'r', turn_id:'turn', thought:[], output:[], arguments:{}};
+  const timeline = [
+    {...op, item_id:'start', started_seq:1, name:'handoff_to_platform', agent_role:'main', completed_at:at('20:05:13.110')},
+    {...op, item_id:'save', started_seq:2, name:'set_preparation_plan', status:'failed', completed_at:at('20:10:37.954')},
+    {kind:'message', item_id:'update', role:'user', run_id:'r', started_seq:3, started_at:at('20:10:38.079'),
+      content:[{type:'text',text:'correct the plan'}]},
+  ];
+  for (const complete of [false, true]) {
+    const input = {...snapshot, status:complete ? 'idle' : 'running', active_run_id:complete ? null : 'r',
+      run_timings:{r:{started_at:at('20:05:01.127'), completed_at:complete ? at('20:14:32.378') : null}},
+      timeline:complete ? [...timeline,
+        {...op, item_id:'again', started_seq:4, name:'handoff_to_platform', agent_role:'main', completed_at:at('20:10:48.458')},
+        {...op, item_id:'done', started_seq:5, name:'handoff_to_main', completed_at:at('20:12:17.470')}] : timeline,
+    } as ConversationSnapshot;
+    const events = snapshotToChatEvents(input);
+    const view = platformTimeline(input, events, [], preparationChatEvents(events), false);
+    const first = view.events[0];
+    assert.ok(first.kind === 'MessageEvent' && first.platformActivity);
+    assert.equal(first.platformActivity.running, false);
+    assert.equal(elapsedMs(first.platformActivity.intervals!, Date.now()), 324969);
+  }
+});

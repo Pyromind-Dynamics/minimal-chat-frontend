@@ -68,7 +68,9 @@ function platformIntervals(snapshot: ConversationSnapshot, group: Delegation,
       ? time(first.completed_at ?? first.started_at)
       : time(run?.started_at ?? first.started_at);
     const active = running && last === history.at(-1);
+    const boundary = group.interruptedBy;
     const end = last === group.returned ? time(group.returned.completed_at)
+      : boundary && boundary.run_id === id ? time(boundary.started_at ?? (last.kind === 'operation' ? last.completed_at : undefined))
       : active ? null : time(run?.completed_at ?? (last.kind === 'operation' ? last.completed_at : undefined));
     if (!Number.isFinite(start) || (end !== null && !(end >= start))) return null;
     intervals.push(...conversationIntervals(start, end, [...windows]));
@@ -90,7 +92,7 @@ function receiptOwner(task: WorkflowTask, groups: Delegation[], snapshot: Conver
     if (!Number.isFinite(submitted)) return true;
     const first = time(group.start.started_at);
     const last = items.at(-1)!;
-    const end = time(group.returned?.completed_at ?? (last.run_id && snapshot.run_timings?.[last.run_id]?.completed_at));
+    const end = time(group.returned?.completed_at ?? group.interruptedBy?.started_at ?? (last.run_id && snapshot.run_timings?.[last.run_id]?.completed_at));
     return !(first > submitted || end < submitted);
   });
   return candidates.length === 1 ? candidates[0] : undefined;
@@ -172,7 +174,7 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
     const last = group.tools.at(-1);
     const latest = group.messages.at(-1);
     const run = latest && latest.started_seq > (last?.started_seq ?? 0) ? latest.run_id : (last ?? group.start).run_id;
-    const current = !group.returned && group === groups.at(-1)
+    const current = !group.returned && !group.interruptedBy && group === groups.at(-1)
       && (!snapshot.active_run_id || run === snapshot.active_run_id);
     const waiting = current && (snapshot.status === 'waiting_for_input'
       || (last?.name === 'ask_user' && last.status === 'running'));
