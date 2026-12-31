@@ -541,6 +541,7 @@
 }
 .workflow-status {
   container-type: inline-size;
+  margin-inline: 1rem;
   padding: 8px 12px;
   border-bottom: 1px solid #dbe5f6;
   overflow-wrap: anywhere;
@@ -630,7 +631,6 @@
   .main-agent-header .execution-badge { font-size: 13px; padding: 2px 6px; }
 }
 .main-agent-messages .workflow-status {
-  width: 80%;
   margin: 4px 0 12px;
   border: 1px solid color-mix(in srgb, var(--status-text) 17%, white);
   border-radius: 12px;

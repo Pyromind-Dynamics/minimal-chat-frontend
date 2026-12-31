@@ -5,7 +5,7 @@ import { preview } from 'vite';
 
 async function setupOverview(t: TestContext, {
   withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '', revisions = false,
-  timeline = [] as unknown[], chatRunning = false, activeRun = '',
+  timeline = [] as unknown[], externalTasks = [] as unknown[], chatRunning = false, activeRun = '',
 } = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
@@ -43,7 +43,7 @@ async function setupOverview(t: TestContext, {
   const current = history.length + 1;
   const snapshot = {
     conversation_id: 'c', status: activeRun ? 'running' : withBaseline ? 'paused' : 'idle',
-    active_run_id: activeRun || null, through_seq: Math.max(5, timeline.length), capabilities: {}, timeline,
+    active_run_id: activeRun || null, through_seq: Math.max(5, timeline.length), capabilities: {}, timeline, external_tasks: externalTasks,
     experiment_executions: revisions ? history.map(({plan_sequence}) => ({
       project_id: projectId, plan_sequence, stage_id:'data', task_id:'export', role_id:'main', state:'succeeded',
       run_id:'export-' + plan_sequence, plan_attempt:1, task_name:'Export', report_state:'not_started',
@@ -157,6 +157,29 @@ async function setupOverview(t: TestContext, {
   assert.equal(reports, 0);
   return {page, overview, expand, errors, pending, counts: () => ({reads, reports, catalog})};
 }
+
+test('workflow cards match both edges of Main Agent replies at wide and narrow widths', async t => {
+  const {page, errors} = await setupOverview(t, {
+    timeline: [{kind: 'message', role: 'assistant', item_id: 'm1', started_seq: 1, run_id: 'run', turn_id: 'run',
+      status: 'completed', project_reply: '已提交训练。', content: [{type: 'text', text: '已提交训练。'}]}],
+    externalTasks: [{task_id: '3821', kind: 'workflow_run', workflow_name: 'DeepPCB SFT 训练', status: 'running',
+      submitted_at: '2026-12-29T02:00:02Z', updated_at: '2026-12-29T02:03:41Z'}],
+  });
+  const log = page.getByRole('log', {name: 'Main Agent 消息记录'});
+  const card = log.locator('.workflow-status');
+  const reply = log.locator('[data-chat-source="agent"] > div');
+  await reply.waitFor();
+  await card.waitFor();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({width, height: 900});
+    const a = await card.boundingBox();
+    const b = await reply.boundingBox();
+    assert.ok(a && b);
+    assert.deepEqual([a.x, a.width], [b.x, b.width]);
+    assert.ok(await log.evaluate(el => el.scrollWidth <= el.clientWidth));
+  }
+  assert.deepEqual(errors, []);
+});
 
 test('Main Agent keeps one tool list when reasoning is toggled and separates public replies', async t => {
   const turn = {run_id: 'run', turn_id: 'run', status: 'completed'};

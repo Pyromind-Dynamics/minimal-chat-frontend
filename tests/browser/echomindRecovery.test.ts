@@ -649,6 +649,13 @@ test('platform progress coexists with the original workflow receipt and survives
     const receipt = page.locator('.workflow-status');
     await receipt.getByText('运行中').waitFor();
     assert.match(await receipt.innerText(), /评测工作流.*ID #123/s);
+    await page.setViewportSize({ width: reload ? 390 : 1280, height: 900 });
+    const workflowBox = await receipt.boundingBox();
+    const chatBox = await card.boundingBox();
+    const composerBox = await page.locator('.echo-composer-body').boundingBox();
+    assert.ok(workflowBox && chatBox && composerBox);
+    assert.deepEqual([workflowBox.x, workflowBox.width], [composerBox.x, composerBox.width]);
+    assert.deepEqual([workflowBox.x, workflowBox.width], [chatBox.x, chatBox.width]);
     await card.locator('summary').click();
     await card.getByText('提交工作流').waitFor();
     assert.equal(await card.locator('.workflow-status').count(), 0);
