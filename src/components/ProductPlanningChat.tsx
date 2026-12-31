@@ -1,3 +1,4 @@
+import { PlatformProgress } from './PlatformProgress';
 import { savedModel } from '../productClient';
 import { ModelSettingsButton } from './ModelSettings';
 import { BaselineReport } from './observations/BaselineReport';
@@ -1213,6 +1214,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                   {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} workingText={projectWorkingText} running={liveProjectActivity.running}
                     timing={timing(liveProjectTools, snapshot?.active_run_id, true) ?? undefined} events={liveProjectTools} options={options} />}
+                  <PlatformProgress snapshot={snapshot} />
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;
@@ -1271,6 +1273,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}
             contentKey={state.snapshot.preparation?.revision}>
+            <PlatformProgress snapshot={state.snapshot} />
             {state.snapshot.preparation?.baseline && <BaselineSummary
               run={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence}
               report={<BaselineReport run={state.snapshot.preparation.baseline} conversationId={state.snapshot.conversation_id}

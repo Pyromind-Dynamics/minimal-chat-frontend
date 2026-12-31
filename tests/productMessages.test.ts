@@ -255,3 +255,66 @@ test('delegated tools remain inspectable in a single card after stream or snapsh
     assert.equal(actions[0].related_operations?.[1].error_code, 'invalid');
   }
 });
+
+import { platformProgress } from '../src/platformProgress.ts';
+
+test('platform ownership survives streaming, failure and return without leaking to main', () => {
+  const op = (seq: number, type: string, id: string, name: string, agent_role?: string) => ({
+    ...event(seq, 'operation.' + type, id), payload: { name, operation_id: id, agent_role },
+  });
+  const start = projectTimelineEvents(snapshot, [
+    op(2, 'started', 'a', 'handoff_to_platform', 'main'), op(3, 'completed', 'a', 'handoff_to_platform'),
+    op(4, 'started', 'b', 'read', 'platform'), op(5, 'failed', 'b', 'read'),
+    op(6, 'started', 'c', 'read', 'platform'),
+  ]);
+  assert.deepEqual(platformProgress(start)[0].tools.map(t => [t.agent_role, t.status]),
+    [['platform', 'failed'], ['platform', 'running']]);
+  const done = projectTimelineEvents(start, [
+    op(7, 'completed', 'c', 'read'), op(8, 'started', 'd', 'handoff_to_main', 'platform'),
+    op(9, 'completed', 'd', 'handoff_to_main'), op(10, 'started', 'e', 'read', 'main'),
+  ]);
+  const [group] = platformProgress(done);
+  assert.equal(group.returned?.item_id, 'd');
+  assert.deepEqual(group.tools.map(t => t.item_id), ['b', 'c']);
+  assert.equal(platformProgress(snapshot).length, 0);
+});
+
+test('only the bound evaluation callback returns the delegation to Main', () => {
+  const op = { kind: 'operation' as const, category: 'tool' as const, status: 'completed' as const,
+    thought: [], output: [], details: null, arguments: {} };
+  const timeline = [
+    {...op, name: 'handoff_to_platform', item_id: 'a', started_seq: 1, run_id: 'run', turn_id: 'turn'},
+    {...op, name: 'handoff_to_main', item_id: 'b', started_seq: 8, run_id: 'cb', agent_role: 'platform' as const,
+      task_id: 'preparation-evidence:base'},
+  ];
+  const input = {timeline, preparation: {baseline: {run_id:'base', task_id:'4816'}},
+    external_tasks: [{task_id:'4816', run_id:'run', status:'succeeded'}]} as ConversationSnapshot;
+  assert.equal(platformProgress(input)[0].returned?.item_id, 'b');
+  assert.equal(platformProgress({...input, external_tasks: []})[0].returned, undefined);
+});
+
+test('project execution and its workflow callback share one platform activity', () => {
+  const op = { kind: 'operation', category: 'tool', status: 'completed', agent_role: 'platform',
+    name: 'sdk_query', thought: [], output: [], details: null, arguments: {} };
+  const input = {timeline: [
+    {...op, item_id:'a', started_seq:1, run_id:'project-start', turn_id:'turn'},
+    {...op, item_id:'b', started_seq:4, run_id:'callback', task_id:'4819'},
+    {...op, item_id:'c', started_seq:9, run_id:'other', task_id:'unknown'},
+  ], external_tasks:[{task_id:'4819', run_id:'project-start', status:'succeeded'}]} as ConversationSnapshot;
+  assert.deepEqual(platformProgress(input).map(g => g.tools.map(t => t.item_id)), [['a','b'],['c']]);
+});
+
+test('a fresh handoff in a failure callback owns the retry tools', () => {
+  const op = {kind:'operation', category:'tool', status:'completed', agent_role:'platform',
+    name:'sdk_query', thought:[], output:[], details:null, arguments:{}};
+  const callback = {...op, run_id:'retry', task_id:'4856'};
+  const input = {timeline: [
+    {...op, item_id:'a', started_seq:1, run_id:'original'},
+    {...callback, item_id:'b', started_seq:2, name:'handoff_to_main'},
+    {...callback, item_id:'c', started_seq:3, name:'handoff_to_platform', agent_role:'main'},
+    {...callback, item_id:'d', started_seq:4},
+    {...callback, item_id:'e', started_seq:5, name:'handoff_to_main'},
+  ], external_tasks:[{task_id:'4856', run_id:'original', status:'failed'}]} as ConversationSnapshot;
+  assert.deepEqual(platformProgress(input).map(g => [g.start.item_id, g.tools.map(t => t.item_id), g.returned?.item_id]),
+    [['a', ['a'], 'b'], ['c', ['d'], 'e']]);
+});

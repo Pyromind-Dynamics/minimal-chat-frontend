@@ -89,6 +89,8 @@ function applyOperationEvent(timeline: TimelineItem[], event: ProductEvent) {
   const operation: TimelineOperation & Pick<TimelineItem, 'turn_id' | 'task_id'> =
     existing?.kind === 'operation' ? { ...existing } : {
       ...(typeof event.payload.parent_operation_id === 'string' ? { parent_operation_id: event.payload.parent_operation_id } : {}),
+      ...(event.payload.agent_role === 'main' || event.payload.agent_role === 'platform'
+        ? { agent_role: event.payload.agent_role } : {}),
       kind: 'operation', item_id: id, started_seq: event.seq, name: typeof name === 'string' ? name : 'operation',
       started_at: starting ? event.occurred_at : undefined,
       category: starting && category !== 'observation' ? 'tool' : 'observation', status: 'running',

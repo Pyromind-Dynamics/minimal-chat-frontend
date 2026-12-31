@@ -620,3 +620,43 @@ test('a lost receipt is retried with byte-identical request data', async t => {
   assert.equal(bodies.length, 2);
   assert.equal(bodies[0], bodies[1]);
 });
+
+test('platform progress coexists with the original workflow receipt and survives reload', async t => {
+  const { page, open, writes } = await setup(t);
+  const operation = (seq: number, name: string, role: string) => ({
+    kind: 'operation', item_id: 'op' + seq, name, agent_role: role, started_seq: seq, completed_seq: seq + 1,
+    run_id: 'turn', turn_id: 'turn', status: 'completed', category: 'tool', arguments: {}, output: [], thought: [],
+  });
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: 5, status: 'waiting_for_external_task',
+    timeline: [operation(1, 'handoff_to_platform', 'main'), operation(3, 'submit_workflow', 'platform')],
+    external_tasks: [{ task_id: '123', kind: 'data_preparation', correlation: { type: 'main', task_kind: 'evaluation' },
+      status: 'running' }],
+  } }));
+  await open('available');
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    const card = page.locator('details').filter({has: page.locator('summary').filter({hasText:'Platform Agent'})});
+    await card.locator('summary').waitFor();
+    assert.match(await card.locator('summary').innerText(), /等待工作流.*工具调用 1 次.*失败 0 次/s);
+    const receipt = page.locator('.workflow-status');
+    await receipt.getByText('运行中').waitFor();
+    assert.match(await receipt.innerText(), /评测工作流.*ID #123/s);
+    await card.locator('summary').click();
+    await card.getByText('提交工作流').waitFor();
+    assert.equal(await card.locator('.workflow-status').count(), 0);
+  }
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: 7, status: 'idle',
+    timeline: [operation(1, 'handoff_to_platform', 'main'),
+      {...operation(3, 'read', 'platform'), status: 'failed'}, operation(5, 'handoff_to_main', 'platform')],
+  } }));
+  await page.reload();
+  const summary = page.locator('summary').filter({hasText:'Platform Agent'});
+  await summary.waitFor();
+  assert.match(await summary.innerText(), /已回传 Main Agent.*失败 1 次/s);
+  assert.equal(await summary.locator('..').getAttribute('open'), null);
+  await summary.click();
+  await summary.locator('..').getByText('读取文件').waitFor({timeout: 3000});
+  assert.deepEqual(writes, []);
+});

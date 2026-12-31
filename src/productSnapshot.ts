@@ -197,7 +197,7 @@ export function operationCard(item: TimelineOperation, history: TimelineOperatio
   return { action, observation };
 }
 
-function toAction(item: TimelineOperation): ActionEvent {
+export function toAction(item: TimelineOperation): ActionEvent {
   return {
     kind: 'ActionEvent',
     id: item.item_id,

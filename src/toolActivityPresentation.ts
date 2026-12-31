@@ -108,7 +108,7 @@ function activityLabel(event: ActionEvent): string {
   return Object.hasOwn(toolActivities, name) ? toolActivities[name] : '调用工具';
 }
 
-function activityTitle(action: ActionEvent, active: boolean) {
+export function activityTitle(action: ActionEvent, active: boolean) {
   const { name, arguments: raw } = action.tool_call;
   if (name === 'terminal' || name === 'bash') {
     const args = parseToolArgs(raw);

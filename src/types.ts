@@ -294,6 +294,7 @@ export interface TimelineMessage {
 }
 
 export interface TimelineOperation {
+  agent_role?: 'main' | 'platform';
   parent_operation_id?: string | null;
   activity?: {items: (TimelineMessage | TimelineOperation)[]; truncated: boolean} | null;
   execution?: import('./preparation').ExecutionBinding | null;
