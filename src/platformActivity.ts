@@ -20,6 +20,16 @@ export type PlatformActivity = {
 const time = (value?: string | null) => Date.parse(value ?? '');
 const pending = (task: WorkflowTask) => ['running', 'waiting', 'pending'].includes(task.status);
 
+// A successful Init receipt precedes result ingestion and dispatch. Keep the
+// original delegation visible until its own evidence is ready to be consumed.
+function waitingForBaseline(snapshot: ConversationSnapshot, tasks: WorkflowTask[]) {
+  const baseline = snapshot.preparation?.baseline;
+  if (!baseline?.task_id || !baseline.run_id || baseline.status === 'failed' ||
+      !tasks.some(t => t.task_id === baseline.task_id && t.status === 'succeeded')) return false;
+  return baseline.status === 'submitted' || snapshot.experiment_queue?.some(item =>
+    item.kind === 'preparation_evidence' && item.task_id === 'preparation-evidence:' + baseline.run_id);
+}
+
 // A saved draft ends at the review UI, without a handoff_to_main receipt.
 function savedDraft(tools: Delegation['tools']) {
   // Read-only checks after a save can confirm the plan without changing it.
@@ -185,6 +195,7 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
       : current && snapshot.status === 'paused' ? '已暂停'
       : current && snapshot.status === 'error' ? '执行中断'
       : current && snapshot.status.startsWith('waiting_for_') ? '等待确认'
+      : current && snapshot.status === 'idle' && waitingForBaseline(snapshot, tasks) ? '等待基线回传'
       : savedDraft(group.tools) ? '计划已保存'
       : isHandoff(group.start) ? '未收到回传' : '执行记录';
     anchor.platformActivity = {delegation: group, rows, workflows: tasks, running, status,

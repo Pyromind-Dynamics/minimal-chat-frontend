@@ -322,6 +322,32 @@ test('a fresh handoff in a failure callback owns the retry tools', () => {
 import { platformTimeline } from '../src/platformActivity.ts';
 import { elapsedMs } from '../src/toolDuration.ts';
 
+test('a finished Init waits for its own evidence without masking failed or missing returns', () => {
+  const op = {kind:'operation', category:'tool', status:'completed', run_id:'r', thought:[], output:[], arguments:{}};
+  const pending = {kind:'preparation_evidence', task_id:'preparation-evidence:base'};
+  function status(phase: string, queue: typeof pending[] = [], task_id = '123', result = 'succeeded') {
+    const input = {...snapshot, status:'idle', experiment_queue:queue,
+      preparation:{baseline:{run_id:'base', task_id, status:phase}},
+      external_tasks:[{task_id:'123', run_id:'r', status:result}],
+      timeline:[
+        {...op, item_id:'send', started_seq:1, name:'handoff_to_platform', agent_role:'main'},
+        {...op, item_id:'submit', started_seq:2, name:'submit_workflow', agent_role:'platform', details:{task_id:'123'}},
+      ]} as ConversationSnapshot;
+    const events = snapshotToChatEvents(input);
+    const card = platformTimeline(input, events, input.external_tasks!, mainAgentMessages(events), false).events[0];
+    assert.ok(card.kind === 'MessageEvent' && card.platformActivity);
+    assert.equal(card.platformActivity.running, false);
+    return card.platformActivity.status;
+  }
+  assert.equal(status('submitted'), '等待基线回传');
+  assert.equal(status('completed', [pending]), '等待基线回传');
+  assert.equal(status('completed'), '未收到回传');
+  assert.equal(status('completed', [{...pending, task_id:'preparation-evidence:other'}]), '未收到回传');
+  assert.equal(status('submitted', [], 'other'), '未收到回传');
+  assert.equal(status('submitted', [], '123', 'failed'), '未收到回传');
+  assert.equal(status('failed', [pending]), '未收到回传');
+});
+
 test('one delegation spans a callback, excluding workflow time, idle gaps and Main Agent time', () => {
   const at = (clock: string) => '2026-01-01T' + clock + 'Z';
   const op = {kind:'operation', category:'tool', status:'completed', agent_role:'platform',
