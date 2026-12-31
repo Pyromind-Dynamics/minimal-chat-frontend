@@ -78,7 +78,6 @@ export function PlatformProgress({activity, options}: {activity: PlatformActivit
                 onClick={() => setShowMiddle(true)}>展开{middle.messages ? ` ${middle.messages} 条进度和` : ''} {middle.count} 次工具调用 ⌄</button>;
             }
             if (row.kind === 'MessageEvent') return <MessageBubble key={row.id} event={{...row, reasoning: null}} />;
-            if (row.id === delegation.returned?.item_id) return <p key={row.id} className="py-2 text-xs text-emerald-700">结果已交还 Main Agent</p>;
             const op = operations.get(row.id);
             if (!op) return null;
             const action = op.output_deferred ? {...row, deferredOutputConversationId: conversationId} : row;

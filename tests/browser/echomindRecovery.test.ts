@@ -724,8 +724,8 @@ test('thinking starts folded, keeps manual choices through Platform handoff and 
   await header.filter({hasText: '已回传'}).waitFor();
   assert.notEqual(await quote.getAttribute('open'), null);
   assert.ok(await thinking.getByText('核对计划与评测结果。').isVisible());
-  assert.match(await quote.innerText(), /工具调用\s*2 次.*编辑文件.*校验计划记录 JSON 完整性.*结果已交还 Main Agent/s);
-  assert.doesNotMatch(await quote.innerText(), /import json/);
+  assert.match(await quote.innerText(), /工具调用\s*2 次.*编辑文件.*校验计划记录 JSON 完整性/s);
+  assert.doesNotMatch(await quote.innerText(), /结果已交还 Main Agent|import json/);
   await rows.nth(1).click();
   await quote.getByText(/import json/).waitFor();
   await header.click();
@@ -777,8 +777,8 @@ test('one collapsed Platform card spans progress replies until control is handed
   await quotes.last().locator(':scope > summary').click();
   assert.equal(await first.getByText('Platform Agent', {exact: true}).count(), 1);
   assert.equal(await first.locator('.platform-call').count(), 4);
-  assert.match(await first.innerText(), /已回传.*工具调用 4 次.*开始预览。.*读取文件.*查询可用算力.*样本已核对。.*运行命令.*配置已核对。.*读取文件.*结果已交还/s);
-  assert.doesNotMatch(await first.innerText(), /准备下一项|正在评测|检查样本/);
+  assert.match(await first.innerText(), /已回传.*工具调用 4 次.*开始预览。.*读取文件.*查询可用算力.*样本已核对。.*运行命令.*配置已核对。.*读取文件/s);
+  assert.doesNotMatch(await first.innerText(), /结果已交还 Main Agent|准备下一项|正在评测|检查样本/);
   await first.locator('[data-message-reasoning] summary').click();
   assert.match(await first.innerText(), /检查样本。.*核对资源。.*检查配置。/s);
   assert.equal(await first.locator('.platform-call button').count(), 4);
