@@ -41,7 +41,7 @@ import { deriveDisplayConnectionState } from '../productStreamState';
 import { PreparationPlanMessage } from './PreparationPlanMessage';
 import { useProjectLineage } from '../hooks/useProjectLineage';
 import { visibleWorkflows } from '../workflowStatus';
-import { AgentIcon, WorkflowStatus } from './WorkflowStatus';
+import { WorkflowStatus } from './WorkflowStatus';
 import { StageWorkspace } from './StageWorkspace';
 import { completedSelection } from '../consolidationProgress';
 import { ProjectRuntimeWorkbench } from './ProjectRuntimeWorkbench';
@@ -982,10 +982,10 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const agentStatus = recoveryAction === 'recheckTrain' ? '训练提交待复查，继续前将核对平台回执'
     : executionStatus;
   const canLocateWorkflow = isManagerProject && waitingForWorkflow && agentStatus === '等待工作流结果';
-  const managerStatus = snapshot && <>
+  const managerHeader = snapshot && <header className={production ? 'flywheel-chat-header' : 'main-agent-header'}>
+    <h2>{production ? 'Main Agent · 飞轮对话' : 'Main Agent'}</h2>
     <div className="agent-status flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-slate-50 px-4 py-2">
       <span className="flex flex-wrap items-center gap-2 text-sm text-slate-700" role="status">
-        {!isProject && <span className="execution-source"><AgentIcon />Main Agent</span>}
         {canLocateWorkflow ? <button type="button" className="execution-badge workflow-locate"
           title="定位到工作流提交位置" onClick={event => {
             const cards = event.currentTarget.closest('.main-agent-messages')?.querySelectorAll<HTMLElement>(
@@ -1012,9 +1012,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         </button>
       )}
     </div>
-    {!isProject && workflows.map(task =>
-      <WorkflowStatus key={task.task_id} task={task} />)}
-  </>;
+  </header>;
 
   const archivedHistory = (active = true) => <>
     <ChatPanel active={active} autoScroll="follow" logLabel="EchoMind 对话记录" events={history} requestOptions={options}
@@ -1196,10 +1194,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             <section aria-label="Main Agent 消息" className={`main-agent-messages mb-2 flex flex-col overflow-hidden bg-white ${
               production || archivedExecution.length > 0 ? 'max-h-80 shrink-0' : 'min-h-40 flex-1'
             }`}>
-              <header className={production ? 'flywheel-chat-header' : 'main-agent-header'}>
-                <h2>{production ? 'Main Agent · 飞轮对话' : 'Main Agent'}</h2>
-                {managerStatus}
-              </header>
+              {managerHeader}
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
                 timeline={activityTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <MainAgentTimelineContext.Provider value={true}>
                   <ActivityTimeline items={activityTimeline}
@@ -1267,7 +1262,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
               || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
             managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity} />}
         </> : <section ref={chatAreaRef} aria-label="会话工作区" className="echomind-conversation flex min-h-0 flex-1 flex-col bg-white">
-        {managerStatus}
+        {managerHeader}
+        {workflows.map(task => <WorkflowStatus key={task.task_id} task={task} />)}
+        <MainAgentTimelineContext.Provider value={true}>
         {state.snapshot?.capabilities.read_only ? archivedHistory() : <>
           {!state.conversationId && <PreparationWelcome />}
           {state.snapshot && <ChatPanel
@@ -1294,6 +1291,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             runningMode="send" status={state.status} sending={busy} disabled={busy || pendingCount > 0}
             onSend={sendToMain} canInterrupt={false} onInterrupt={() => {}} />
         </>}
+        </MainAgentTimelineContext.Provider>
         </section>}
       </section>
     </main>

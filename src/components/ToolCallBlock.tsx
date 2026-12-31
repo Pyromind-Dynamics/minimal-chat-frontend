@@ -56,7 +56,9 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
   const awaitingDetail = conversationId && !detail;
 
   const progress = observation?.observation as Record<string, unknown> | undefined;
-  const running = (compact && !observation) || progress?.operation_status === 'running';
+  const toolName = action.tool_call.name;
+  const interruption = getUserInputInterruption(toolName, observation?.observation);
+  const running = !interruption && ((compact && !observation) || progress?.operation_status === 'running');
   const cancelled = progress?.status === 'cancelled';
   const node = typeof progress?.node === 'string' ? progress.node : null;
   const command = typeof progress?.command === 'string' ? progress.command : null;
@@ -70,7 +72,6 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
     regression_passed: '场景验证通过',
     regression_failed: '场景验证失败，不发布',
   } as Record<string, string>)[progress.event] : undefined;
-  const toolName = action.tool_call.name;
   const args = parseToolArgs(action.tool_call.arguments);
   const thought = action.thought
     ?.map((content) => content.text)
@@ -82,7 +83,6 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
   const summary = compact
     ? getToolPreview(toolName, args, observation?.observation)
     : getSummary(toolName, args);
-  const interruption = getUserInputInterruption(toolName, observation?.observation);
   const isError = !interruption && Boolean(observation?.observation.is_error);
   const error = isError && observation
     ? getToolErrorPresentation(observation.observation)

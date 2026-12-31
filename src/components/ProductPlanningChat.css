@@ -313,7 +313,8 @@
   --chat-inset: 16px;
 }
 
-.main-agent-messages {
+.main-agent-messages,
+.echomind-conversation > .main-agent-header {
   margin-inline: var(--chat-inset);
   border-top: 1px solid #d3dce8;
   border-radius: 9px 9px 0 0;
@@ -323,7 +324,7 @@
   .product-planning-chat { --chat-inset: 10px; }
 }
 
-.echomind-conversation > :is([role="log"], .agent-status, .echo-composer) {
+.echomind-conversation > :is([role="log"], .echo-composer) {
   padding-inline: var(--chat-inset);
 }
 
