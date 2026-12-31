@@ -352,6 +352,39 @@ test('research composer keeps model and all actions in one row as the sidebar ch
   assert.deepEqual(errors, []);
 });
 
+test('long tool history scrolls inside the chat without adding blank space below the composer', async t => {
+  const timeline = Array.from({length: 80}, (_, i) => ({
+    kind: 'operation', item_id: 'read-' + i, started_seq: i + 1, category: 'tool', agent_role: 'main',
+    name: 'read', status: 'completed', run_id: 'run', turn_id: 'turn', arguments: {}, output: [], thought: [],
+  }));
+  const {page, errors} = await setupOverview(t, {timeline});
+  const log = page.getByRole('log', {name: 'Main Agent 消息记录'});
+  const calls = log.getByRole('button', {name: /read.*已成功/});
+  await calls.last().waitFor();
+  assert.equal(await calls.count(), timeline.length);
+  for (const width of [1470, 390]) {
+    await page.setViewportSize({width, height: 801});
+    await log.evaluate(el => { el.scrollTop = 0; });
+    const latest = page.getByRole('button', {name: '查看最新消息 ↓'});
+    await latest.waitFor();
+    assert.ok(await log.evaluate(el => el.scrollHeight > el.clientHeight));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 801);
+    await latest.click();
+    await latest.waitFor({state: 'hidden'});
+    await log.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    assert.equal(await page.evaluate(() => window.scrollY), 0);
+    assert.ok(await log.evaluate(el => el.scrollTop > 0));
+    // Narrow screens keep the collapsed RSI sidebar below the workspace.
+    assert.ok(await page.locator('.project-chat-composer').evaluate(el => {
+      const workspace = el.closest('.echomind-project-workspace')!;
+      const bottom = el.getBoundingClientRect().bottom;
+      return bottom <= window.innerHeight && Math.abs(bottom - workspace.getBoundingClientRect().bottom) < 2;
+    }));
+  }
+  assert.deepEqual(errors, []);
+});
+
 test('research chat grows to the composer as the workspace resizes', async t => {
   const {page, expand, pending, errors} = await setupOverview(t);
   pending.resolve();

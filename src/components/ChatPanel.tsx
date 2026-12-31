@@ -142,13 +142,14 @@ export function ChatPanel({
 
   return (
     <>
+    {/* Anchor absolute screen-reader labels inside the scrollport, not the document. */}
     <div ref={scrollRef} role={logLabel ? 'log' : undefined} aria-label={logLabel} tabIndex={logLabel ? 0 : undefined} onScroll={autoScroll === 'follow' ? () => {
       const element = scrollRef.current;
       if (!active || !element) return;
       const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
       followRef.current = atBottom;
       setFollowing(atBottom);
-    } : undefined} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
+    } : undefined} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
       {timeline ?? <ChatEventList
         events={visibleEvents}
         requestOptions={requestOptions}
