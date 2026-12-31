@@ -87,9 +87,7 @@
 .project-chat-composer .echo-composer {
   container: project-input / inline-size;
   padding-block: 7px 9px;
-}
-@media (min-width: 40rem) {
-  .product-planning-chat:not(.is-production) .project-chat-composer .echo-composer { padding-inline: 1.25rem; }
+  padding-inline: var(--chat-inset);
 }
 @container (max-width: 510px) {
   .is-production .project-chat-composer .echo-composer { padding-inline: 10px; }

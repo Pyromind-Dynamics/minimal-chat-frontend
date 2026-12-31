@@ -179,6 +179,8 @@ test('workflow cards match both edges of Main Agent replies at wide and narrow w
     const input = await page.locator('.project-chat-composer .echo-composer-body').boundingBox();
     assert.ok(input);
     assert.deepEqual([a.x, a.width], [input.x, input.width]);
+    const inset = await log.evaluate(el => parseFloat(getComputedStyle(el.parentElement!).marginLeft));
+    assert.ok(width === 390 ? inset === 16 : inset > 30 && inset < 65);
     assert.ok(await log.evaluate(el => el.scrollWidth <= el.clientWidth));
   }
   assert.deepEqual(errors, []);
@@ -207,7 +209,7 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
   const toggles = log.locator('details[data-message-reasoning] > summary');
   assert.equal(await toggles.count(), 2);
   assert.equal(await log.getByText('Main Agent', {exact: true}).count(), 0);
-  assert.equal(await log.locator('[data-platform-quote]').count(), 0);
+  assert.equal(await log.locator('[data-platform-card]').count(), 0);
   for (const element of [page.locator('.main-agent-messages'), toggles.first().locator('../..')]) {
     assert.equal(await element.evaluate(el => getComputedStyle(el).borderWidth), '0px');
   }
@@ -919,6 +921,13 @@ test('toggling reasoning preserves the leading tool, live call and open details 
   ]});
   const log = page.getByRole('log', {name:'Main Agent 消息记录'});
   const groups = log.locator('[data-tool-activity]');
+  const platform = log.locator('[data-platform-inline]');
+  const header = platform.locator(':scope > summary');
+  await header.waitFor();
+  assert.equal(await platform.getAttribute('open'), null);
+  assert.match(await header.innerText(), /执行中.*工具调用 2 次.*失败 1 次.*运行命令/s);
+  assert.equal(await groups.nth(1).isVisible(), false);
+  await header.click();
   await groups.nth(1).getByRole('button', {name:/terminal/}).waitFor();
   assert.equal(await groups.count(), 2);
   assert.match(await groups.first().innerText(), /工具调用 2 次.*读取文件.*安排平台执行/s);

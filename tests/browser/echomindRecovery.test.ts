@@ -656,6 +656,8 @@ test('platform progress coexists with the original workflow receipt and survives
     assert.ok(workflowBox && chatBox && composerBox);
     assert.deepEqual([workflowBox.x, workflowBox.width], [composerBox.x, composerBox.width]);
     assert.deepEqual([workflowBox.x, workflowBox.width], [chatBox.x, chatBox.width]);
+    const inset = await card.evaluate(el => el.getBoundingClientRect().left - el.closest('[role="log"]')!.getBoundingClientRect().left);
+    assert.ok(reload ? inset === 16 : inset > 30 && inset < 65);
     await card.locator('summary').click();
     await card.getByText('提交工作流').waitFor();
     assert.equal(await card.locator('.workflow-status').count(), 0);
@@ -699,15 +701,20 @@ test('thinking starts folded, keeps manual choices through Platform handoff and 
   const thinking = page.locator('[data-message-reasoning]');
   const platform = page.locator('[data-platform-progress] > summary');
   await platform.waitFor();
-  const quote = page.locator('[data-platform-quote]').filter({has: thinking});
+  const quote = page.locator('[data-platform-inline]');
   await quote.getByText('Platform Agent', {exact: true}).waitFor();
   for (const element of [quote, page.locator('[data-platform-progress]')]) {
     assert.ok(await element.evaluate(el => {
       const style = getComputedStyle(el);
-      return parseFloat(style.borderLeftWidth) > 0 && style.borderTopWidth === '0px'
-        && style.borderBottomWidth === '0px' && style.borderRightWidth === '0px';
+      return style.borderWidth === '1px' && parseFloat(style.borderRadius) >= 12;
     }));
+    assert.equal(await element.getAttribute('open'), null);
   }
+  assert.equal(await thinking.isVisible(), false);
+  const header = quote.locator(':scope > summary');
+  assert.match(await header.innerText(), /Platform Agent.*工具调用 2 次/s);
+  await header.press('Enter');
+  await platform.click();
   assert.equal(await thinking.getAttribute('open'), null);
   assert.equal(await thinking.getByText('核对计划与评测结果。').isVisible(), false);
   await thinking.locator('summary').click();
@@ -732,19 +739,27 @@ test('thinking starts folded, keeps manual choices through Platform handoff and 
   assert.doesNotMatch(await tools.innerText(), /import json/);
   await rows.nth(1).click();
   await tools.getByText(/import json/).waitFor();
+  await header.click();
+  assert.equal(await tools.isVisible(), false);
+  await header.click();
+  await tools.getByText(/import json/).waitFor();
   await page.getByRole('button', { name: '全部收起' }).click();
   assert.equal(await thinking.getAttribute('open'), null);
   assert.equal(await tools.getAttribute('open'), null);
   await page.getByRole('button', { name: '全部展开' }).click();
   await rows.nth(2).waitFor();
   await page.reload();
+  await header.waitFor();
+  assert.equal(await quote.getAttribute('open'), null);
+  assert.equal(await platform.locator('..').getAttribute('open'), null);
+  await header.click();
   await rows.nth(2).waitFor();
   assert.equal(await thinking.getAttribute('open'), null);
   assert.equal(await thinking.getByText('核对计划与评测结果。').isVisible(), false);
   assert.deepEqual(writes, []);
 });
 
-test('one Platform quote spans progress replies until control is handed back', async t => {
+test('one collapsed Platform card spans progress replies until control is handed back', async t => {
   const {page, open, writes} = await setup(t);
   const turn = {run_id: 'run', turn_id: 'turn', status: 'completed'};
   const message = (seq: number, text: string, reasoning = '') => ({
@@ -767,12 +782,16 @@ test('one Platform quote spans progress replies until control is handed back', a
     ],
   }}));
   await open('available');
-  const quotes = page.locator('div[data-platform-quote]');
+  const quotes = page.locator('[data-platform-inline]');
   await quotes.first().waitFor();
   assert.equal(await quotes.count(), 2);
   assert.equal(await page.locator('.platform-agent-name:visible').count(), 2);
   assert.match(await page.locator('[data-platform-progress] > summary').first().innerText(), /平台执行记录 #1/);
   const first = quotes.first();
+  assert.equal(await first.getAttribute('open'), null);
+  await first.locator(':scope > summary').click();
+  assert.equal(await quotes.last().getAttribute('open'), null);
+  await quotes.last().locator(':scope > summary').click();
   assert.equal(await first.getByText('Platform Agent', {exact: true}).count(), 1);
   assert.equal(await first.locator('[data-tool-activity]').count(), 1);
   assert.match(await first.innerText(), /已回传.*开始预览。.*样本已核对。.*配置已核对。.*工具调用 5 次/s);

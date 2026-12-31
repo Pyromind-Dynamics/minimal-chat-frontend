@@ -5,7 +5,7 @@ import { toAction, toObservation } from '../productSnapshot';
 import { activityTitle } from '../toolActivityPresentation';
 import { toolInterval } from '../toolDuration';
 import type { ConversationSnapshot } from '../types';
-import { PlatformHeading } from './ActivityDisclosure';
+import { PlatformSummary } from './ActivityDisclosure';
 import { ToolCallBlock } from './ToolCallBlock';
 import { ToolDuration, ToolTimingScope } from './ToolDuration';
 
@@ -13,12 +13,12 @@ export function PlatformProgress({ snapshot, options }: { snapshot: Conversation
   const groups = useMemo(() => snapshot ? platformProgress(snapshot) : [], [snapshot]);
   if (!snapshot || !groups.length) return null;
   return <div className="my-2 space-y-2">
-    {groups.map((group, index) => <DelegationQuote key={snapshot.conversation_id + ':' + group.start.item_id}
+    {groups.map((group, index) => <DelegationCard key={snapshot.conversation_id + ':' + group.start.item_id}
       group={group} index={index} last={index === groups.length - 1} snapshot={snapshot} options={options} />)}
   </div>;
 }
 
-function DelegationQuote({ group: { start, tools, returned }, index, last, snapshot, options }: {
+function DelegationCard({ group: { start, tools, returned }, index, last, snapshot, options }: {
   group: Delegation; index: number; last: boolean; snapshot: ConversationSnapshot; options: RequestOptions;
 }) {
   const delegated = start.name === 'handoff_to_platform';
@@ -39,30 +39,20 @@ function DelegationQuote({ group: { start, tools, returned }, index, last, snaps
     : delegated ? '未收到回传' : '平台执行记录';
   // Preserve the reader's choice through callbacks and handoff. Avoid creating
   // tool components or fetching deferred results for folded history.
-  const [open, setOpen] = useState(running || waitingInput || (current && failed > 0));
+  const [open, setOpen] = useState(false);
   const [onlyFailed, setOnlyFailed] = useState(false);
   const filtered = onlyFailed && failed > 0;
   const calls = filtered ? tools.filter(t => t.status === 'failed') : tools;
   const updated = Date.parse(latest.completed_at ?? latest.started_at ?? '');
   return <ToolTimingScope running={running}>
-    <details open={open} data-platform-progress data-platform-quote className="group/platform min-w-0 text-sm text-slate-700">
-      <summary onClick={event => { event.preventDefault(); setOpen(v => !v); }}
-        className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-sm py-1 hover:bg-slate-50 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
-        <PlatformHeading number={index + 1} status={status} />
-        <span className="text-xs text-slate-500">工具调用 {tools.length} 次</span>
-        <span className={failed ? 'text-xs text-orange-700' : 'text-xs text-emerald-700'}>
-          {failed ? `失败 ${failed} 次` : tools.length && tools.every(t => t.status === 'completed') ? '全部成功' : '失败 0 次'}
-        </span>
-        {tools.length > 0 && <ToolDuration group intervals={tools.map(t => toolInterval(t.started_at ?? '', toObservation(t)))} />}
-        <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
-          className="size-4 shrink-0 text-slate-400 transition-transform group-open/platform:rotate-90 motion-reduce:transition-none">
-          <path d="m6 4 4 4-4 4" />
-        </svg>
-        {!open && recent && (running || waitingInput) && <span className="w-full truncate pl-7 text-xs text-violet-700">
-          {recent.status === 'running' ? '正在执行' : '最近活动'} · {activityTitle(toAction(recent), recent.status === 'running')}
-        </span>}
-      </summary>
-      {open && <div className="pb-1">
+    <details open={open} data-platform-progress data-platform-card className="group/platform text-sm text-slate-700">
+      <PlatformSummary number={index + 1} status={status} count={tools.length} failed={failed}
+        onToggle={() => setOpen(v => !v)} succeeded={tools.length > 0 && tools.every(t => t.status === 'completed')}
+        duration={tools.length > 0 && <ToolDuration group intervals={tools.map(t => toolInterval(t.started_at ?? '', toObservation(t)))} />}
+        preview={recent && (running || waitingInput)
+          ? (recent.status === 'running' ? '正在执行' : '最近活动') + ' · ' + activityTitle(toAction(recent), recent.status === 'running')
+          : undefined} />
+      {open && <div className="platform-body">
         <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-slate-500">
           <span className="font-semibold text-slate-800">工具调用</span>
           {Number.isFinite(updated) && <time dateTime={new Date(updated).toISOString()}>{new Date(updated).toLocaleTimeString()} 更新</time>}

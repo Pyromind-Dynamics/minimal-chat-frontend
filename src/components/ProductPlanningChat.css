@@ -308,20 +308,46 @@
   isolation: isolate;
 }
 
+/* Use the available conversation width, including when the sidebar is open. */
+.product-planning-chat {
+  --chat-inset: clamp(1rem, 6% - 16px, 64px);
+}
+
+.main-agent-messages {
+  margin-inline: var(--chat-inset);
+}
+
+.echomind-conversation > :is([role="log"], .agent-status, .echo-composer) {
+  padding-inline: var(--chat-inset);
+}
+
 .main-agent-messages > [role="log"] {
   overscroll-behavior-y: auto;
   padding-inline: 0;
 }
 
-[data-platform-quote] {
-  border-inline-start: 3px solid #c4b5fd;
-  padding-inline-start: clamp(10px, 1vw, 16px);
+[data-platform-card] {
+  min-width: 0;
+  border: 1px solid #dbe2ed;
+  border-radius: 14px;
+  background: white;
+}
+
+[data-platform-card] > summary {
+  padding: 10px clamp(10px, 1.2vw, 16px);
+  border-radius: inherit;
+}
+
+[data-platform-card] > .platform-body {
+  margin-inline: clamp(10px, 1.2vw, 16px);
+  padding-block: 6px 10px;
+  border-top: 1px solid #edf0f6;
 }
 
 /* With inline quotes, the separate history is a lookup, not another handoff. */
 .platform-record-prefix { display: none; }
-[role="log"]:has(div[data-platform-quote]) [data-platform-progress] .platform-agent-name { display: none; }
-[role="log"]:has(div[data-platform-quote]) .platform-record-prefix { display: inline; }
+[role="log"]:has([data-platform-inline]) [data-platform-progress] .platform-agent-name { display: none; }
+[role="log"]:has([data-platform-inline]) .platform-record-prefix { display: inline; }
 
 .project-chat-composer {
   --text-xs: calc(0.75rem - 1px);
@@ -441,7 +467,7 @@
 .is-production .main-agent-messages {
   height: clamp(120px, 26dvh, 300px);
   max-height: 38%;
-  margin: 0 16px 8px;
+  margin-block: 0 8px;
 }
 .is-production .echomind-project-workspace:has(.fw-workbench[data-overview]) .main-agent-messages {
   flex: 1 0 130px;
@@ -551,7 +577,7 @@
 }
 .workflow-status {
   container-type: inline-size;
-  margin-inline: 1rem;
+  margin-inline: var(--chat-inset);
   padding: 8px 12px;
   border-bottom: 1px solid #dbe5f6;
   overflow-wrap: anywhere;

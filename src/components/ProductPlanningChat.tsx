@@ -1201,7 +1201,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 onRoundChange={id => setRoundSelection({scope: roundScope, id})}
                 cleanup={{client, conversationId: snapshot.conversation_id, options, onDone: () => { void refresh(); void refreshProjects(); }}}
                 onOpenRuntime={openProduction} />}</div>}
-            <section aria-label="Main Agent 消息" className={`main-agent-messages mx-4 mb-2 flex flex-col overflow-hidden bg-white sm:mx-5 ${
+            <section aria-label="Main Agent 消息" className={`main-agent-messages mb-2 flex flex-col overflow-hidden bg-white ${
               production || archivedExecution.length > 0 ? 'max-h-80 shrink-0' : 'min-h-40 flex-1'
             }`}>
               <header className={production ? 'flywheel-chat-header' : 'main-agent-header'}>
@@ -1278,7 +1278,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             allowImmediate={isManagerProject} immediateDisabled={!!state.snapshot.pending_permissions.length
               || !!state.snapshot.pending_inputs?.some(input => !input.task_run_id)}
             managerId={state.snapshot.conversation_id} options={options} onActivity={recordChatActivity} />}
-        </> : <section ref={chatAreaRef} aria-label="会话工作区" className="flex min-h-0 flex-1 flex-col bg-white">
+        </> : <section ref={chatAreaRef} aria-label="会话工作区" className="echomind-conversation flex min-h-0 flex-1 flex-col bg-white">
         {managerStatus}
         {state.snapshot?.capabilities.read_only ? archivedHistory() : <>
           {!state.conversationId && <PreparationWelcome />}
