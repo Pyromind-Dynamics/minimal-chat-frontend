@@ -5,17 +5,17 @@ import type { ChatEvent } from '../types';
 
 // Store explicit choices on the group. A live tool may move to a different
 // execution row as the next message arrives, without changing its identity.
-export function ReasoningGroup({ first, tools: batches, children }: {
-  first: string; tools: ChatEvent[][]; children: ReactNode;
+export function ReasoningGroup({ tools: batches, children }: {
+  tools: ChatEvent[][]; children: ReactNode;
 }) {
   const [thinking, setThinking] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(true);
   const events = batches.flat();
   const actions = events.filter(event => event.kind === 'ActionEvent');
   const expanded = thinking || toolsOpen;
-  // A folded intermediate message leaves no visible separator between the
-  // adjacent batches. Keep the last row as anchor for live status and timing.
-  const merged = !thinking && batches.length > 1 && actions.length > 0
+  // The reasoning toggle controls only text. Keep the same tool rows mounted
+  // so folding or expanding never resets tool details or triggers a new read.
+  const merged = batches.length > 1 && actions.length > 0
     && events.every(e => e.kind === 'ActionEvent' || e.kind === 'ObservationEvent')
     && actions.every(a => a.run_id === actions[0].run_id && a.agent_role === actions[0].agent_role
       && a.turn_id === actions[0].turn_id && a.task_id === actions[0].task_id)
@@ -30,7 +30,7 @@ export function ReasoningGroup({ first, tools: batches, children }: {
   // Only use the public tool title here, never an excerpt of folded text.
   const recent = actions.findLast(a => !a.tool_call.name.startsWith('handoff_to_')) ?? last;
   const preview = recent && activityTitle(recent, false);
-  return <ActivityContext.Provider value={{ first, preview, thinking, toggleThinking: () => setThinking(v => !v), toolsOpen, toggleTools: () => setToolsOpen(v => !v), merged }}>
+  return <ActivityContext.Provider value={{ preview, thinking, toggleThinking: () => setThinking(v => !v), toolsOpen, toggleTools: () => setToolsOpen(v => !v), merged }}>
     <div className="my-2 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-slate-700 sm:px-4">
       {role && <div className="mb-2 flex items-center gap-2 border-b border-slate-100 pb-2 text-sm font-semibold">
         <AgentHeading role={role} status={returned ? '已回传' : status?.operation_status === 'running' ? '执行中' : ''} />

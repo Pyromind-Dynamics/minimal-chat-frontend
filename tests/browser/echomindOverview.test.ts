@@ -158,7 +158,7 @@ async function setupOverview(t: TestContext, {
   return {page, overview, expand, errors, pending, counts: () => ({reads, reports, catalog})};
 }
 
-test('Main Agent interleaves calls with reasoning and folds only the text up to the next reply', async t => {
+test('Main Agent keeps one tool list when reasoning is toggled and separates public replies', async t => {
   const turn = {run_id: 'run', turn_id: 'run', status: 'completed'};
   const message = (seq: number, reasoning: string, reply?: string) => ({
     ...turn, kind: 'message', item_id: 'm' + seq, started_seq: seq, role: 'assistant', reasoning,
@@ -186,7 +186,8 @@ test('Main Agent interleaves calls with reasoning and folds only the text up to 
   assert.match(await merged.innerText(), /失败 1 次/);
   await toggles.first().click();
   await toggles.last().click();
-  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*读取文件.*读取文件.*检查工作流.*失败 1 次.*写入文件.*检查工作流配置.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
+  assert.equal(await merged.count(), 1);
+  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*检查工作流.*确认检查结果.*失败 1 次.*读取文件.*读取文件.*写入文件.*检查工作流配置.*配置检查完成.*检查可用资源.*查询可用算力/s);
   assert.match(await log.innerText(), /sample\.json/);
   await toggles.first().click();
   await log.getByText('确认检查结果', {exact: true}).waitFor({state: 'hidden'});
@@ -873,7 +874,7 @@ test('selection previews share the verified model and keep ordinary raw reports 
   assert.deepEqual(errors, []);
 });
 
-test('folded activity joins active calls with their previous steps without crossing a handoff', async t => {
+test('toggling reasoning preserves the leading tool, live call and open details across a handoff', async t => {
   const common = {turn_id: 'r', run_id: 'r', status:'completed'};
   const step = (seq: number) => ({...common, kind:'message', item_id:'m'+seq, role:'assistant',
     started_seq:seq, reasoning: '检查进展 ' + seq, content:[]});
@@ -892,7 +893,22 @@ test('folded activity joins active calls with their previous steps without cross
   assert.match(await groups.first().innerText(), /工具调用 2 次.*读取文件.*安排平台执行/s);
   const current = groups.last().locator('summary');
   assert.match(await current.innerText(), /工具调用 2 次.*正在运行命令.*失败 1 次/s);
+  const thinking = log.locator('[data-message-reasoning]').last();
+  const card = thinking.locator('..');
+  const disclosure = thinking.locator('summary');
+  const edit = card.getByRole('button', {name:/edit/});
+  await edit.click();
+  const before = await current.innerText();
+  await disclosure.click();
+  await card.getByText('检查进展 6', {exact: true}).waitFor();
+  assert.equal(await card.locator('[data-tool-activity]').count(), 1);
+  assert.equal(await current.innerText(), before);
+  assert.equal(await edit.getAttribute('aria-expanded'), 'true');
+  assert.match(await card.innerText(), /思考.*检查进展 6.*工具调用 2 次.*编辑文件/s);
   await current.click();
+  await disclosure.press('Enter');
+  assert.equal(await card.locator('[data-tool-activity]').count(), 1);
+  assert.equal(await card.locator('[data-tool-activity][open]').count(), 0);
   assert.match(await current.innerText(), /正在运行命令.*失败 1 次/s);
   assert.equal(await groups.last().getByRole('button').count(), 0);
   assert.deepEqual(errors, []);

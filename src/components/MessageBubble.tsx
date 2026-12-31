@@ -20,12 +20,13 @@ function reasoningText(event: MessageEvent) {
 }
 
 export function MessageBubble({ event }: MessageBubbleProps) {
+  const group = useActivityDisclosure();
   if (event.user_input_exchange?.length) {
     return <UserInputHistoryCard exchanges={event.user_input_exchange} />;
   }
   const reasoning = reasoningText(event);
   return <>
-    {reasoning && <ReasoningBlock key={event.id} id={event.id} text={reasoning} />}
+    {reasoning && !group && <ReasoningBlock key={event.id}><ReasoningText text={reasoning} /></ReasoningBlock>}
     {(event.source === 'user' || hasMessageContent(event.llm_message.content)) && <MessageBody event={event} />}
   </>;
 }
@@ -39,15 +40,19 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
   children: (item: T, index: number) => ReactNode;
 }) {
   const output: ReactNode[] = [];
-  let group: { first: Extract<ChatEvent, { kind: 'MessageEvent' }>; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
+  let group: { first: Extract<ChatEvent, { kind: 'MessageEvent' }>; texts: ReactNode[]; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
   function flush() {
     if (!group) return;
-    output.push(<ReasoningGroup key={`thinking:${group.first.id}`} first={group.first.id} tools={group.tools}>{group.rows}</ReasoningGroup>);
+    output.push(<ReasoningGroup key={`thinking:${group.first.id}`} tools={group.tools}>
+      <ReasoningBlock>{group.texts}</ReasoningBlock>
+      {group.rows}
+    </ReasoningGroup>);
     group = undefined;
   }
   items.forEach((item, index) => {
     const event = eventFor(item);
-    const thinking = event?.kind === 'MessageEvent' && reasoningText(event) ? event : undefined;
+    const text = event?.kind === 'MessageEvent' ? reasoningText(event) : null;
+    const thinking = event?.kind === 'MessageEvent' && text ? event : undefined;
     const step = event?.kind === 'ActionEvent' ? event : thinking;
     const reply = event?.kind === 'MessageEvent' && hasMessageContent(event.llm_message.content);
     if (group && (reply || !step || (step.turn_id ?? null) !== (group.first.turn_id ?? null)
@@ -60,11 +65,12 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
       if (next?.kind === 'MessageEvent' && reasoningText(next) && !hasMessageContent(next.llm_message.content)
         && next.run_id === event.run_id && next.task_id === event.task_id && next.turn_id === event.turn_id
         && !toolsFor?.(item)?.some(e => e.kind === 'ActionEvent' && e.tool_call.name.startsWith('handoff_to_'))) {
-        group = { first: next, tools: [], rows: [] };
+        group = { first: next, texts: [], tools: [], rows: [] };
       }
     }
-    if (!group && thinking) group = { first: thinking, tools: [], rows: [] };
+    if (!group && thinking) group = { first: thinking, texts: [], tools: [], rows: [] };
     if (group) {
+      if (thinking && text) group.texts.push(<ReasoningText key={thinking.id} text={text} />);
       const tools = toolsFor?.(item);
       if (tools?.length) group.tools.push(tools);
     }
@@ -76,12 +82,9 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
   return output;
 }
 
-const ReasoningBlock = memo(function ReasoningBlock({ id, text }: { id: string; text: string }) {
-  const group = useActivityDisclosure();
-  const [localOpen, setLocalOpen] = useState(false);
-  const open = group?.thinking ?? localOpen;
+const ReasoningText = memo(function ReasoningText({ text }: { text: string }) {
   const literal = ({ node }: ExtraProps) => text.slice(node?.position?.start.offset, node?.position?.end.offset);
-  const body = <div className="ml-2 mt-1 mb-3 border-l-2 border-violet-200 pl-4 text-sm leading-6 text-slate-600 whitespace-pre-wrap wrap-anywhere">
+  return <div className="ml-2 mt-1 mb-3 border-l-2 border-violet-200 pl-4 text-sm leading-6 text-slate-600 whitespace-pre-wrap wrap-anywhere">
     <Markdown components={{
       a: literal,
       img: literal,
@@ -90,7 +93,12 @@ const ReasoningBlock = memo(function ReasoningBlock({ id, text }: { id: string; 
       </strong>,
     }}>{text}</Markdown>
   </div>;
-  if (group && group.first !== id) return open ? body : null;
+});
+
+const ReasoningBlock = memo(function ReasoningBlock({ children }: { children: ReactNode }) {
+  const group = useActivityDisclosure();
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = group?.thinking ?? localOpen;
   return (
     <details data-message-reasoning open={open}
       className="group/reasoning mb-1 min-w-0 text-slate-600">
@@ -110,7 +118,7 @@ const ReasoningBlock = memo(function ReasoningBlock({ id, text }: { id: string; 
         </svg>
         {!open && group?.preview && <span className="truncate pl-1 text-xs font-normal text-slate-500">{group.preview}</span>}
       </summary>
-      {body}
+      {children}
     </details>
   );
 });
