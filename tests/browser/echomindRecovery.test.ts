@@ -886,3 +886,22 @@ test('live Platform preview shows status without tool names and keeps streaming 
   assert.equal(await card.getByText('主会话检查').count(), 0);
   assert.equal(await card.count(), 1);
 });
+
+test('expired snapshot login preserves the draft and resyncs with a read only', async t => {
+  const { page, open, writes, input } = await setup(t);
+  await mockOpenStream(page);
+  let reads = 0;
+  await page.route(snapshotUrl('available'), route => {
+    if (++reads === 1 || reads > 2) return route.fulfill({ json: snapshot('available') });
+    return route.fulfill({ status: 401, json: { detail: 'private-fixture' } });
+  });
+  await open('available');
+  const expired = page.getByText(/登录已失效，当前显示上次同步的内容/);
+  await expired.waitFor();
+  await input.fill('未发送的补充说明');
+  assert.equal(await page.getByText('private-fixture').count(), 0);
+  await page.getByRole('button', { name: '重新同步' }).click();
+  await expired.waitFor({ state: 'hidden' });
+  assert.equal(await input.inputValue(), '未发送的补充说明');
+  assert.deepEqual(writes, []);
+});

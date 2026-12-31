@@ -139,7 +139,8 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const [version, setVersion] = useState<{projectId: string; value: number | null}>();
   const exitWorkbench = useRef<(() => void) | null>(null);
   const registerExit = useCallback((exit: (() => void) | null) => {exitWorkbench.current = exit;}, []);
-  const [snapshotRefreshFailed, setSnapshotRefreshFailed] = useState(false);
+  const [snapshotFailure, setSnapshotFailure] = useState<'login' | 'sync' | null>(null);
+  const snapshotRefreshFailed = snapshotFailure !== null;
   const [busy, setBusy] = useState(false);
   const [respondingPermission, setRespondingPermission] = useState(false);
   const [opening, setOpening] = useState<ConversationSelection | null>(null);
@@ -236,7 +237,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     if (unavailable?.conversationId) excludeConversation(unavailable.conversationId);
     setRoundSelection(undefined);
     target.current = null;
-    setSelectedProjectId(null); setRuntimeWorkbench(null); setSnapshotRefreshFailed(false);
+    setSelectedProjectId(null); setRuntimeWorkbench(null); setSnapshotFailure(null);
     activeId.current = null;
     setOpening(null);
     setOpenError(null);
@@ -267,7 +268,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     const pending = client.snapshot(id, options, signal).then(snapshot => {
       if (generation.current !== epoch) return 0;
       apply(snapshot);
-      setSnapshotRefreshFailed(false);
+      setSnapshotFailure(null);
       return snapshot.through_seq;
     }).catch(failure => {
       if (generation.current !== epoch) return 0;
@@ -275,7 +276,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         newConversation({ conversationId: id });
         return 0;
       }
-      setSnapshotRefreshFailed(true);
+      setSnapshotFailure(failure instanceof ProductApiError && failure.status === 401 ? 'login' : 'sync');
       throw failure;
     }).finally(() => {
       if (generation.current !== epoch) return;
@@ -320,7 +321,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
     setSelectedProjectId(null);
     setShowProjectInfo(false);
     setVersion(undefined);
-    setSnapshotRefreshFailed(false);
+    setSnapshotFailure(null);
     const { signal } = controller;
     activeId.current = null;
     setOpenError(null); setOpening(selection);
@@ -1126,7 +1127,13 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
       <button type="button" className="ml-3 underline" onClick={() => { if (target.current) void open(target.current); }}>重试</button>
     </div>}
     {error && <div role="alert" className="border-b bg-red-50 p-3 text-sm text-red-700">{error}<button type="button" className="ml-3 underline" onClick={() => setError(null)}>关闭</button></div>}
-    {snapshotRefreshFailed && <div role="status" className="border-b bg-slate-50 px-4 py-2 text-xs text-slate-600">对话暂未同步，正在显示上次加载的内容。<button type="button" className="ml-3 underline" onClick={() => void refresh().catch(() => undefined)}>重新同步</button></div>}
+    {snapshotFailure && <div role={snapshotFailure === 'login' ? 'alert' : 'status'}
+      className="border-b bg-slate-50 px-4 py-2 text-xs text-slate-600">
+      {snapshotFailure === 'login'
+        ? '登录已失效，当前显示上次同步的内容。请在连接设置中更新原账号登录，再重新同步。无需重新提交任务。'
+        : '对话暂未同步，正在显示上次加载的内容。'}
+      <button type="button" className="ml-3 underline" onClick={() => void refresh().catch(() => undefined)}>重新同步</button>
+    </div>}
     {notice && <div role="status" className="border-b bg-emerald-50 p-3 text-sm text-emerald-800">{notice}</div>}
     <div className="rsi-content-with-sidebar">
     <main className="echomind-workbench grid min-h-0 flex-1">
