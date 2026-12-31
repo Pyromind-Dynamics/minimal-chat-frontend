@@ -227,12 +227,15 @@ test('Main Agent shows each tool, duration and state in order with one disclosur
   assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*读取文件.*读取文件.*检查工作流.*写入文件.*失败.*检查工作流配置.*搜索.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
   await calls.nth(1).click();
   assert.equal(await log.locator('[data-main-tools] button[aria-expanded=true]').count(), 1);
-  assert.match(await log.getByRole('region', {name:'工具参数与输出'}).innerText(), /sample\.json/);
+  const details = log.getByRole('region', {name:'工具参数与输出'});
+  assert.match(await details.innerText(), /sample\.json/);
+  assert.equal(await details.evaluate(el => getComputedStyle(el).borderLeftWidth), '2px');
   await toggles.first().click();
   assert.doesNotMatch(await log.innerText(), /核对训练样本|检查工作流\s*\n|确认检查结果/);
   assert.equal(await calls.nth(1).getAttribute('aria-expanded'), 'true');
   assert.equal(await calls.count(), 7);
   await calls.nth(1).press('Enter');
+  assert.equal(await details.count(), 0);
   assert.doesNotMatch(await log.innerText(), /sample\.json/);
   assert.equal(await calls.locator('[aria-label="执行耗时 350 ms"]').count(), 7);
   assert.ok(await calls.evaluateAll(rows => rows.every(row => getComputedStyle(row).borderBlockWidth === '0px')));

@@ -830,6 +830,9 @@ test('Platform shows per-call durations without dividers and only loads the requ
   assert.equal(reads, 0);
   await card.getByRole('button', {name:/检查评测文件/}).click();
   await card.getByText('评测文件未生成，请检查输出目录。').waitFor();
+  const details = card.getByRole('region', {name:'工具参数与输出'});
+  assert.equal(await details.evaluate(el => getComputedStyle(el).borderLeftWidth), '2px');
+  assert.ok(await details.evaluate(el => el.scrollWidth <= el.clientWidth));
   assert.equal(await card.getByLabel('执行耗时 1.2 s').count(), 1);
   assert.match(await card.innerText(), /python audit\.py/);
   assert.equal(reads, 1);

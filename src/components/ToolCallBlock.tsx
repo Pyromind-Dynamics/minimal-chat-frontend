@@ -127,7 +127,7 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
         <button type="button" aria-expanded={isExpanded} title={toolName}
           data-tool-running-indicator={main && running || undefined}
           onClick={() => { setLoadFailed(false); setIsExpanded(!isExpanded); }}
-          className={`flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-slate-50 focus-visible:outline-offset-[-2px] ${isError ? 'bg-orange-50/60 text-orange-800' : running ? 'bg-violet-50/70 text-violet-700' : 'text-slate-700'}`}>
+          className={`flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-slate-50 focus-visible:outline-offset-[-2px] ${isError ? 'bg-orange-50/60 text-orange-800' : running ? 'bg-violet-50/70 text-violet-700' : 'text-gray-500'}`}>
           <ToolIcon name={toolName} />
           <span className="flex min-w-0 items-center gap-2">
             <span className="max-w-full shrink-0 truncate font-medium" title={title}>{title}</span>
@@ -175,13 +175,13 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
         {node && <p className="mt-1 break-all text-xs text-gray-600">当前节点：{node}{verdict ? ` · 验收：${verdict}` : ''}</p>}
       </>}
       {showDetails && (
-        <div className={`mt-2 min-w-0 space-y-2 ${compact ? 'max-h-[min(15rem,32dvh)] overflow-auto px-3 pb-3' : ''}`}
+        <div className={`mt-2 min-w-0 space-y-2 ${compact ? 'mb-2 ml-2 max-h-[min(15rem,32dvh)] overflow-auto border-l-2 border-slate-200 pr-2 pb-1 pl-3.5' : ''}`}
           tabIndex={compact ? 0 : undefined} role={compact ? 'region' : undefined}
           aria-label={compact ? '工具参数与输出' : undefined}>
           {compact && <div className="flex items-center gap-2 text-xs font-medium text-slate-600">
             调用参数 <code className="break-all font-normal text-violet-700">{toolName}</code>
           </div>}
-          <pre className="text-xs bg-gray-50 rounded p-2 overflow-x-auto text-gray-700">
+          <pre className={`text-xs bg-gray-50 rounded p-2 overflow-x-auto text-gray-700 ${compact ? 'whitespace-pre-wrap wrap-anywhere' : ''}`}>
             {JSON.stringify(args, null, 2)}
           </pre>
           {compact && <div className="text-xs font-medium text-slate-600">{isError ? '失败原因' : '执行结果'}</div>}
@@ -191,7 +191,7 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
           </p>}
           {command && <pre className="text-xs whitespace-pre-wrap break-all">{command}</pre>}
           {obsText && (
-            <pre className={`text-xs rounded p-2 overflow-x-auto border whitespace-pre-wrap ${interruption ? 'bg-gray-50 text-gray-600 border-gray-200' : isError ? 'bg-red-50 text-red-800 border-red-200' : 'bg-green-50 text-green-800 border-green-200'}`}>
+            <pre className={`text-xs rounded p-2 overflow-x-auto border whitespace-pre-wrap ${compact ? 'wrap-anywhere' : ''} ${interruption ? 'bg-gray-50 text-gray-600 border-gray-200' : isError ? 'bg-red-50 text-red-800 border-red-200' : 'bg-green-50 text-green-800 border-green-200'}`}>
               {obsText}
             </pre>
           )}
