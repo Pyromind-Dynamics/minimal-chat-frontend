@@ -1201,7 +1201,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 onRoundChange={id => setRoundSelection({scope: roundScope, id})}
                 cleanup={{client, conversationId: snapshot.conversation_id, options, onDone: () => { void refresh(); void refreshProjects(); }}}
                 onOpenRuntime={openProduction} />}</div>}
-            <section aria-label="Main Agent 消息" className={`main-agent-messages mx-4 mb-2 flex flex-col overflow-hidden rounded-lg border bg-white sm:mx-5 ${
+            <section aria-label="Main Agent 消息" className={`main-agent-messages mx-4 mb-2 flex flex-col overflow-hidden bg-white sm:mx-5 ${
               production || archivedExecution.length > 0 ? 'max-h-80 shrink-0' : 'min-h-40 flex-1'
             }`}>
               <header className={production ? 'flywheel-chat-header' : 'main-agent-header'}>

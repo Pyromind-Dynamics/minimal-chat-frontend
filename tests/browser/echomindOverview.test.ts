@@ -176,6 +176,9 @@ test('workflow cards match both edges of Main Agent replies at wide and narrow w
     const b = await reply.boundingBox();
     assert.ok(a && b);
     assert.deepEqual([a.x, a.width], [b.x, b.width]);
+    const input = await page.locator('.project-chat-composer .echo-composer-body').boundingBox();
+    assert.ok(input);
+    assert.deepEqual([a.x, a.width], [input.x, input.width]);
     assert.ok(await log.evaluate(el => el.scrollWidth <= el.clientWidth));
   }
   assert.deepEqual(errors, []);
@@ -188,7 +191,7 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
     project_reply: reply, content: reply ? [{type: 'text', text: reply}] : [],
   });
   const tool = (seq: number, name: string, status = 'completed') => ({
-    ...turn, kind: 'operation', item_id: 't' + seq, started_seq: seq, category: 'tool', name, status,
+    ...turn, kind: 'operation', item_id: 't' + seq, started_seq: seq, category: 'tool', agent_role: 'main', name, status,
     arguments: {path: 'sample.json'}, output: [], thought: [],
   });
   const {page, errors} = await setupOverview(t, {timeline: [
@@ -203,6 +206,11 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
   await log.getByRole('button', {name: /查询可用算力/}).waitFor();
   const toggles = log.locator('details[data-message-reasoning] > summary');
   assert.equal(await toggles.count(), 2);
+  assert.equal(await log.getByText('Main Agent', {exact: true}).count(), 0);
+  assert.equal(await log.locator('[data-platform-quote]').count(), 0);
+  for (const element of [page.locator('.main-agent-messages'), toggles.first().locator('../..')]) {
+    assert.equal(await element.evaluate(el => getComputedStyle(el).borderWidth), '0px');
+  }
   assert.doesNotMatch(await log.innerText(), /核对训练样本|确认检查结果|检查可用资源/);
   const merged = log.locator('summary').filter({hasText: '工具调用 4 次'});
   assert.equal(await merged.count(), 1);

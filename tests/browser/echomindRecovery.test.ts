@@ -699,6 +699,15 @@ test('thinking starts folded, keeps manual choices through Platform handoff and 
   const thinking = page.locator('[data-message-reasoning]');
   const platform = page.locator('summary').filter({hasText: 'Platform Agent'});
   await platform.waitFor();
+  const quote = page.locator('[data-platform-quote]').filter({has: thinking});
+  await quote.getByText('Platform Agent', {exact: true}).waitFor();
+  for (const element of [quote, page.locator('[data-platform-progress]')]) {
+    assert.ok(await element.evaluate(el => {
+      const style = getComputedStyle(el);
+      return parseFloat(style.borderLeftWidth) > 0 && style.borderTopWidth === '0px'
+        && style.borderBottomWidth === '0px' && style.borderRightWidth === '0px';
+    }));
+  }
   assert.equal(await thinking.getAttribute('open'), null);
   assert.equal(await thinking.getByText('核对计划与评测结果。').isVisible(), false);
   await thinking.locator('summary').click();

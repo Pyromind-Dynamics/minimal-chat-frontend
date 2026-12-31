@@ -5,7 +5,7 @@ import { toAction, toObservation } from '../productSnapshot';
 import { activityTitle } from '../toolActivityPresentation';
 import { toolInterval } from '../toolDuration';
 import type { ConversationSnapshot } from '../types';
-import { AgentHeading } from './ActivityDisclosure';
+import { PlatformHeading } from './ActivityDisclosure';
 import { ToolCallBlock } from './ToolCallBlock';
 import { ToolDuration, ToolTimingScope } from './ToolDuration';
 
@@ -13,12 +13,12 @@ export function PlatformProgress({ snapshot, options }: { snapshot: Conversation
   const groups = useMemo(() => snapshot ? platformProgress(snapshot) : [], [snapshot]);
   if (!snapshot || !groups.length) return null;
   return <div className="my-2 space-y-2">
-    {groups.map((group, index) => <DelegationCard key={snapshot.conversation_id + ':' + group.start.item_id}
+    {groups.map((group, index) => <DelegationQuote key={snapshot.conversation_id + ':' + group.start.item_id}
       group={group} index={index} last={index === groups.length - 1} snapshot={snapshot} options={options} />)}
   </div>;
 }
 
-function DelegationCard({ group: { start, tools, returned }, index, last, snapshot, options }: {
+function DelegationQuote({ group: { start, tools, returned }, index, last, snapshot, options }: {
   group: Delegation; index: number; last: boolean; snapshot: ConversationSnapshot; options: RequestOptions;
 }) {
   const delegated = start.name === 'handoff_to_platform';
@@ -45,10 +45,10 @@ function DelegationCard({ group: { start, tools, returned }, index, last, snapsh
   const calls = filtered ? tools.filter(t => t.status === 'failed') : tools;
   const updated = Date.parse(latest.completed_at ?? latest.started_at ?? '');
   return <ToolTimingScope running={running}>
-    <details open={open} data-platform-progress className="group/platform min-w-0 rounded-xl border border-slate-200 bg-white text-sm text-slate-700">
+    <details open={open} data-platform-progress data-platform-quote className="group/platform min-w-0 text-sm text-slate-700">
       <summary onClick={event => { event.preventDefault(); setOpen(v => !v); }}
-        className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-3 py-2.5 hover:bg-slate-50 focus-visible:outline-violet-600 sm:px-4 [&::-webkit-details-marker]:hidden">
-        <AgentHeading role="Platform Agent" number={index + 1} status={status} />
+        className="flex cursor-pointer list-none flex-wrap items-center gap-x-2 gap-y-1 rounded-sm py-1 hover:bg-slate-50 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
+        <PlatformHeading number={index + 1} status={status} />
         <span className="text-xs text-slate-500">工具调用 {tools.length} 次</span>
         <span className={failed ? 'text-xs text-orange-700' : 'text-xs text-emerald-700'}>
           {failed ? `失败 ${failed} 次` : tools.length && tools.every(t => t.status === 'completed') ? '全部成功' : '失败 0 次'}
@@ -62,7 +62,7 @@ function DelegationCard({ group: { start, tools, returned }, index, last, snapsh
           {recent.status === 'running' ? '正在执行' : '最近活动'} · {activityTitle(toAction(recent), recent.status === 'running')}
         </span>}
       </summary>
-      {open && <div className="mx-3 border-t border-slate-100 pb-2 sm:mx-4">
+      {open && <div className="pb-1">
         <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-slate-500">
           <span className="font-semibold text-slate-800">工具调用</span>
           {Number.isFinite(updated) && <time dateTime={new Date(updated).toISOString()}>{new Date(updated).toLocaleTimeString()} 更新</time>}
