@@ -187,7 +187,7 @@ test('workflow cards match both edges of Main Agent replies at wide and narrow w
   assert.deepEqual(errors, []);
 });
 
-test('Main Agent keeps one tool list when reasoning is toggled and separates public replies', async t => {
+test('Main Agent shows each tool, duration and state in order with one disclosure', async t => {
   const turn = {run_id: 'run', turn_id: 'run', status: 'completed'};
   const message = (seq: number, reasoning: string, reply?: string) => ({
     ...turn, kind: 'message', item_id: 'm' + seq, started_seq: seq, role: 'assistant', reasoning,
@@ -202,12 +202,12 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
     {...message(1, ''), role: 'user', content: [{type: 'text', text: '检查这批数据。'}]},
     tool(2, 'ls'), message(3, '', '已找到数据目录。'),
     message(4, '核对训练样本'), tool(5, 'read'), tool(6, 'read'),
-    message(7, '检查工作流'), tool(8, 'write', 'failed'), tool(9, 'validate_workflow_dsl'),
-    message(10, '确认检查结果'), message(11, '', '配置检查完成。'),
-    message(12, '检查可用资源'), tool(13, 'get_available_gpu'),
+    message(7, '检查工作流'), tool(8, 'write', 'failed'), tool(9, 'validate_workflow_dsl'), tool(10, 'search'),
+    message(11, '确认检查结果'), message(12, '', '配置检查完成。'),
+    message(13, '检查可用资源'), tool(14, 'get_available_gpu'),
   ]});
   const log = page.getByRole('log', {name: 'Main Agent 消息记录'});
-  await log.locator('summary').filter({hasText: '查询可用算力'}).waitFor();
+  await log.getByRole('button', {name:/查询可用算力/}).waitFor();
   const toggles = log.locator('details[data-message-reasoning] > summary');
   assert.equal(await toggles.count(), 2);
   assert.equal(await log.getByText('Main Agent', {exact: true}).count(), 0);
@@ -215,33 +215,27 @@ test('Main Agent keeps one tool list when reasoning is toggled and separates pub
   assert.equal(await page.locator('.main-agent-messages').evaluate(el => getComputedStyle(el).borderWidth), '1px');
   assert.equal(await toggles.first().locator('../..').evaluate(el => getComputedStyle(el).borderWidth), '0px');
   assert.doesNotMatch(await log.innerText(), /核对训练样本|确认检查结果|检查可用资源/);
-  const merged = log.locator('summary').filter({hasText: '工具调用 4 次'});
-  assert.equal(await merged.count(), 1);
-  assert.match(await merged.innerText(), /失败 1 次/);
-  assert.equal(await merged.locator('..').getAttribute('open'), null);
-  await merged.click();
+  assert.equal(await log.locator('[data-tool-activity]').count(), 0);
+  const calls = log.locator('[data-main-tools] button[aria-expanded]');
+  assert.equal(await calls.count(), 7);
+  assert.equal(await calls.locator('[aria-label="执行耗时 350 ms"]').count(), 7);
+  assert.equal(await log.locator('[data-main-tools] button[aria-expanded=true]').count(), 0);
+  assert.ok(await calls.nth(3).getByText('失败', {exact:true}).isVisible());
+  assert.doesNotMatch(await log.innerText(), /工具调用|全部成功|sample\.json|未提供可展示的错误摘要/);
   await toggles.first().click();
   await toggles.last().click();
-  assert.equal(await merged.count(), 1);
-  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*检查工作流.*确认检查结果.*失败 1 次.*读取文件.*读取文件.*写入文件.*检查工作流配置.*配置检查完成.*检查可用资源.*查询可用算力/s);
-  assert.match(await log.innerText(), /sample\.json/);
+  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*读取文件.*读取文件.*检查工作流.*写入文件.*失败.*检查工作流配置.*搜索.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
+  await calls.nth(1).click();
+  assert.equal(await log.locator('[data-main-tools] button[aria-expanded=true]').count(), 1);
+  assert.match(await log.getByRole('region', {name:'工具参数与输出'}).innerText(), /sample\.json/);
   await toggles.first().click();
-  await log.getByText('确认检查结果', {exact: true}).waitFor({state: 'hidden'});
   assert.doesNotMatch(await log.innerText(), /核对训练样本|检查工作流\s*\n|确认检查结果/);
-  assert.match(await log.innerText(), /失败 1 次.*读取文件.*写入文件.*配置检查完成.*检查可用资源/s);
-  const tools = log.locator('details[data-tool-activity]').filter({has: page.locator('summary').filter({hasText: '工具调用 4 次'})}).first();
-  await tools.locator('summary').click();
-  assert.equal(await tools.getAttribute('open'), null);
-  await tools.locator('summary').press('Enter');
-  const calls = log.getByRole('region', {name: 'Main Agent 工具活动'}).getByRole('button', {name: /read/});
-  await calls.last().waitFor();
-  assert.equal(await calls.count(), 2);
-  assert.equal(await tools.getByLabel('执行耗时 350 ms').count(), 4);
-  assert.ok(await tools.locator('[role="region"], [role="region"] > div').evaluateAll(rows =>
-    rows.every(row => getComputedStyle(row).borderBlockWidth === '0px')));
-  await toggles.first().press('Enter');
-  await log.getByText('确认检查结果', {exact: true}).waitFor();
-  assert.ok(await calls.first().isVisible());
+  assert.equal(await calls.nth(1).getAttribute('aria-expanded'), 'true');
+  assert.equal(await calls.count(), 7);
+  await calls.nth(1).press('Enter');
+  assert.doesNotMatch(await log.innerText(), /sample\.json/);
+  assert.equal(await calls.locator('[aria-label="执行耗时 350 ms"]').count(), 7);
+  assert.ok(await calls.evaluateAll(rows => rows.every(row => getComputedStyle(row).borderBlockWidth === '0px')));
   assert.deepEqual(errors, []);
 });
 
@@ -926,7 +920,7 @@ test('toggling reasoning preserves the leading tool, live call and open details 
     call(5, 'edit', 'platform', 'failed'), step(6), call(7, 'terminal', 'platform', 'running'),
   ]});
   const log = page.getByRole('log', {name:'Main Agent 消息记录'});
-  const groups = log.locator('[data-tool-activity]');
+  const groups = log.locator('[data-main-tools]');
   const platform = log.locator('[data-platform-inline]');
   const header = platform.locator(':scope > summary');
   await header.waitFor();
@@ -935,7 +929,8 @@ test('toggling reasoning preserves the leading tool, live call and open details 
   assert.equal(await header.locator('svg').count(), 2); // timer and disclosure only
   assert.equal(await header.locator('.platform-agent-name').evaluate(el => el.previousElementSibling === null), true);
   assert.equal(await groups.count(), 1);
-  assert.match(await groups.first().innerText(), /工具调用 1 次.*读取文件/s);
+  assert.match(await groups.first().innerText(), /读取文件/);
+  assert.equal(await groups.first().getByLabel('执行耗时 —').count(), 1);
   assert.doesNotMatch(await groups.first().innerText(), /安排平台执行|耗时/);
   assert.equal(await platform.getByRole('button', {name:/terminal/}).isVisible(), false);
   await header.click();

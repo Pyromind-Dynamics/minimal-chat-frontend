@@ -360,23 +360,23 @@ test('Main Agent keeps current tools below sent progress and archives them after
     const html = render(initialSnapshot);
     const main = html.match(/<section aria-label="Main Agent 消息"[\s\S]*?<\/section>/)?.[0];
     assert.ok(main);
-    assert.match(main, /PUBLIC_PROGRESS_FIRST.*调用工具 1 次.*PUBLIC_PROGRESS_SECOND.*PUBLIC_PROGRESS_THIRD.*正在运行命令…/);
+    assert.match(main, /PUBLIC_PROGRESS_FIRST.*read_file.*PUBLIC_PROGRESS_SECOND.*PUBLIC_PROGRESS_THIRD.*运行命令.*执行中/);
     assert.equal(main.match(/data-tool-running-indicator/g)?.length, 1);
     const header = (markup: string) => markup.match(/<header class="main-agent-header">(.*?)<\/header>/s)?.[1] ?? '';
     assert.match(header(main), /Main Agent.*暂停 Agent/);
     assert.doesNotMatch(header(main), /正在运行命令|正在调用工具|正在执行项目|execution-badge/);
-    const toolGroups = main.match(/<details\b[^>]*>.*?<\/details>/g) ?? [];
-    assert.equal(toolGroups.length, 2);
-    for (const group of toolGroups) assert.doesNotMatch(group, /<details[^>]*\bopen\b/);
+    assert.doesNotMatch(main, /data-tool-activity/);
+    assert.equal(main.match(/data-main-tools/g)?.length, 2);
+    assert.equal(main.match(/aria-label="执行耗时 —"/g)?.length, 2);
     assert.doesNotMatch(main, /工具返回|RUNNING_COMMAND|READ_COMMAND|RUNNING_LINE_[12]|READ_LINE_[12]/);
     assert.doesNotMatch(html, /PRIVATE_MODEL_REASONING|ID #|Studio 任务 #|工具执行日志/);
     assert.match(html, /调试与发布/);
 
     const calling = render({...initialSnapshot, timeline: [operation('record_plan_task', 'running', 1)]});
     assert.doesNotMatch(header(calling), /正在调用工具|execution-badge/);
-    assert.match(calling, /data-tool-running-indicator.*正在记录计划任务…/);
+    assert.match(calling, /data-tool-running-indicator.*记录计划任务.*执行中/);
     const unknown = render({...initialSnapshot, timeline: [operation('unrecognized_action', 'running', 1)]});
-    assert.match(unknown, /data-tool-running-indicator.*正在调用工具…/);
+    assert.match(unknown, /data-tool-running-indicator.*调用工具.*执行中/);
 
     const beforeTools = render({...initialSnapshot, timeline: []});
     assert.match(beforeTools, /role="status" aria-label="Main Agent 实时工具活动"[^>]*>.*data-tool-running-indicator.*title="正在执行项目…"/);
@@ -397,18 +397,18 @@ test('Main Agent keeps current tools below sent progress and archives them after
     assert.match(separate, /已暂停.*继续执行.*ID #3821.*运行中.*ID #3822.*排队中/);
     assert.match(separate, /ID #old.*失败/);
     assert.doesNotMatch(separate, /#hidden|data-tool-running-indicator/);
-    assert.match(render({...initialSnapshot, external_tasks: [workflow]}), /ID #3821.*运行中.*data-tool-running-indicator.*正在运行命令/);
+    assert.match(render({...initialSnapshot, external_tasks: [workflow]}), /ID #3821.*运行中.*data-tool-running-indicator.*运行命令/);
     for (const [status, label] of [['succeeded', '已完成'], ['failed', '失败']]) {
       const result = render({...initialSnapshot, external_tasks: [{...workflow, status}]});
-      assert.match(result, new RegExp('工作流.*ID #3821.*' + label + '.*正在运行命令'));
+      assert.match(result, new RegExp('工作流.*ID #3821.*' + label + '.*运行命令'));
     }
     const failed = {...workflow, status: 'failed', error_summary: '训练资源不足'};
     assert.match(render({...platformWait, external_tasks: [failed]}), /ID #3821.*失败.*训练资源不足/);
     const submitted = render({...platformWait, external_tasks: [workflow], timeline: [
       {...operation('submit_workflow', 'completed', 4), started_at: '2026-12-29T02:00:00Z', completed_at: '2026-12-29T02:00:02Z'},
     ]});
-    assert.match(submitted, /提交工作流 1 次.*workflow-status/);
-    // Neither clock is shown on Main Agent, even if timing data is available.
+    assert.match(submitted, /提交工作流.*执行耗时 2 s.*workflow-status/);
+    // Only the individual tool duration is shown, never the turn duration.
     const timed = {
       ...platformWait, status: 'idle', active_run_id: null,
       run_timings: {'main-run': {started_at: '2026-12-29T01:59:55Z', completed_at: '2026-12-29T02:00:05Z'}},
@@ -420,7 +420,8 @@ test('Main Agent keeps current tools below sent progress and archives them after
           completed_at: '2026-12-29T02:00:02Z', details: name === 'terminal' ? null : {task_id: '3821'}}],
       });
       assert.match(complete, /workflow-status.*ID #3821.*已完成/);
-      assert.doesNotMatch(complete, /本轮耗时|工具总耗时|执行耗时|data-tool-running-indicator/);
+      assert.match(complete, /执行耗时 2 s/);
+      assert.doesNotMatch(complete, /本轮耗时|工具总耗时|data-tool-running-indicator/);
     }
     const card = submitted.match(/class="workflow-status"[^>]*>(.*?)<\/article>/s)?.[1];
     assert.ok(card);
@@ -436,14 +437,14 @@ test('Main Agent keeps current tools below sent progress and archives them after
     const settledTools = initialSnapshot.timeline.map(item => item.item_id === 'terminal' ? {...item, status: 'failed'} : item);
     const streaming = render({...initialSnapshot, timeline: settledTools.map(item =>
       item.item_id === 'progress-third' ? {...item, status: 'streaming'} : item)});
-    assert.match(streaming, /PUBLIC_PROGRESS_THIRD.*data-tool-running-indicator.*正在执行项目… · 工具调用失败 1 次/);
+    assert.match(streaming, /PUBLIC_PROGRESS_THIRD.*运行命令.*失败.*data-tool-running-indicator.*正在执行项目…/);
     assert.doesNotMatch(streaming, /工具返回|RUNNING_LINE_[12]|READ_LINE_[12]/);
     const finishing = render({...initialSnapshot, timeline: settledTools});
-    assert.match(finishing, /PUBLIC_PROGRESS_SECOND.*工具调用失败 1 次.*PUBLIC_PROGRESS_THIRD.*data-tool-running-indicator/);
+    assert.match(finishing, /PUBLIC_PROGRESS_SECOND.*运行命令.*失败.*PUBLIC_PROGRESS_THIRD.*data-tool-running-indicator/);
     const finished = render({...initialSnapshot, status: 'finished', timeline: settledTools});
     const history = finished.match(/<section aria-label="Main Agent 消息"[\s\S]*?<\/section>/)?.[0];
     assert.ok(history);
-    assert.match(history, /PUBLIC_PROGRESS_SECOND.*工具调用失败 1 次.*PUBLIC_PROGRESS_THIRD/);
+    assert.match(history, /PUBLIC_PROGRESS_SECOND.*运行命令.*失败.*PUBLIC_PROGRESS_THIRD/);
     assert.doesNotMatch(history, /data-tool-running-indicator|正在运行命令/);
   } finally {
     if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);

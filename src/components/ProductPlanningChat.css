@@ -372,6 +372,7 @@
 }
 .platform-body > [data-chat-source] { margin-block: 10px; }
 .platform-body [data-chat-source="agent"] > div { font-size: 14px; }
+[data-main-tools] > div > div > button[aria-expanded],
 .platform-call > div > button { padding-inline: 0; min-height: 35px; padding-block: 6px; }
 .platform-more {
   display: block;

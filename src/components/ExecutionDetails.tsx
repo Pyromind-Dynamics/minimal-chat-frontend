@@ -1,9 +1,9 @@
 import './ExecutionDetails.css';
-import { Fragment, useMemo, useState, type ReactNode } from 'react';
+import { Fragment, useContext, useMemo, useState, type ReactNode } from 'react';
 import { summarizeToolActivity, toolActivityHeading } from '../toolActivityPresentation';
 import type { RequestOptions } from '../api';
 import { getLatestPlan, type ChatEvent } from '../types';
-import { useActivityDisclosure } from './useActivityDisclosure';
+import { MainAgentTimelineContext, useActivityDisclosure } from './useActivityDisclosure';
 import { ChatEventList } from './ChatPanel';
 import { ToolTimingScope } from './ToolDuration';
 import { PlanBlock } from './PlanBlock';
@@ -20,12 +20,31 @@ type ExecutionProps = {
 
 export function ExecutionDetails(props: ExecutionProps) {
   const merged = useActivityDisclosure()?.merged;
+  const mainAgent = useContext(MainAgentTimelineContext);
+  if (mainAgent && props.events.some(event => event.kind === 'ActionEvent')) {
+    return <MainAgentToolRows {...props} />;
+  }
   if (merged && props.events.some(event => event.kind === 'ActionEvent')) {
     const last = merged.findLast(event => event.kind === 'ActionEvent');
     if (!last || !props.events.includes(last)) return null;
     return <ExecutionRow {...props} events={merged} summary={summarizeToolActivity(merged)?.text ?? props.summary} />;
   }
   return <ExecutionRow {...props} />;
+}
+
+// In the main timeline the call itself is the only disclosure.
+function MainAgentToolRows({label, events, options, running, workingText, summary, children}: ExecutionProps) {
+  const plan = getLatestPlan(events);
+  const betweenCalls = running && !toolActivityHeading(events)?.active;
+  return <ToolTimingScope running={Boolean(running)}>
+    <div role="region" aria-label={label} data-main-tools className="min-w-0">
+      <ChatEventList events={events} requestOptions={options} compactTools="main" />
+      {children}
+      {plan && <PlanBlock plan={plan.plan} />}
+    </div>
+    {betweenCalls && <ExecutionRow label={label} summary={summary} workingText={workingText}
+      running events={[]} options={options} />}
+  </ToolTimingScope>;
 }
 
 function ExecutionRow({ label, summary, workingText, running = false, children, events, options }: ExecutionProps) {

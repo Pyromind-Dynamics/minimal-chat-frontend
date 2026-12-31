@@ -10,6 +10,7 @@ type Disclosure = {
 };
 
 export const ActivityContext = createContext<Disclosure | null>(null);
+export const MainAgentTimelineContext = createContext(false);
 export function useActivityDisclosure() {
   return useContext(ActivityContext);
 }

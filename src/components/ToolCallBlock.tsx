@@ -21,7 +21,7 @@ interface ToolCallBlockProps {
   action: ActionEvent;
   observation?: ObservationEvent;
   requestOptions: RequestOptions;
-  compact?: boolean;
+  compact?: boolean | 'main';
 }
 
 function ToolIcon({ name }: { name: string }) {
@@ -78,6 +78,7 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
     .join('\n')
     .trim();
 
+  const main = compact === 'main';
   const summary = compact
     ? getToolPreview(toolName, args, observation?.observation)
     : getSummary(toolName, args);
@@ -89,7 +90,7 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
 
   const title = activityTitle(action, running);
   const terminal = toolName === 'terminal' || toolName === 'bash';
-  const target = toolName.startsWith('handoff_to_') || terminal ? '' : getToolPreview(toolName, args);
+  const target = main || toolName.startsWith('handoff_to_') || terminal ? '' : getToolPreview(toolName, args);
   const state = interruption?.label ?? (cancelled ? '已取消' : isError ? '失败' : running ? '执行中' : '已成功');
   const showDetails = isExpanded || (!compact && running);
   const obsText = !awaitingDetail && (!compact || showDetails)
@@ -124,6 +125,7 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
 
       {compact ? <>
         <button type="button" aria-expanded={isExpanded} title={toolName}
+          data-tool-running-indicator={main && running || undefined}
           onClick={() => { setLoadFailed(false); setIsExpanded(!isExpanded); }}
           className={`flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-slate-50 focus-visible:outline-offset-[-2px] ${isError ? 'bg-orange-50/60 text-orange-800' : running ? 'bg-violet-50/70 text-violet-700' : 'text-slate-700'}`}>
           <ToolIcon name={toolName} />
@@ -141,7 +143,7 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
           </span>
           <svg aria-hidden="true" viewBox="0 0 16 16" className={`size-3.5 shrink-0 text-slate-400 ${isExpanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m6 4 4 4-4 4"/></svg>
         </button>
-        {isError && !isExpanded && <p className="bg-orange-50/60 px-4 pb-2 text-xs leading-5 wrap-anywhere text-orange-800 sm:pl-9">
+        {isError && !main && !isExpanded && <p className="bg-orange-50/60 px-4 pb-2 text-xs leading-5 wrap-anywhere text-orange-800 sm:pl-9">
           {toolName === 'handoff_to_main' && summary?.startsWith('A submitted platform task is pending.')
             ? '交接时工作流仍在运行，等待回调后继续。'
             : summary || (awaitingDetail ? '展开查看失败原因' : '未提供可展示的错误摘要')}

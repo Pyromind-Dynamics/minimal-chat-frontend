@@ -228,7 +228,7 @@ export function ChatEventList({
   rollbackWorkflowDisabled,
   rollingBackWorkflowEventId,
 }: Pick<ChatPanelProps, 'events' | 'requestOptions' | 'onRollbackWorkflow' | 'rollbackWorkflowDisabled'
-  | 'rollingBackWorkflowEventId'> & { compactTools?: boolean }) {
+  | 'rollingBackWorkflowEventId'> & { compactTools?: boolean | 'main' }) {
   const actionIds = new Set(visibleEvents.flatMap(event => event.kind === 'ActionEvent' ? [event.id] : []));
   const observationsByActionId = observationsFor(visibleEvents);
   // Pair actions and observations by id; parallel tool calls are not adjacent.

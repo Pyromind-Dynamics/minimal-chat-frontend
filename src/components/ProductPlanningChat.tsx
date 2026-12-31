@@ -28,6 +28,7 @@ import {
 import { PreparationWelcome } from './PreparationWelcome';
 import { ChatEventList, ChatPanel } from './ChatPanel';
 import { ActivityTimeline } from './MessageBubble';
+import { MainAgentTimelineContext } from './useActivityDisclosure';
 import { EchoMindConversationTimeline } from './EchoMindConversationTimeline';
 import { ExecutionDetails } from './ExecutionDetails';
 import { ContextMeter } from './ContextMeter';
@@ -1200,7 +1201,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                 {managerStatus}
               </header>
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
-                timeline={activityTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
+                timeline={activityTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <MainAgentTimelineContext.Provider value={true}>
                   <ActivityTimeline items={activityTimeline}
                     toolsFor={entry => entry.kind === 'tools' || entry.kind === 'live' ? entry.events : undefined} eventFor={entry =>
                     entry.kind === 'reply' ? entry.message : entry.kind === 'tools' || entry.kind === 'live' ? entry.events[0] : undefined}>
@@ -1236,7 +1237,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                       </p>}
                     </ExecutionDetails>;
                   })}
-                </>}
+                </MainAgentTimelineContext.Provider>}
                 requestOptions={options} status={state.status} conversationId={state.conversationId} />
             </section>
             {archivedExecution.length > 0 && <ChatPanel events={archivedExecution} requestOptions={options}

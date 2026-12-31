@@ -1,6 +1,6 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useContext, useState, type ReactNode } from 'react';
 import { ReasoningGroup } from './ActivityDisclosure';
-import { useActivityDisclosure } from './useActivityDisclosure';
+import { MainAgentTimelineContext, useActivityDisclosure } from './useActivityDisclosure';
 import Markdown, { type ExtraProps } from 'react-markdown';
 import { hasMessageContent, type ChatEvent, type MessageEvent, type UserInputExchange } from '../types';
 import { ContentList } from './ContentList';
@@ -21,11 +21,13 @@ function reasoningText(event: MessageEvent) {
 
 export function MessageBubble({ event }: MessageBubbleProps) {
   const group = useActivityDisclosure();
+  const mainAgent = useContext(MainAgentTimelineContext);
   if (event.user_input_exchange?.length) {
     return <UserInputHistoryCard exchanges={event.user_input_exchange} />;
   }
   const reasoning = reasoningText(event);
   return <>
+    {reasoning && mainAgent && group?.thinking && <ReasoningText text={reasoning} />}
     {reasoning && !group && <ReasoningBlock key={event.id}><ReasoningText text={reasoning} /></ReasoningBlock>}
     {(event.source === 'user' || hasMessageContent(event.llm_message.content)) && <MessageBody event={event} />}
   </>;
@@ -46,6 +48,7 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
   toolsFor?: (item: T) => ChatEvent[] | undefined;
   children: (item: T, index: number) => ReactNode;
 }) {
+  const mainAgent = useContext(MainAgentTimelineContext);
   const output: ReactNode[] = [];
   let group: { first: Step; texts: ReactNode[]; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
   function flush() {
@@ -70,7 +73,9 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
         && reasoningText(next) && !hasMessageContent(next.llm_message.content) && sameExecution(step, next);
       if (text || leading) group = {first: step, texts: [], tools: [], rows: []};
     }
-    if (group) {
+    // Main Agent shares only the reasoning toggle. Keep the text and tool
+    // batches at their original positions, including when details are open.
+    if (group && !mainAgent) {
       if (text && event) group.texts.push(<ReasoningText key={event.id} text={text} />);
       if (tools?.length) group.tools.push(tools);
     }
