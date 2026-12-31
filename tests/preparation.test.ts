@@ -203,6 +203,7 @@ test('preparation card and workspace render the current plan, creation and stage
     const planMessage = createElement(PreparationPlanMessage, props);
     const chat = renderToStaticMarkup(createElement(ChatPanel, {events: [], requestOptions: {}, status: 'idle'}, planMessage));
     assert.match(chat, /workflowPLAN/); assert.match(chat, /确认计划并启动/); assert.match(chat, /确认计划前/);
+    assert.match(chat, /调整步骤与参数.*明确的限制和已审核的配置/);
     assert.doesNotMatch(chat, /准备 Checklist|信息收集进度|查看信息与依据/);
     assert.match(chat, /计划阶段 · 未启动/);
     const baseline = {run_id: 'original', task_id: '3232', status: 'completed' as const,

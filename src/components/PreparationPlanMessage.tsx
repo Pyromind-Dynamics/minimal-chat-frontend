@@ -2,6 +2,8 @@ import type { ConversationSnapshot } from '../types';
 import { baselinePresentation, pendingProjectPlan, preparationPlanStatus, rewardApprovals } from '../preparation';
 import { WorkflowPlanPreview } from './WorkflowPlanPreview';
 
+const executionScope = '执行时可根据数据和运行结果调整步骤与参数，仍须遵守你明确的限制和已审核的配置。';
+
 const planStatus = {
   input: ['等待补充信息', '请先处理待确认事项。'],
   paused: ['已暂停', '继续执行后即可核对计划。'],
@@ -30,7 +32,7 @@ export function PreparationPlanMessage({snapshot, busy, onCreate, onReview}: {
       <h2 className="font-semibold">workflowPLAN · 本轮待确认</h2>
       {pending.map(item => <p key={item.extension_version} className="mt-2 text-sm">{item.reason}</p>)}
       <WorkflowPlanPreview plan={plan} catalog={view?.policy.workflow_nodes} />
-      <p className="mt-3 text-xs text-slate-500">确认后执行本次新增或修订的任务。</p>
+      <p className="mt-3 text-xs text-slate-500">确认后执行本次新增或修订的任务。{executionScope}</p>
       <button type="button" disabled={busy || snapshot.status === 'running'} onClick={onCreate}
         className="mt-3 rounded-lg bg-violet-700 px-4 py-2 text-sm text-white disabled:opacity-50">
         {snapshot.status === 'running' ? '正在准备计划…' : busy ? '正在确认…' : '确认本轮计划并启动'}
@@ -53,7 +55,7 @@ export function PreparationPlanMessage({snapshot, busy, onCreate, onReview}: {
     : planStatus[status];
   return <section aria-label="工作流计划草稿" tabIndex={-1} className="my-4 rounded-xl border border-violet-200 bg-white p-4 shadow-sm">
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{revised ? '本轮剩余计划' : proposal ? '下一轮计划' : 'workflowPLAN'}</h2><span className="rounded-full bg-violet-50 px-3 py-1 text-xs text-violet-700">{label}</span></div>
-    <p className="mt-2 text-xs text-slate-500">确认计划前，你可以在对话中调整阶段、任务和执行范围。</p>
+    <p className="mt-2 text-xs leading-5 text-slate-500">确认计划前，你可以在对话中调整本轮目标和执行范围。{executionScope}</p>
     {proposal && <div className="mt-2 space-y-1 break-all text-xs leading-5 text-slate-700">
       {reward.active && <p>当前生效的 Reward <code>{reward.active}</code></p>}
       {reward.pending && <p>已批准待切换的 Reward <code>{reward.pending}</code></p>}

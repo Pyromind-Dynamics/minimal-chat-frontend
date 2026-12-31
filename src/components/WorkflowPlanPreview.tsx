@@ -82,7 +82,7 @@ export function WorkflowPlanPreview({ plan, entryTaskId, catalog, previousReader
         {(task.completion_conditions ?? []).map((condition, index) => <p key={index}>完成条件：{condition.description}</p>)}
       </div>
     </details>)}
-    {!!plan.constraints?.length && <details className="mt-3 text-xs text-slate-600"><summary>执行约束</summary><ul className="mt-2 list-inside list-disc space-y-1">{plan.constraints.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
+    {!!plan.constraints?.length && <details className="mt-3 text-xs text-slate-600"><summary>计划中的限制与建议</summary><ul className="mt-2 list-inside list-disc space-y-1">{plan.constraints.map((item, index) => <li key={index}>{item}</li>)}</ul></details>}
     </details>
   </div>;
 }
