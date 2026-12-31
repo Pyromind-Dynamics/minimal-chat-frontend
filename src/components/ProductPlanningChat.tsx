@@ -875,9 +875,23 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const conversationWorking = canShowLiveActivity && state.status === 'running';
   const { history: projectTimeline, live: liveProjectTools } = useMemo(() =>
     mainAgentToolbars(projectEntries, state.snapshot, state.status), [projectEntries, state.snapshot, state.status]);
+  // A run can have several public updates and many private steps. Put its
+  // elapsed time on the final toolbar only, including while it is live.
+  const lastToolbar = useMemo(() => {
+    const byRun = new Map<string, string>();
+    for (const entry of projectTimeline) {
+      if (entry.kind !== 'tools') continue;
+      const hasWork = entry.events.some(e => e.kind === 'ActionEvent' && !e.tool_call.name.startsWith('handoff_to_'));
+      if (hasWork || !byRun.has(entry.run)) byRun.set(entry.run, entry.id);
+    }
+    return byRun;
+  }, [projectTimeline]);
   const projectWorkingText = conversationWorking ? '正在执行项目…' : undefined;
   const timing = useMemo(() => turnClock(state.snapshot), [state.snapshot]);
   const liveProjectActivity = liveToolActivity(summarizeToolActivity(liveProjectTools), projectWorkingText);
+  const activityTimeline = liveProjectActivity && liveProjectTools.length
+    ? [...projectTimeline, { kind: 'live' as const, events: liveProjectTools, activity: liveProjectActivity }]
+    : projectTimeline;
 
   const archivedExecution = useMemo(() => {
     if (!isProject || !state.snapshot?.capabilities.read_only) return [];
@@ -1196,8 +1210,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
               </header>
               <ChatPanel autoScroll="follow" logLabel="Main Agent 消息记录" events={mainAgentHistory}
                 timeline={projectTimeline.length === 0 && !liveProjectActivity && activeSubagents.size === 0 ? <p className="text-sm text-slate-500">暂无消息</p> : <>
-                  <ActivityTimeline items={projectTimeline} eventFor={entry =>
-                    entry.kind === 'reply' ? entry.message : entry.kind === 'tools' ? entry.events[0] : undefined}>
+                  <ActivityTimeline items={activityTimeline}
+                    toolsFor={entry => entry.kind === 'tools' || entry.kind === 'live' ? entry.events : undefined} eventFor={entry =>
+                    entry.kind === 'reply' ? entry.message : entry.kind === 'tools' || entry.kind === 'live' ? entry.events[0] : undefined}>
                     {entry => {
                       if (entry.kind === 'workflow') return <WorkflowStatus
                         key={`workflow:${entry.task.task_id}`} task={entry.task} />;
@@ -1206,15 +1221,20 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
                         options={options} onOpenConfirmation={() => openConfirmation()} />;
                       if (entry.kind === 'reply') return <ChatEventList key={`message:${entry.message.id}`}
                         events={[entry.message]} requestOptions={options} />;
+                      if (entry.kind === 'live') return <ExecutionDetails key="live" label="Main Agent 实时工具活动"
+                        summary={entry.activity.text} workingText={projectWorkingText} running={entry.activity.running}
+                        timing={timing(entry.events, snapshot?.active_run_id, true) ?? undefined} events={entry.events} options={options} />;
                       const activity = summarizeToolActivity(entry.events);
+                      const showTime = lastToolbar.get(entry.run) === entry.id
+                        && !(liveProjectActivity && entry.run === snapshot?.active_run_id);
                       return <ExecutionDetails key={`tools:${entry.id}`} label="Main Agent 工具活动"
-                        timing={timing(entry.events, entry.run) ?? undefined} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
+                        timing={showTime ? timing(entry.events, entry.run) ?? undefined : undefined} summary={activity?.text ?? '工具活动'} events={entry.events} options={options} />;
                     }}
                   </ActivityTimeline>
-                  {liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
+                  {!liveProjectTools.length && liveProjectActivity && <ExecutionDetails label="Main Agent 实时工具活动"
                     summary={liveProjectActivity.text} workingText={projectWorkingText} running={liveProjectActivity.running}
                     timing={timing(liveProjectTools, snapshot?.active_run_id, true) ?? undefined} events={liveProjectTools} options={options} />}
-                  <PlatformProgress snapshot={snapshot} />
+                  <PlatformProgress options={options} snapshot={snapshot} />
                   {Array.from(activeSubagents.values()).map(agent => {
                     const role = subagentRoles[agent.role] ?? agent.role;
                     const tool = agent.tool ? subagentTools[agent.tool] ?? agent.tool : undefined;
@@ -1273,7 +1293,7 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
             isRespondingToConfirmation={respondingPermission} onRespondToUserInput={respondToInput} readHtml={readHtml} readInputMedia={readInputMedia}
             onRespondToConfirmation={state.snapshot.pending_permissions[0] ? accept => { void respondToPermission(accept); } : undefined}
             contentKey={state.snapshot.preparation?.revision}>
-            <PlatformProgress snapshot={state.snapshot} />
+            <PlatformProgress options={options} snapshot={state.snapshot} />
             {state.snapshot.preparation?.baseline && <BaselineSummary
               run={state.snapshot.preparation.baseline} evidence={state.snapshot.preparation.route_evidence}
               report={<BaselineReport run={state.snapshot.preparation.baseline} conversationId={state.snapshot.conversation_id}

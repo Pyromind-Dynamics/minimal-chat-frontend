@@ -8,7 +8,7 @@ import { ProgressBlock } from './ProgressBlock';
 import { SampleRecordsBlock } from './SampleRecordsBlock';
 import { toolInterval } from '../toolDuration';
 import { ToolDuration } from './ToolDuration';
-import { parseToolArgs } from '../toolActivityPresentation';
+import { activityTitle, parseToolArgs } from '../toolActivityPresentation';
 import {
   getObservationDisplayText,
   getObservationContent,
@@ -22,6 +22,17 @@ interface ToolCallBlockProps {
   observation?: ObservationEvent;
   requestOptions: RequestOptions;
   compact?: boolean;
+}
+
+function ToolIcon({ name }: { name: string }) {
+  const path = name === 'terminal' || name === 'bash' ? 'M3 4H21V20H3Z M7 9L10 12 7 15 M13 15H17'
+    : name.startsWith('handoff_to_') ? 'M4 7H20L16 3 M20 17H4L8 21'
+    : name === 'write' || name === 'edit' ? 'M12 5H5Q3 5 3 7V19Q3 21 5 21H17Q19 21 19 19V13 M10 14L11 10 19 2 22 5 14 13Z'
+    : ['grep', 'search', 'find', 'glob'].includes(name) ? 'M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10 M15 15L21 21'
+    : name === 'read' ? 'M5 3H14L19 8V21H5Z M9 12H15 M9 16H14'
+    : 'M3 4H21V20H3Z M7 16V13 M12 16V8 M17 16V11';
+  return <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+    strokeLinecap="round" strokeLinejoin="round" className="size-4 shrink-0 text-slate-500"><path d={path}/></svg>;
 }
 
 export function ToolCallBlock({ action, observation: summaryObservation, requestOptions, compact = false }: ToolCallBlockProps) {
@@ -76,6 +87,10 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
     ? getToolErrorPresentation(observation.observation)
     : null;
 
+  const title = activityTitle(action, running);
+  const terminal = toolName === 'terminal' || toolName === 'bash';
+  const target = toolName.startsWith('handoff_to_') || terminal ? '' : getToolPreview(toolName, args);
+  const state = interruption?.label ?? (cancelled ? '已取消' : isError ? '失败' : running ? '执行中' : '已成功');
   const showDetails = isExpanded || (!compact && running);
   const obsText = !awaitingDetail && (!compact || showDetails)
     ? interruption?.message ?? (observation ? getObservationDisplayText(observation.observation) : null)
@@ -100,32 +115,49 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
   </>;
 
   return (
-    <div className={`border-l-2 ${compact ? 'mb-1 w-full min-w-0 pl-2' : 'mb-3 ml-2 pl-3'} ${interruption ? 'border-gray-300' : isError ? 'border-red-400' : 'border-amber-300'}`}>
-      {thought && (!compact || showDetails) && (
+    <div className={compact ? 'w-full min-w-0' : `border-l-2 mb-3 ml-2 pl-3 ${interruption ? 'border-gray-300' : isError ? 'border-red-400' : 'border-amber-300'}`}>
+      {thought && !compact && (
         <p className="mb-2 whitespace-pre-wrap text-xs leading-5 text-purple-700">
           {thought}
         </p>
       )}
 
-      <button
-        type="button"
-        aria-expanded={showDetails}
-        onClick={() => { setLoadFailed(false); setIsExpanded(!isExpanded); }}
-        className={`flex cursor-pointer items-center gap-2 text-xs text-gray-600 hover:text-gray-900 ${compact ? 'w-full min-w-0 py-1 text-left' : ''}`}
-      >
-        <span className={`rounded px-1.5 py-0.5 font-mono ${compact ? 'max-w-[50%] truncate' : ''} ${interruption ? 'bg-gray-100 text-gray-600' : isError ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-800'}`}>
-          {toolName}
-        </span>
-        {(interruption || cancelled || running || isError) && (
-          <span className={`shrink-0 rounded px-1.5 py-0.5 font-medium ${interruption || cancelled ? 'bg-gray-100 text-gray-600' : isError ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}`}>
-            {interruption?.label ?? (cancelled ? '已取消' : running ? '执行中' : '失败')}
+      {compact ? <>
+        <button type="button" aria-expanded={isExpanded} title={toolName}
+          onClick={() => { setLoadFailed(false); setIsExpanded(!isExpanded); }}
+          className={`flex min-h-10 w-full min-w-0 cursor-pointer items-center gap-2 px-3 py-2 text-left text-[13px] hover:bg-slate-50 focus-visible:outline-offset-[-2px] ${isError ? 'bg-orange-50/60 text-orange-800' : running ? 'bg-violet-50/70 text-violet-700' : 'text-slate-700'}`}>
+          <ToolIcon name={toolName} />
+          <span className="max-w-[55%] shrink-0 truncate font-medium" title={title}>{title}</span>
+          {title !== toolName && <span className="sr-only">{toolName}</span>}
+          {target && <span className="min-w-0 truncate text-xs text-slate-500" title={target}>{target}</span>}
+          <ToolDuration intervals={[toolInterval(action.timestamp, observation)]} />
+          <span className={state === '已成功' ? 'sr-only' : 'shrink-0 text-xs'}>{state}</span>
+          {state === '已成功' && <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4 shrink-0 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="m4 10 4 4 8-9"/></svg>}
+          <svg aria-hidden="true" viewBox="0 0 16 16" className={`size-3.5 shrink-0 text-slate-400 ${isExpanded ? 'rotate-90' : ''}`} fill="none" stroke="currentColor" strokeWidth="1.5"><path d="m6 4 4 4-4 4"/></svg>
+        </button>
+        {isError && !isExpanded && <p className="bg-orange-50/60 px-4 pb-2 text-xs leading-5 wrap-anywhere text-orange-800 sm:pl-9">
+          {summary || (awaitingDetail ? '展开查看失败原因' : '未提供可展示的错误摘要')}
+        </p>}
+      </> : (
+        <button
+          type="button"
+          aria-expanded={showDetails}
+          onClick={() => { setLoadFailed(false); setIsExpanded(!isExpanded); }}
+          className="flex cursor-pointer items-center gap-2 text-xs text-gray-600 hover:text-gray-900"
+        >
+          <span className={`rounded px-1.5 py-0.5 font-mono ${interruption ? 'bg-gray-100 text-gray-600' : isError ? 'bg-red-50 text-red-800' : 'bg-amber-50 text-amber-800'}`}>
+            {toolName}
           </span>
-        )}
-        {summary && <span className={compact ? 'min-w-0 flex-1 truncate text-slate-500' : 'text-gray-500'}
-          title={compact ? summary : undefined}>{summary}</span>}
-        <ToolDuration intervals={[toolInterval(action.timestamp, observation)]} />
-        <span aria-hidden="true" className="shrink-0 text-gray-400">{showDetails ? '▼' : '▶'}</span>
-      </button>
+          {(interruption || cancelled || running || isError) && (
+            <span className={`shrink-0 rounded px-1.5 py-0.5 font-medium ${interruption || cancelled ? 'bg-gray-100 text-gray-600' : isError ? 'bg-red-50 text-red-700' : 'bg-blue-50 text-blue-700'}`}>
+              {interruption?.label ?? (cancelled ? '已取消' : running ? '执行中' : '失败')}
+            </span>
+          )}
+          {summary && <span className="text-gray-500">{summary}</span>}
+          <ToolDuration intervals={[toolInterval(action.timestamp, observation)]} />
+          <span aria-hidden="true" className="shrink-0 text-gray-400">{showDetails ? '▼' : '▶'}</span>
+        </button>
+      )}
 
       {(!compact || isExpanded) && <>
         {typeof progress?.validation_case === 'string' && <p className="mt-1 break-all text-xs text-gray-600">验证案例：{progress.validation_case}{typeof progress.candidate_version === 'string' ? ` · 候选版本 ${progress.candidate_version}` : ''}</p>}
@@ -133,12 +165,17 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
         {node && <p className="mt-1 break-all text-xs text-gray-600">当前节点：{node}{verdict ? ` · 验收：${verdict}` : ''}</p>}
       </>}
       {showDetails && (
-        <div className={`mt-2 min-w-0 space-y-2 ${compact ? 'max-h-[min(10rem,30dvh)] overflow-auto' : ''}`}
+        <div className={`mt-2 min-w-0 space-y-2 ${compact ? 'max-h-[min(15rem,32dvh)] overflow-auto px-3 pb-3' : ''}`}
           tabIndex={compact ? 0 : undefined} role={compact ? 'region' : undefined}
           aria-label={compact ? '工具参数与输出' : undefined}>
+          {compact && <div className="flex items-center gap-2 text-xs font-medium text-slate-600">
+            调用参数 <code className="break-all font-normal text-violet-700">{toolName}</code>
+          </div>}
           <pre className="text-xs bg-gray-50 rounded p-2 overflow-x-auto text-gray-700">
             {JSON.stringify(args, null, 2)}
           </pre>
+          {compact && <div className="text-xs font-medium text-slate-600">{isError ? '失败原因' : '执行结果'}</div>}
+          {compact && running && !awaitingDetail && <p className="text-xs text-slate-500">等待工具返回…</p>}
           {awaitingDetail && <p role="status" className="text-xs text-gray-600">
             {loadFailed ? '工具详情读取失败，请收起后重新展开。' : '正在读取工具详情…'}
           </p>}

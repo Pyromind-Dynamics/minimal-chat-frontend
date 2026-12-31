@@ -59,6 +59,7 @@ export interface MessageEvent {
 
 // Tool call (action) from the agent
 export interface ActionEvent {
+  agent_role?: TimelineOperation['agent_role'];
   deferredOutputConversationId?: string;
   run_id?: string | null;
   kind: 'ActionEvent';

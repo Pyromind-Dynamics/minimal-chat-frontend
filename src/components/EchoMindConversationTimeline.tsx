@@ -47,7 +47,7 @@ export function EchoMindConversationTimeline({
       const active = turn === activeTurn;
       const latest = active || turn.progress.length || turn.needsConfirmation
         ? turn.messages.at(-1) : turn.messages.findLast(message => groups.has(message));
-      return <ActivityTimeline key={entry.id} items={entry.messages} eventFor={message => message}>
+      return <ActivityTimeline key={entry.id} items={entry.messages} toolsFor={message => groups.get(message)} eventFor={message => message}>
         {(message, index) => {
           const tools = groups.get(message);
           return <Fragment key={'id' in message && message.id || `${entry.id}:${index}`}>

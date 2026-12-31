@@ -200,6 +200,7 @@ export function operationCard(item: TimelineOperation, history: TimelineOperatio
 export function toAction(item: TimelineOperation): ActionEvent {
   return {
     kind: 'ActionEvent',
+    ...(item.agent_role && { agent_role: item.agent_role }),
     id: item.item_id,
     category: item.category,
     run_id: item.run_id,

@@ -165,7 +165,10 @@ export function mainAgentProjectEntries(
       }
       const run = action.run_id ?? action.task_id ?? action.turn_id ?? action.id;
       let group = entries.at(-1);
-      if (group?.kind !== 'tools' || group.run !== run) {
+      const prior = group?.kind === 'tools' && group.events.findLast(e => e.kind === 'ActionEvent');
+      if (group?.kind !== 'tools' || group.run !== run || (prior && (
+        prior.agent_role !== action.agent_role || prior.turn_id !== action.turn_id || prior.task_id !== action.task_id
+        || prior.tool_call.name.startsWith('handoff_to_')))) {
         group = { kind: 'tools', id: action.id, run, events: [] };
         entries.push(group);
       }

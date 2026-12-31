@@ -119,3 +119,13 @@ test('abort text alone and other tool failures are not treated as cancelled inpu
     is_error: true, user_input: { status: 'cancelled' },
   }), null);
 });
+
+test('failed terminal rows prefer the last safe exception over earlier metrics', () => {
+  const content = [
+    '{"reward": 0}', 'Traceback (most recent call last):', 'ValueError: earlier error',
+    'TypeError: Object of type Stub is not JSON serializable',
+    'RuntimeError: token=hidden', 'Command exited with code 1',
+  ].join('\n');
+  assert.equal(getToolResponsePreview('terminal', { is_error: true, content }),
+    'TypeError: Object of type Stub is not JSON serializable');
+});

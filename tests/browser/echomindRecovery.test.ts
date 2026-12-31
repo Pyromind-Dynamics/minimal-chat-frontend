@@ -422,7 +422,8 @@ test('preparation shows each activity below the update that introduced it', asyn
   assert.equal(await log.locator('[data-tool-running-indicator], details[open]').count(), 0);
   assert.match(await log.innerText(), /核对样本来源.*检查完成/s);
   await log.getByText('核对图片和标签', { exact: true }).click();
-  await log.locator('details[open]').getByText('运行命令 2 次', { exact: true }).waitFor();
+  assert.match(await log.locator('details[open] > summary').innerText(), /工具调用\s*2 次.*全部成功/s);
+  assert.doesNotMatch(await log.innerText(), /运行命令 2 次|audit\.py/);
   const calls = log.getByRole('button', { name: /terminal/ });
   await calls.last().waitFor();
   assert.equal(await calls.count(), 2);
@@ -505,6 +506,9 @@ test('reasoning streams in place and stays collapsed when the answer arrives', a
   const block = log.locator('details[data-message-reasoning]');
   const toggle = block.locator('summary');
   await send(2, 'message.delta', { reasoning_delta: first, text: '' });
+  await toggle.waitFor();
+  assert.equal(await block.getAttribute('open'), null);
+  await toggle.click();
   await block.getByText('片段一', { exact: true }).waitFor();
   assert.equal(await toggle.innerText(), '思考');
   await toggle.click();
@@ -521,6 +525,9 @@ test('reasoning streams in place and stays collapsed when the answer arrives', a
   assert.match(await log.innerText(), /问题.*思考.*片段一\s+片段二.*普通段落一.*普通段落二.*正文/s);
   replay = true;
   await page.reload();
+  await toggle.waitFor();
+  assert.equal(await block.getAttribute('open'), null);
+  await toggle.press('Enter');
   await last.waitFor();
   assert.equal(await toggle.innerText(), '思考');
   assert.doesNotMatch(await block.innerText(), /思考摘要|\*\*/);
@@ -638,7 +645,7 @@ test('platform progress coexists with the original workflow receipt and survives
     if (reload) await page.reload();
     const card = page.locator('details').filter({has: page.locator('summary').filter({hasText:'Platform Agent'})});
     await card.locator('summary').waitFor();
-    assert.match(await card.locator('summary').innerText(), /等待工作流.*工具调用 1 次.*失败 0 次/s);
+    assert.match(await card.locator('summary').innerText(), /等待工作流.*工具调用 1 次.*全部成功/s);
     const receipt = page.locator('.workflow-status');
     await receipt.getByText('运行中').waitFor();
     assert.match(await receipt.innerText(), /评测工作流.*ID #123/s);
@@ -658,5 +665,106 @@ test('platform progress coexists with the original workflow receipt and survives
   assert.equal(await summary.locator('..').getAttribute('open'), null);
   await summary.click();
   await summary.locator('..').getByText('读取文件').waitFor({timeout: 3000});
+  assert.deepEqual(writes, []);
+});
+
+test('thinking starts folded, keeps manual choices through Platform handoff and resets on replay', async t => {
+  const { page, open, writes } = await setup(t);
+  const turn = { run_id: 'training', turn_id: 'training', status: 'completed' };
+  const tool = (seq: number, name: string, args: Record<string, string> = {}) => ({
+    ...turn, kind: 'operation', item_id: 'call' + seq, name, category: 'tool', started_seq: seq, completed_seq: seq + 1,
+    arguments: args, thought: [], output: [], agent_role: name === 'handoff_to_platform' ? 'main' : 'platform',
+  });
+  let returned = false;
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: returned ? 10 : 8,
+    status: returned ? 'idle' : 'running', active_run_id: returned ? null : 'training',
+    timeline: [
+      { ...turn, kind: 'message', item_id: 'user', role: 'user', started_seq: 1, content: [{ type: 'text', text: '核对结果' }] },
+      tool(2, 'handoff_to_platform'),
+      { ...turn, kind: 'message', item_id: 'review', role: 'assistant', started_seq: 4, content: [], reasoning: '核对计划与评测结果。' },
+      tool(5, 'edit', { path: 'public_data/workflowPLAN.json' }),
+      tool(7, 'terminal', { activity_title: '校验计划记录 JSON 完整性', command: 'python3 -c "import json"' }),
+      ...(returned ? [tool(9, 'handoff_to_main')] : []),
+    ],
+  } }));
+  await open('available');
+  const thinking = page.locator('[data-message-reasoning]');
+  const platform = page.locator('summary').filter({hasText: 'Platform Agent'});
+  await platform.waitFor();
+  assert.equal(await thinking.getAttribute('open'), null);
+  assert.equal(await thinking.getByText('核对计划与评测结果。').isVisible(), false);
+  await thinking.locator('summary').click();
+  await thinking.getByText('核对计划与评测结果。').waitFor();
+  const tools = page.locator('[data-tool-activity]').filter({ hasText: '工具调用' });
+  const control = tools.locator('summary');
+  assert.equal(await tools.getByRole('button').count(), 2);
+  assert.notEqual(await platform.locator('..').getAttribute('open'), null);
+  await control.click();
+  assert.equal(await tools.getAttribute('open'), null);
+  assert.ok(await thinking.getByText('核对计划与评测结果。').isVisible());
+  returned = true;
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await platform.filter({hasText: '已回传'}).waitFor();
+  assert.notEqual(await platform.locator('..').getAttribute('open'), null);
+  assert.equal(await tools.getAttribute('open'), null);
+  assert.ok(await thinking.getByText('核对计划与评测结果。').isVisible());
+  await control.press('Enter');
+  const rows = tools.getByRole('button');
+  await rows.nth(2).waitFor();
+  assert.match(await tools.innerText(), /工具调用\s*3 次.*全部成功.*编辑文件.*校验计划记录 JSON 完整性.*交还 Main Agent/s);
+  assert.doesNotMatch(await tools.innerText(), /import json/);
+  await rows.nth(1).click();
+  await tools.getByText(/import json/).waitFor();
+  await page.getByRole('button', { name: '全部收起' }).click();
+  assert.equal(await thinking.getAttribute('open'), null);
+  assert.equal(await tools.getAttribute('open'), null);
+  await page.getByRole('button', { name: '全部展开' }).click();
+  await rows.nth(2).waitFor();
+  await page.reload();
+  await rows.nth(2).waitFor();
+  assert.equal(await thinking.getAttribute('open'), null);
+  assert.equal(await thinking.getByText('核对计划与评测结果。').isVisible(), false);
+  assert.deepEqual(writes, []);
+});
+
+test('Platform history shows per-call timing and loads only the requested tool result', async t => {
+  const { page, open, writes } = await setup(t);
+  const call = (seq: number, name: string, status = 'completed') => ({
+    kind: 'operation', item_id: 'call' + seq, name, agent_role: name === 'handoff_to_platform' ? 'main' : 'platform',
+    started_seq: seq, completed_seq: seq + 1, started_at: new Date(seq * 1000).toISOString(),
+    completed_at: new Date(seq * 1000 + 1200).toISOString(),
+    run_id: 'turn', turn_id: 'turn', category: 'tool', arguments: {}, status, output: [], thought: [],
+  });
+  const failed = { ...call(5, 'terminal', 'failed'), arguments: { activity_title: '检查评测文件', command: 'python audit.py' },
+    output: [{type:'text', text:'未找到评测文件'}] };
+  let reads = 0;
+  await page.route('**/available/operation?*', route => {
+    reads++;
+    assert.equal(new URL(route.request().url()).searchParams.get('operation_id'), 'call5');
+    return route.fulfill({json:{...failed, output:[{type:'text', text:'评测文件未生成，请检查输出目录。'}]}});
+  });
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq: 8, timeline: [call(1, 'handoff_to_platform'),
+      {...call(3, 'edit'), arguments: {path:'public_data/workflowPLAN.json'}}, {...failed, output_deferred: true},
+      call(7, 'handoff_to_main')],
+  } }));
+  await open('available');
+  const card = page.locator('[data-platform-progress]');
+  await card.locator('summary').click();
+  assert.match(await card.innerText(), /Platform Agent.*已回传 Main Agent.*工具调用 2 次.*失败 1 次.*编辑文件.*检查评测文件.*未找到评测文件/s);
+  assert.equal(await card.getByLabel('工具总耗时 2.4 s').count(), 1);
+  assert.equal(await card.getByLabel('执行耗时 1.2 s').count(), 2);
+  await card.getByText('只看失败').click();
+  assert.doesNotMatch(await card.innerText(), /编辑文件|audit\.py/);
+  assert.equal(reads, 0);
+  await card.getByRole('button', {name:/检查评测文件/}).click();
+  await card.getByText('评测文件未生成，请检查输出目录。').waitFor();
+  assert.match(await card.innerText(), /python audit\.py/);
+  assert.equal(reads, 1);
+  await card.getByText('查看全部').click();
+  await card.getByText('编辑文件').waitFor();
+  await card.getByText('收起详情').click();
+  assert.equal(await card.getAttribute('open'), null);
   assert.deepEqual(writes, []);
 });

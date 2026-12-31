@@ -588,8 +588,8 @@ test('tool groups show the union of intervals and show inline previews alongside
     const group = renderToStaticMarkup(createElement(ChatEventList, {
       events, requestOptions: {}, compactTools: true,
     }));
-    assert.match(group, /terminal.*ls -la.*执行耗时 2 s.*validate_workflow_dsl.*失败.*ValueError.*执行耗时 1.4 s/);
-    assert.doesNotMatch(group, /credential-argument|runtime checked/);
+    assert.match(group, /terminal.*运行命令.*执行耗时 2 s.*validate_workflow_dsl.*执行耗时 1.4 s.*失败.*ValueError/);
+    assert.doesNotMatch(group, /credential-argument|runtime checked|ls -la/);
     const { ExecutionDetails } = await server.ssrLoadModule('/src/components/ExecutionDetails.tsx');
     const header = renderToStaticMarkup(createElement(ExecutionDetails, {
       label: '执行详情', summary: '调用工具', events, options: {},

@@ -1,4 +1,6 @@
-import { createContext, memo, useContext, useMemo, useState, type ReactNode } from 'react';
+import { memo, useState, type ReactNode } from 'react';
+import { ReasoningGroup } from './ActivityDisclosure';
+import { useActivityDisclosure } from './useActivityDisclosure';
 import Markdown, { type ExtraProps } from 'react-markdown';
 import { hasMessageContent, type ChatEvent, type MessageEvent, type UserInputExchange } from '../types';
 import { ContentList } from './ContentList';
@@ -28,49 +30,58 @@ export function MessageBubble({ event }: MessageBubbleProps) {
   </>;
 }
 
-const ReasoningVisibility = createContext<{
-  first: string; open: boolean; setOpen: (open: boolean) => void;
-} | null>(null);
-
-function ReasoningGroup({ first, children }: { first: string; children: ReactNode }) {
-  const [open, setOpen] = useState(true);
-  const visibility = useMemo(() => ({ first, open, setOpen }), [first, open]);
-  return <ReasoningVisibility.Provider value={visibility}>{children}</ReasoningVisibility.Provider>;
-}
-
 // Share a disclosure across the assistant's consecutive steps. The tool rows
 // remain siblings of the text, so folding never hides a call or its result.
-export function ActivityTimeline<T>({ items, eventFor, children }: {
+export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
   items: T[];
   eventFor: (item: T) => ChatEvent | undefined;
+  toolsFor?: (item: T) => ChatEvent[] | undefined;
   children: (item: T, index: number) => ReactNode;
 }) {
   const output: ReactNode[] = [];
-  let group: { first: Extract<ChatEvent, { kind: 'MessageEvent' }>; rows: ReactNode[] } | undefined;
+  let group: { first: Extract<ChatEvent, { kind: 'MessageEvent' }>; tools: ChatEvent[][]; rows: ReactNode[] } | undefined;
   function flush() {
     if (!group) return;
-    output.push(<ReasoningGroup key={`thinking:${group.first.id}`} first={group.first.id}>{group.rows}</ReasoningGroup>);
+    output.push(<ReasoningGroup key={`thinking:${group.first.id}`} first={group.first.id} tools={group.tools}>{group.rows}</ReasoningGroup>);
     group = undefined;
   }
   items.forEach((item, index) => {
     const event = eventFor(item);
     const thinking = event?.kind === 'MessageEvent' && reasoningText(event) ? event : undefined;
     const step = event?.kind === 'ActionEvent' ? event : thinking;
-    if (group && (!step || (step.turn_id ?? null) !== (group.first.turn_id ?? null)
+    const reply = event?.kind === 'MessageEvent' && hasMessageContent(event.llm_message.content);
+    if (group && (reply || !step || (step.turn_id ?? null) !== (group.first.turn_id ?? null)
       || (step.task_id ?? null) !== (group.first.task_id ?? null)
       || (step.run_id ?? null) !== (group.first.run_id ?? null))) flush();
-    if (!group && thinking) group = { first: thinking, rows: [] };
+    // A public reply may be followed by a tool before the first reasoning
+    // delta. Include that leading batch, but never reach across a handoff.
+    if (!group && event?.kind === 'ActionEvent' && index + 1 < items.length) {
+      const next = eventFor(items[index + 1]);
+      if (next?.kind === 'MessageEvent' && reasoningText(next) && !hasMessageContent(next.llm_message.content)
+        && next.run_id === event.run_id && next.task_id === event.task_id && next.turn_id === event.turn_id
+        && !toolsFor?.(item)?.some(e => e.kind === 'ActionEvent' && e.tool_call.name.startsWith('handoff_to_'))) {
+        group = { first: next, tools: [], rows: [] };
+      }
+    }
+    if (!group && thinking) group = { first: thinking, tools: [], rows: [] };
+    if (group) {
+      const tools = toolsFor?.(item);
+      if (tools?.length) group.tools.push(tools);
+    }
     (group?.rows ?? output).push(children(item, index));
-    if (event?.kind === 'MessageEvent' && hasMessageContent(event.llm_message.content)) flush();
+    if (reply
+      || group?.tools.at(-1)?.some(e => e.kind === 'ActionEvent' && e.tool_call.name.startsWith('handoff_to_'))) flush();
   });
   flush();
   return output;
 }
 
 const ReasoningBlock = memo(function ReasoningBlock({ id, text }: { id: string; text: string }) {
-  const group = useContext(ReasoningVisibility);
+  const group = useActivityDisclosure();
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = group?.thinking ?? localOpen;
   const literal = ({ node }: ExtraProps) => text.slice(node?.position?.start.offset, node?.position?.end.offset);
-  const body = <div className="ml-2 mb-1 border-l-2 border-slate-200 pl-4 text-[13px] leading-5 text-slate-600 whitespace-pre-wrap wrap-anywhere">
+  const body = <div className="ml-2 mt-1 mb-3 border-l-2 border-violet-200 pl-4 text-sm leading-6 text-slate-600 whitespace-pre-wrap wrap-anywhere">
     <Markdown components={{
       a: literal,
       img: literal,
@@ -79,17 +90,25 @@ const ReasoningBlock = memo(function ReasoningBlock({ id, text }: { id: string; 
       </strong>,
     }}>{text}</Markdown>
   </div>;
-  if (group && group.first !== id) return group.open ? body : null;
+  if (group && group.first !== id) return open ? body : null;
   return (
-    <details data-message-reasoning open={group?.open ?? true} onToggle={event => group?.setOpen(event.currentTarget.open)}
+    <details data-message-reasoning open={open}
       className="group/reasoning mb-1 min-w-0 text-slate-600">
-      <summary className="flex min-h-7 w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 pr-2 text-xs font-medium hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
+      <summary onClick={event => {
+        event.preventDefault();
+        if (group) group.toggleThinking();
+        else setLocalOpen(v => !v);
+      }} className="flex min-h-8 max-w-full w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 pr-2 text-sm font-semibold text-slate-800 hover:text-violet-700 focus-visible:outline-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4 shrink-0 text-violet-600" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+          <path d="M9 18H15 M10 21H14 M9 15C9 12 5.5 12 5.5 8A6.5 6.5 0 1 1 18.5 8C18.5 12 15 12 15 15Z"/>
+        </svg>
         思考
         <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
           strokeLinecap="round" strokeLinejoin="round"
           className="size-3 transition-transform group-open/reasoning:rotate-90 motion-reduce:transition-none">
           <path d="m6 4 4 4-4 4" />
         </svg>
+        {!open && group?.preview && <span className="truncate pl-1 text-xs font-normal text-slate-500">{group.preview}</span>}
       </summary>
       {body}
     </details>

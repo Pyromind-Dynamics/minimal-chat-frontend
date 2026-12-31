@@ -374,7 +374,9 @@ test('Main Agent keeps current tools below sent progress and archives them after
 
     const calling = render({...initialSnapshot, timeline: [operation('record_plan_task', 'running', 1)]});
     assert.doesNotMatch(header(calling), /正在调用工具|execution-badge/);
-    assert.match(calling, /data-tool-running-indicator.*正在调用工具…/);
+    assert.match(calling, /data-tool-running-indicator.*正在记录计划任务…/);
+    const unknown = render({...initialSnapshot, timeline: [operation('unrecognized_action', 'running', 1)]});
+    assert.match(unknown, /data-tool-running-indicator.*正在调用工具…/);
 
     const beforeTools = render({...initialSnapshot, timeline: []});
     assert.match(beforeTools, /role="status" aria-label="Main Agent 实时工具活动"[^>]*>.*data-tool-running-indicator.*title="正在执行项目…"/);

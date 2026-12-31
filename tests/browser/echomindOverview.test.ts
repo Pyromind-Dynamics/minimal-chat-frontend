@@ -5,7 +5,7 @@ import { preview } from 'vite';
 
 async function setupOverview(t: TestContext, {
   withBaseline = false, withInit = withBaseline, needsConfirmation = false, checkpoints = false, provisional = false, selectedModel = '', revisions = false,
-  timeline = [] as unknown[], chatRunning = false,
+  timeline = [] as unknown[], chatRunning = false, activeRun = '',
 } = {}) {
   const browser = await chromium.launch({ channel: 'chrome' });
   const server = await preview({ preview: { host: '127.0.0.1', port: 0 } });
@@ -42,7 +42,8 @@ async function setupOverview(t: TestContext, {
   })) : [];
   const current = history.length + 1;
   const snapshot = {
-    conversation_id: 'c', status: withBaseline ? 'paused' : 'idle', through_seq: Math.max(5, timeline.length), capabilities: {}, timeline,
+    conversation_id: 'c', status: activeRun ? 'running' : withBaseline ? 'paused' : 'idle',
+    active_run_id: activeRun || null, through_seq: Math.max(5, timeline.length), capabilities: {}, timeline,
     experiment_executions: revisions ? history.map(({plan_sequence}) => ({
       project_id: projectId, plan_sequence, stage_id:'data', task_id:'export', role_id:'main', state:'succeeded',
       run_id:'export-' + plan_sequence, plan_attempt:1, task_name:'Export', report_state:'not_started',
@@ -176,16 +177,25 @@ test('Main Agent interleaves calls with reasoning and folds only the text up to 
     message(12, '检查可用资源'), tool(13, 'get_available_gpu'),
   ]});
   const log = page.getByRole('log', {name: 'Main Agent 消息记录'});
-  await log.getByText('查询可用算力', {exact: true}).waitFor();
+  await log.getByRole('button', {name: /查询可用算力/}).waitFor();
   const toggles = log.locator('details[data-message-reasoning] > summary');
   assert.equal(await toggles.count(), 2);
-  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*读取文件\s*×2.*检查工作流.*写入文件.*检查工作流配置.*失败 1 次.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
-  assert.doesNotMatch(await log.innerText(), /sample\.json/);
+  assert.doesNotMatch(await log.innerText(), /核对训练样本|确认检查结果|检查可用资源/);
+  const merged = log.locator('summary').filter({hasText: '工具调用 4 次'});
+  assert.equal(await merged.count(), 1);
+  assert.match(await merged.innerText(), /失败 1 次/);
+  await toggles.first().click();
+  await toggles.last().click();
+  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*读取文件.*读取文件.*检查工作流.*失败 1 次.*写入文件.*检查工作流配置.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
+  assert.match(await log.innerText(), /sample\.json/);
   await toggles.first().click();
   await log.getByText('确认检查结果', {exact: true}).waitFor({state: 'hidden'});
   assert.doesNotMatch(await log.innerText(), /核对训练样本|检查工作流\s*\n|确认检查结果/);
-  assert.match(await log.innerText(), /读取文件.*写入文件.*失败 1 次.*配置检查完成.*检查可用资源/s);
-  await log.getByText('读取文件', {exact: true}).click();
+  assert.match(await log.innerText(), /失败 1 次.*读取文件.*写入文件.*配置检查完成.*检查可用资源/s);
+  const tools = log.locator('details[data-tool-activity]').filter({has: page.locator('summary').filter({hasText: '工具调用'})}).first();
+  await tools.locator('summary').click();
+  assert.equal(await tools.getAttribute('open'), null);
+  await tools.locator('summary').press('Enter');
   const calls = log.getByRole('region', {name: 'Main Agent 工具活动'}).getByRole('button', {name: /read/});
   await calls.last().waitFor();
   assert.equal(await calls.count(), 2);
@@ -860,5 +870,30 @@ test('selection previews share the verified model and keep ordinary raw reports 
   assert.equal(await chosen.count(), 0);
   assert.equal(await dialog.locator('pre').innerText(), JSON.stringify({summary:'旧报告'}, null, 2));
   pending.resolve();
+  assert.deepEqual(errors, []);
+});
+
+test('folded activity joins active calls with their previous steps without crossing a handoff', async t => {
+  const common = {turn_id: 'r', run_id: 'r', status:'completed'};
+  const step = (seq: number) => ({...common, kind:'message', item_id:'m'+seq, role:'assistant',
+    started_seq:seq, reasoning: '检查进展 ' + seq, content:[]});
+  const call = (seq: number, name: string, role: string, status = 'completed') => ({
+    ...common, kind:'operation', item_id:'op'+seq, agent_role:role, category:'tool', name, status,
+    arguments:{}, output:[], thought:[], started_seq:seq,
+  });
+  const {page, errors} = await setupOverview(t, {activeRun:'r', timeline:[
+    step(1), call(2, 'read', 'main'), call(3, 'handoff_to_platform', 'main'),
+    call(5, 'edit', 'platform', 'failed'), step(6), call(7, 'terminal', 'platform', 'running'),
+  ]});
+  const log = page.getByRole('log', {name:'Main Agent 消息记录'});
+  const groups = log.locator('[data-tool-activity]');
+  await groups.nth(1).getByRole('button', {name:/terminal/}).waitFor();
+  assert.equal(await groups.count(), 2);
+  assert.match(await groups.first().innerText(), /工具调用 2 次.*读取文件.*安排平台执行/s);
+  const current = groups.last().locator('summary');
+  assert.match(await current.innerText(), /工具调用 2 次.*正在运行命令.*失败 1 次/s);
+  await current.click();
+  assert.match(await current.innerText(), /正在运行命令.*失败 1 次/s);
+  assert.equal(await groups.last().getByRole('button').count(), 0);
   assert.deepEqual(errors, []);
 });

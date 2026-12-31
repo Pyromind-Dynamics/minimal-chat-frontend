@@ -32,10 +32,11 @@ test('chat panel presentation', async t => {
     assert.match(render([], { source: 'user', delivery_status: 'pending' }), /Sending…/);
   });
 
-  await t.test('reasoning opens without a bubble, timestamp, active links or remote images', () => {
+  await t.test('reasoning starts collapsed without a bubble, timestamp, active links or remote images', () => {
     const reasoning = '示例片段\n![image](/image) [link](/path) <img src="/test">';
     const standalone = render([], { reasoning });
-    assert.match(standalone, /<details[^>]* open=""[^>]*><summary[^>]*>思考<svg/);
+    assert.match(standalone, /<details[^>]*data-message-reasoning[^>]*><summary[^>]*>.*思考.*<\/summary>/);
+    assert.doesNotMatch(standalone, /<details[^>]* open=/);
     assert.match(standalone, /示例片段\n!\[image\]\(\/image\).*&lt;img/);
     assert.doesNotMatch(standalone, /<time|rounded-xl|<img|<a\b/);
     const mixed = render([{ type: 'text', text: '正文示例' }], { reasoning });

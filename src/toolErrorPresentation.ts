@@ -94,6 +94,12 @@ export function getToolResponsePreview(toolName: string, observation: BaseObserv
     .split(/\r?\n/).map(line => line.trim()).filter(line => line
     && line !== LEGACY_TOOL_ERROR_HEADER
     && !isPrivatePreview(line));
+  // A failed command often prints metrics before its traceback. Prefer the
+  // final exception, only after applying the same preview redaction rules.
+  if (observation.is_error && (toolName === 'terminal' || toolName === 'bash')) {
+    const exception = lines.findLast(line => /^(?:[\w.]*Error|[\w.]*Exception):\s/.test(line));
+    if (exception) return boundedPreview(exception);
+  }
   return boundedPreview(lines.slice(0, 2).join(' · '));
 }
 
