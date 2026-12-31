@@ -214,9 +214,13 @@ test('Main Agent shows each tool, duration and state in order with one disclosur
   assert.equal(await log.locator('[data-platform-card]').count(), 0);
   assert.deepEqual(await page.locator('.main-agent-messages').evaluate(el => {
     const style = getComputedStyle(el);
-    return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
-  }), ['1px', '0px', '0px', '0px']);
-  assert.equal(await page.locator('.main-agent-header').evaluate(el => getComputedStyle(el).borderBottomWidth), '0px');
+    return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth,
+      style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomLeftRadius, style.borderBottomRightRadius];
+  }), ['1px', '0px', '0px', '0px', '9px', '9px', '0px', '0px']);
+  assert.deepEqual(await page.locator('.main-agent-header').evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.backgroundColor, style.borderBottomWidth];
+  }), ['rgb(248, 250, 252)', '0px']);
   assert.equal(await page.locator('.project-chat-composer').evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
   assert.equal(await toggles.first().evaluate(el => getComputedStyle(el).fontWeight), '400');
   assert.ok(await toggles.first().evaluate(el =>
