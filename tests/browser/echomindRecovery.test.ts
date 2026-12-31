@@ -905,3 +905,17 @@ test('expired snapshot login preserves the draft and resyncs with a read only', 
   assert.equal(await input.inputValue(), '未发送的补充说明');
   assert.deepEqual(writes, []);
 });
+
+test('opening a conversation after login expiry retains its address and only retries the read', async t => {
+  const { page, open, writes } = await setup(t);
+  await page.route(snapshotUrl('available'), route => route.fulfill({
+    status: 401, json: { detail: 'private-fixture' },
+  }), { times: 1 });
+  await open('available');
+  await page.getByText(/请在连接设置中更新原账号登录，再重试打开当前对话/).waitFor();
+  assert.equal(await page.getByText(/private-fixture/).count(), 0);
+  await page.getByRole('button', { name: '重试' }).click();
+  await page.locator('header').getByText('available').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('conversation'), 'available');
+  assert.deepEqual(writes, []);
+});

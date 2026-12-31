@@ -360,7 +360,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
         newConversation({ conversationId: id });
         return;
       }
-      setOpenError(messageOf(failure));
+      setOpenError(failure instanceof ProductApiError && failure.status === 401
+        ? '未登录或登录已失效（HTTP 401）。请在连接设置中更新原账号登录，再重试打开当前对话。'
+        : messageOf(failure));
     } finally {
       if (!signal.aborted) setOpening(null);
     }
