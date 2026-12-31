@@ -1,4 +1,4 @@
-import { platformProgress, type Delegation } from './platformProgress.ts';
+import { isHandoff, platformProgress, type Delegation } from './platformProgress.ts';
 import { conversationIntervals, type ToolInterval } from './toolDuration.ts';
 import { workflowPositions, workflowReceiptId, type WorkflowTask } from './workflowStatus.ts';
 import type { ChatEvent, ConversationSnapshot } from './types';
@@ -22,7 +22,7 @@ const pending = (task: WorkflowTask) => ['running', 'waiting', 'pending'].includ
 
 function operations(group: Delegation) {
   const items = [...group.tools];
-  if (group.start.name === 'handoff_to_platform') items.unshift(group.start);
+  if (isHandoff(group.start)) items.unshift(group.start);
   if (group.returned) items.push(group.returned);
   return items;
 }
@@ -36,8 +36,9 @@ function platformIntervals(snapshot: ConversationSnapshot, group: Delegation,
     const end = pending(task) ? null : time(task.updated_at);
     return Number.isFinite(start) && (end === null || end >= start) ? [{start, end}] : [];
   });
-  const spans = new Map<string | null | undefined, Delegation['tools']>();
-  for (const op of operations(group)) {
+  const spans = new Map<string | null | undefined, Delegation['start'][]>();
+  const history = [...operations(group), ...group.messages].sort((a, b) => a.started_seq - b.started_seq);
+  for (const op of history) {
     const items = spans.get(op.run_id) ?? [];
     items.push(op);
     spans.set(op.run_id, items);
@@ -47,12 +48,12 @@ function platformIntervals(snapshot: ConversationSnapshot, group: Delegation,
     const first = items[0];
     const last = items.at(-1)!;
     const run = id ? snapshot.run_timings?.[id] : undefined;
-    const start = first.name === 'handoff_to_platform'
+    const start = isHandoff(first)
       ? time(first.completed_at ?? first.started_at)
       : time(run?.started_at ?? first.started_at);
-    const active = running && last === (group.tools.at(-1) ?? group.start);
-    const end = last === group.returned ? time(last.completed_at)
-      : active ? null : time(run?.completed_at ?? last.completed_at);
+    const active = running && last === history.at(-1);
+    const end = last === group.returned ? time(group.returned.completed_at)
+      : active ? null : time(run?.completed_at ?? (last.kind === 'operation' ? last.completed_at : undefined));
     if (!Number.isFinite(start) || (end !== null && !(end >= start))) return null;
     intervals.push(...conversationIntervals(start, end, [...windows]));
   }
@@ -83,14 +84,18 @@ function receiptOwner(task: WorkflowTask, groups: Delegation[], snapshot: Conver
 // stream, and only move messages already admitted by the chat's visibility rules.
 export function platformTimeline(snapshot: ConversationSnapshot | null, events: ChatEvent[],
   workflows: WorkflowTask[], visible: ChatEvent[], project: boolean) {
+  const messages = new Map(visible.flatMap(e => e.kind === 'MessageEvent' ? [[e.id, e] as const] : []));
   const actions = new Set(events.flatMap(e => e.kind === 'ActionEvent' ? [e.id] : []));
   const groups = snapshot ? platformProgress(snapshot).filter(group =>
-    operations(group).some(op => actions.has(op.item_id))) : [];
+    operations(group).some(op => actions.has(op.item_id)) || group.messages.some(m => messages.has(m.item_id))) : [];
   if (!snapshot || !groups.length) return { events, workflows, platformRunning: false };
   const owners = new Map<string, Delegation>();
   const bodies = new Map<Delegation, ChatEvent[]>();
   for (const group of groups) {
     bodies.set(group, []);
+    for (const message of group.messages) {
+      if (messages.has(message.item_id)) owners.set(message.item_id, group);
+    }
     for (const op of operations(group)) owners.set(op.item_id, group);
   }
   const assigned = new Map<Delegation, WorkflowTask[]>();
@@ -102,9 +107,7 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
     assigned.set(group, list);
     return false;
   });
-  const messages = new Map(visible.flatMap(e => e.kind === 'MessageEvent' ? [[e.id, e] as const] : []));
-  // Assistant messages have no role tag. Inherit it from the handoff or
-  // the next owned tool in the same run, never across user input or a return.
+  // Legacy direct executions may have no role or receipt until the first tool.
   const following = new Map<string, Delegation>();
   for (const event of events.toReversed()) {
     if ((event.kind !== 'ActionEvent' && event.kind !== 'MessageEvent') || !event.run_id) continue;
@@ -112,27 +115,19 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
       const owner = owners.get(event.id);
       if (owner && event.tool_call.name !== 'handoff_to_platform') following.set(event.run_id, owner);
       else following.delete(event.run_id);
-    } else if (event.source === 'user' || event.user_input_exchange?.length || event.execution_notice) {
+    } else if (event.agent_role === 'main' || event.source === 'user' || event.user_input_exchange?.length || event.execution_notice) {
       following.delete(event.run_id);
     } else {
       const owner = following.get(event.run_id);
-      if (owner && messages.has(event.id)) owners.set(event.id, owner);
+      if (owner && !owners.has(event.id) && messages.has(event.id)) owners.set(event.id, owner);
     }
   }
-  const active = new Map<string, Delegation>();
   const output: ChatEvent[] = [];
   const anchors = new Map<Delegation, Message>();
   for (const e of events) {
     if (e.kind === 'ObservationEvent' && e.action_id && owners.has(e.action_id)) continue;
     if (e.kind !== 'ActionEvent' && e.kind !== 'MessageEvent') { output.push(e); continue; }
-    let owner = owners.get(e.id);
-    if (e.run_id) {
-      if (e.kind === 'ActionEvent') {
-        if (!owner || owner.returned?.item_id === e.id) active.delete(e.run_id);
-        else active.set(e.run_id, owner);
-      } else if (e.source === 'user' || e.user_input_exchange?.length || e.execution_notice) active.delete(e.run_id);
-      else if (messages.has(e.id)) owner ??= active.get(e.run_id);
-    }
+    const owner = owners.get(e.id);
     if (!owner) { output.push(e); continue; }
     if (!anchors.has(owner)) {
       const anchor: Message = {
@@ -158,11 +153,13 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
       const e = body[i];
       if (e?.kind === 'MessageEvent' || e?.kind === 'ActionEvent') rows.push(e);
     }
-    const last = group.tools.at(-1) ?? group.start;
+    const last = group.tools.at(-1);
+    const latest = group.messages.at(-1);
+    const run = latest && latest.started_seq > (last?.started_seq ?? 0) ? latest.run_id : (last ?? group.start).run_id;
     const current = !group.returned && group === groups.at(-1)
-      && (!snapshot.active_run_id || last.run_id === snapshot.active_run_id);
+      && (!snapshot.active_run_id || run === snapshot.active_run_id);
     const waiting = current && (snapshot.status === 'waiting_for_input'
-      || (last.name === 'ask_user' && last.status === 'running'));
+      || (last?.name === 'ask_user' && last.status === 'running'));
     const running = current && !waiting && snapshot.status === 'running';
     platformRunning ||= running;
     const status = group.returned ? '已回传' : waiting ? '等待回复' : running ? '执行中'
@@ -170,7 +167,7 @@ export function platformTimeline(snapshot: ConversationSnapshot | null, events: 
       : current && snapshot.status === 'paused' ? '已暂停'
       : current && snapshot.status === 'error' ? '执行中断'
       : current && snapshot.status.startsWith('waiting_for_') ? '等待确认'
-      : group.start.name === 'handoff_to_platform' ? '未收到回传' : '执行记录';
+      : isHandoff(group.start) ? '未收到回传' : '执行记录';
     anchor.platformActivity = {delegation: group, rows, workflows: tasks, running, status,
       conversationId: snapshot.conversation_id, intervals: platformIntervals(snapshot, group, tasks, running)};
   }

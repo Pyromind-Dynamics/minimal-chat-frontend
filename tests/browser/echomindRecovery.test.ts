@@ -842,3 +842,47 @@ test('Platform shows per-call durations without dividers and only loads the requ
   assert.equal(await card.getAttribute('open'), null);
   assert.deepEqual(writes, []);
 });
+
+test('live Platform preview shows status without tool names and keeps streaming thoughts inside', async t => {
+  const {page, open} = await setup(t);
+  await mockOpenStream(page);
+  const turn = {turn_id:'t', run_id:'r'};
+  await page.route(snapshotUrl('available'), route => route.fulfill({ json: {
+    ...snapshot('available'), through_seq:1, status:'running', active_run_id:'r',
+    timeline:[{...turn, kind:'message', item_id:'q', role:'user', started_seq:1, status:'completed',
+      content:[{type:'text', text:'检查训练'}]}],
+  }}));
+  const send = (seq: number, type: string, payload: Record<string,unknown>) =>
+    page.evaluate(detail => { window.dispatchEvent(new CustomEvent('test-sse', {detail})); },
+      {...turn, conversation_id:'available', seq, type, payload});
+  await open('available');
+  await page.getByText('检查训练', {exact:true}).waitFor();
+  await send(2, 'operation.started', {operation_id:'a', name:'handoff_to_platform', agent_role:'main'});
+  await send(3, 'operation.completed', {operation_id:'a'});
+  await send(4, 'message.started', {message_id:'p', role:'assistant'});
+  await send(5, 'message.delta', {message_id:'p', reasoning_delta:'平台检查'});
+  const card = page.locator('[data-platform-inline]');
+  const preview = card.locator(':scope > summary');
+  await preview.filter({hasText:'执行中'}).waitFor({timeout:5000});
+  await preview.click();
+  await card.locator('[data-message-reasoning] summary').click({timeout:5000});
+  await card.getByText('平台检查', {exact:true}).waitFor({timeout:5000});
+  assert.equal(await page.locator('[data-message-reasoning]').count(), 1);
+  await preview.click();
+  await send(6, 'operation.started', {operation_id:'b', name:'terminal', agent_role:'platform',
+    arguments:{activity_title:'检查训练文件', command:'ls'}});
+  await preview.filter({hasText:'工具调用 1 次'}).waitFor({timeout:5000});
+  assert.match(await preview.innerText(), /执行中/);
+  assert.doesNotMatch(await preview.innerText(), /检查训练文件|terminal|正在执行|平台检查/);
+  await preview.click();
+  await card.getByText('检查训练文件', {exact:true}).waitFor({timeout:5000});
+  await send(7, 'operation.completed', {operation_id:'b'});
+  await send(8, 'operation.started', {operation_id:'c', name:'handoff_to_main', agent_role:'platform'});
+  await send(9, 'operation.completed', {operation_id:'c'});
+  await send(10, 'message.delta', {message_id:'m', reasoning_delta:'主会话检查'});
+  await preview.filter({hasText:'已回传'}).waitFor({timeout:5000});
+  await page.locator('[data-message-reasoning]').last().locator('summary').click({timeout:5000});
+  await page.getByText('主会话检查', {exact:true}).waitFor({timeout:5000});
+  assert.equal(await card.getByText('主会话检查').count(), 0);
+  assert.equal(await card.count(), 1);
+});

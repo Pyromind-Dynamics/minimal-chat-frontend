@@ -47,6 +47,7 @@ export interface MessageEvent {
   command_id?: string | null;
   preparation_reply?: boolean;
   project_reply?: boolean;
+  agent_role?: TimelineOperation['agent_role'];
   reasoning?: string | null;
   user_input_exchange?: UserInputExchange[];
   delivery_status?: PendingOutboundMessage['status'];
@@ -283,6 +284,7 @@ export interface TimelineMessage {
   command_id?: string | null;
   preparation_reply?: string | null;
   project_reply?: string | null;
+  agent_role?: TimelineOperation['agent_role'];
   reasoning?: string | null;
   execution_notice?: ExecutionNoticeLink;
   item_id: string;

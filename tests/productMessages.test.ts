@@ -364,3 +364,48 @@ test('one delegation spans a callback, excluding workflow time, idle gaps and Ma
   assert.equal(elapsedMs(intervals!, Date.now()), 282599);
   assert.deepEqual(platformTimeline(input, [], receipts, [], true).workflows, receipts);
 });
+
+test('Platform owns the first callback message before a tool starts, then releases the same run', () => {
+  const cb = {run_id:'callback', task_id:'preparation-evidence:base'};
+  const message = {kind:'message', role:'assistant', status:'streaming', content:[], ...cb};
+  const tool = {kind:'operation', category:'tool', status:'completed', thought:[], arguments:{}, output:[]};
+  const input = {...snapshot, active_run_id:'callback', preparation:{baseline:{run_id:'base', task_id:'123'}},
+    external_tasks:[{task_id:'123', run_id:'run', status:'succeeded'}], timeline:[
+      {...tool, item_id:'transfer', started_seq:1, name:'handoff_to_platform', run_id:'run', agent_role:'main'},
+      {...message, item_id:'p', started_seq:2, reasoning:'Platform'},
+    ]} as ConversationSnapshot;
+  function render(s: ConversationSnapshot) {
+    const events = snapshotToChatEvents(s);
+    return platformTimeline(s, events, [], preparationChatEvents(events), false);
+  }
+  const live = render(input);
+  assert.equal(live.events.length, 1);
+  const card = live.events[0];
+  assert.ok(card.kind === 'MessageEvent' && card.platformActivity);
+  assert.equal(card.platformActivity.status, '执行中');
+  assert.equal(card.platformActivity.rows.length, 1);
+  const returned = render({...input, timeline:[...input.timeline,
+    {...cb, ...tool, name:'handoff_to_main', item_id:'back', started_seq:3, agent_role:'platform'},
+    {...message, item_id:'m', started_seq:4, reasoning:'Main'},
+  ]} as ConversationSnapshot);
+  assert.deepEqual(returned.events.map(e => 'id' in e && e.id), ['platform:transfer', 'm']);
+  assert.equal(returned.platformRunning, false);
+});
+
+test('direct Platform starts own their thoughts even without any tools or prior handoff', () => {
+  for (const legacy of [false, true]) {
+    const run = legacy ? {task_id:'project-start:p', run_id:'callback:project-start:p:succeeded'} : {run_id:'direct'};
+    const input = projectTimelineEvents({...snapshot, timeline:[], active_run_id:run.run_id}, [
+      {...event(2,'message.started','a'), ...run, payload:{role:'assistant', message_id:'a', agent_role:legacy ? undefined : 'platform'}},
+      {...event(3,'message.delta','a'), ...run, payload:{message_id:'a', reasoning_delta:'Platform'}},
+      {...event(4,'message.started','b'), ...run, payload:{role:'assistant', message_id:'b', agent_role:'main'}},
+      {...event(5,'message.delta','b'), ...run, payload:{message_id:'b', reasoning_delta:'Main'}},
+    ]);
+    const events = snapshotToChatEvents(input);
+    const view = platformTimeline(input, events, [], mainAgentMessages(events), true);
+    assert.deepEqual(view.events.map(e => 'id' in e && e.id), ['platform:a','b']);
+    const card = view.events[0];
+    assert.ok(card.kind === 'MessageEvent' && card.platformActivity);
+    assert.equal(card.platformActivity.rows.length,1);
+  }
+});

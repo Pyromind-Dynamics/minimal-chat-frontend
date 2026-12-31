@@ -1,58 +1,73 @@
-import type { ConversationSnapshot, TimelineOperation } from './types.ts';
+import type { ConversationSnapshot, TimelineMessage, TimelineOperation } from './types.ts';
 
 export interface Delegation {
-  start: TimelineOperation;
+  start: TimelineOperation | TimelineMessage;
   tools: TimelineOperation[];
+  messages: TimelineMessage[];
   returned?: TimelineOperation;
 }
 
-// A completed handoff transfers control. An attempted or failed call does not.
+export function isHandoff(start: Delegation['start']): start is TimelineOperation & {name: 'handoff_to_platform'} {
+  return start.kind === 'operation' && start.name === 'handoff_to_platform';
+}
+
+// Resolve the owner at message start, before any tool or reasoning delta appears.
 export function platformProgress(snapshot: Pick<ConversationSnapshot, 'timeline' | 'preparation' | 'external_tasks' | 'task_origins'>) {
   const groups: Delegation[] = [];
   const active = new Map<string, Delegation>();
+  const closed = new Set<string>();
   const baseline = snapshot.preparation?.baseline;
   const submissions = new Map(snapshot.external_tasks?.map(task => [task.task_id, task.run_id]));
   const initRun = baseline?.task_id && submissions.get(baseline.task_id);
   for (const item of snapshot.timeline) {
-    if (item.kind !== 'operation' || item.category !== 'tool' || item.parent_operation_id) continue;
-    // Link callbacks only through an explicit submission or baseline receipt.
-    const origin = item.task_id && (snapshot.task_origins?.[item.task_id] ||
-      (item.agent_role === 'platform' && submissions.get(item.task_id)) ||
-      (baseline && item.task_id === 'preparation-evidence:' + baseline.run_id ? initRun : undefined));
-    // An explicit re-delegation during a failure callback owns the retry.
-    // The task receipt still points to the original, already finished run.
-    const local = item.run_id && active.get(item.run_id);
-    const ownHandoff = item.name === 'handoff_to_platform' ||
-      (local && !local.returned && local.start.name === 'handoff_to_platform');
-    const key = (origin && ownHandoff && item.run_id) || origin || item.turn_id || item.run_id;
-    if (!key) continue;
-    if (item.name === 'handoff_to_platform') {
-      if (item.status === 'completed') {
-        const group = { start: item, tools: [] };
-        groups.push(group);
-        active.set(key, group);
-        if (item.run_id) active.set(item.run_id, group);
+    if (item.kind !== 'message' && item.kind !== 'operation') continue;
+    if (item.kind === 'operation' && (item.category !== 'tool' || item.parent_operation_id)) continue;
+    const run = item.run_id;
+    if (item.kind === 'message' && (item.role !== 'assistant' || item.execution_notice)) {
+      if (run && item.role === 'user') {
+        active.delete(run);
+        closed.add(run);
       }
       continue;
     }
-    let group = active.get(key);
-    if (group?.returned) group = undefined;
-    if (item.agent_role === 'main') {
-      active.delete(key);
+    const key = run || item.turn_id;
+    if (!key) continue;
+    const local = active.get(key);
+    const handoff = item.kind === 'operation' && item.name === 'handoff_to_platform';
+    if (handoff && item.status !== 'completed') continue;
+    if (!handoff && item.agent_role === 'main') {
+      if (run) {
+        active.delete(run);
+        closed.add(run);
+      }
       continue;
     }
-    // Legacy snapshots only establish ownership inside a single run.
-    if (!item.agent_role && (!group || group.start.run_id !== item.run_id ||
-      item.started_seq <= (group.start.completed_seq ?? group.start.started_seq))) continue;
-    if (!group) {
-      group = { start: item, tools: [] };
-      groups.push(group);
-      active.set(key, group);
-      if (item.run_id) active.set(item.run_id, group);
+    // A new handoff in a callback supersedes the receipt for the previous attempt.
+    const origin = item.task_id && (snapshot.task_origins?.[item.task_id] ||
+      submissions.get(item.task_id) ||
+      (baseline && item.task_id === 'preparation-evidence:' + baseline.run_id ? initRun : undefined));
+    let group = local ?? (!closed.has(key) && origin ? active.get(origin) : undefined);
+    if (group?.returned || handoff) group = undefined;
+    if (!handoff && !item.agent_role) {
+      // Old project launches enter Platform directly, without a handoff tool.
+      const launch = item.kind === 'message' && !closed.has(key)
+        && item.task_id?.startsWith('project-start:') && run?.startsWith('callback:' + item.task_id + ':');
+      if (!group && !launch) continue;
+      if (group && item.kind === 'operation' && (group.start.run_id !== run ||
+        item.started_seq <= (group.start.completed_seq ?? group.start.started_seq))) continue;
     }
-    if (item.name === 'handoff_to_main' && item.status === 'completed') {
+    if (!group) {
+      group = { start: item, tools: [], messages: [] };
+      groups.push(group);
+    }
+    active.set(key, group);
+    closed.delete(key);
+    if (handoff) continue;
+    if (item.kind === 'message') group.messages.push(item);
+    else if (item.name === 'handoff_to_main' && item.status === 'completed') {
       group.returned = item;
       active.delete(key);
+      closed.add(key);
     } else group.tools.push(item);
   }
   return groups;

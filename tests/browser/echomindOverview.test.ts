@@ -973,7 +973,8 @@ test('toggling reasoning preserves the leading tool, live call and open details 
   const header = platform.locator(':scope > summary');
   await header.waitFor();
   assert.equal(await platform.getAttribute('open'), null);
-  assert.match(await header.innerText(), /执行中.*工具调用 2 次.*失败 1 次.*运行命令/s);
+  assert.match(await header.innerText(), /执行中.*工具调用 2 次.*失败 1 次/s);
+  assert.doesNotMatch(await header.innerText(), /正在执行|运行命令/);
   assert.equal(await header.locator('svg').count(), 2); // timer and disclosure only
   assert.equal(await header.locator('.platform-agent-name').evaluate(el => el.previousElementSibling === null), true);
   assert.equal(await groups.count(), 1);
@@ -996,7 +997,8 @@ test('toggling reasoning preserves the leading tool, live call and open details 
   await disclosure.press('Enter');
   assert.equal(await edit.getAttribute('aria-expanded'), 'true');
   await header.click();
-  assert.match(await header.innerText(), /失败 1 次.*正在执行.*运行命令/s);
+  assert.match(await header.innerText(), /执行中.*工具调用 2 次.*失败 1 次/s);
+  assert.doesNotMatch(await header.innerText(), /正在执行|运行命令/);
   assert.equal(await platform.getByRole('button').count(), 0);
   assert.deepEqual(errors, []);
 });

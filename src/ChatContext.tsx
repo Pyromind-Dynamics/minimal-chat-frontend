@@ -21,6 +21,8 @@ interface ChatState {
   wsState: StreamConnectionState;
   error: string | null;
   pendingOutboundMessages: PendingOutboundMessage[];
+  // Use the same SSE projection for message rendering and delegation boundaries.
+  projectedTimeline: ConversationSnapshot['timeline'];
   timelineEvents: ProductEvent[];
 }
 
@@ -51,7 +53,7 @@ const initialState: ChatState = {
   wsState: 'closed',
   error: null,
   pendingOutboundMessages: [],
-  timelineEvents: [],
+  projectedTimeline: [], timelineEvents: [],
 };
 
 function getEventId(event: ChatEvent): string | undefined {
@@ -87,7 +89,7 @@ function chatReducer(state: ChatState, action: ChatAction): ChatState {
         isCondensing: false,
         error: null,
         pendingOutboundMessages: [],
-        timelineEvents: [],
+        projectedTimeline: [], timelineEvents: [],
       };
     case 'RESET_CONVERSATION':
       return {
@@ -99,7 +101,7 @@ function chatReducer(state: ChatState, action: ChatAction): ChatState {
         isCondensing: false,
         error: null,
         pendingOutboundMessages: [],
-        timelineEvents: [],
+        projectedTimeline: [], timelineEvents: [],
       };
     case 'SET_PRODUCT_SNAPSHOT': {
       if (state.snapshot?.conversation_id === action.snapshot.conversation_id
@@ -111,7 +113,7 @@ function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         conversationId: action.snapshot.conversation_id,
         snapshot: action.snapshot,
-        events: snapshotToChatEvents(projected),
+        projectedTimeline: projected.timeline, events: snapshotToChatEvents(projected),
         status: action.snapshot.status,
         isCondensing: action.snapshot.compaction_status === 'started',
         error: null,
@@ -173,7 +175,7 @@ function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const projected = projectTimelineEvents(state.snapshot, timelineEvents);
       const receivedCommands = receivedUserCommandIds(projected);
       return {
-        ...state, timelineEvents, events: snapshotToChatEvents(projected),
+        ...state, timelineEvents, projectedTimeline: projected.timeline, events: snapshotToChatEvents(projected),
         pendingOutboundMessages: state.pendingOutboundMessages.filter((message) =>
           !receivedCommands.has(message.commandId)),
       };

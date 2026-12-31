@@ -856,8 +856,9 @@ export function ProductPlanningChat({ client, chatClient, title, storageNamespac
   const { events: displayEvents, workflows, platformRunning } = useMemo(() => {
     const visible = preparationChatEvents(state.events, snapshot?.external_tasks);
     if (isProject) visible.push(...mainAgentMessages(state.events));
-    return platformTimeline(snapshot, state.events, receipts, visible, isProject);
-  }, [snapshot, state.events, receipts, isProject]);
+    const live = snapshot && {...snapshot, timeline: state.projectedTimeline, status: state.status};
+    return platformTimeline(live, state.events, receipts, visible, isProject);
+  }, [snapshot, state.events, state.projectedTimeline, state.status, receipts, isProject]);
   const executionEvents = useMemo(() => visibleExecutionEvents(
     isProject ? managerChatEvents(displayEvents) : displayEvents,
   ), [isProject, displayEvents]);

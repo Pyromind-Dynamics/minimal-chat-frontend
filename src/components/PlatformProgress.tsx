@@ -1,8 +1,7 @@
 import { useState } from 'react';
 import type { RequestOptions } from '../api';
 import type { PlatformActivity, PlatformRow } from '../platformActivity';
-import { activityTitle } from '../toolActivityPresentation';
-import { toAction, toObservation } from '../productSnapshot';
+import { toObservation } from '../productSnapshot';
 import { MessageBubble, ReasoningBlock, ReasoningText } from './MessageBubble';
 import { ToolCallBlock } from './ToolCallBlock';
 import { ToolDuration, ToolTimingScope } from './ToolDuration';
@@ -37,7 +36,6 @@ export function PlatformProgress({activity, options}: {activity: PlatformActivit
   const failed = failures.size - handoffFailures;
   const filter = onlyFailed && failures.size > 0;
   const operations = new Map(delegation.tools.map(t => [t.item_id, t]));
-  const current = tools.findLast(t => t.status === 'running');
   const thoughts = rows.flatMap(r => r.kind === 'MessageEvent' && r.reasoning?.trim()
     ? [<ReasoningText key={r.id} text={r.reasoning} />] : []);
   const middle = !filter && !running && middleOfRun(rows, new Set(tools.filter(t => t.status === 'completed').map(t => t.item_id)));
@@ -59,9 +57,6 @@ export function PlatformProgress({activity, options}: {activity: PlatformActivit
             <path d="m6 4 4 4-4 4" />
           </svg>
         </span>
-        {!open && current && <span className="w-full truncate text-xs text-violet-700">
-          正在执行 · {activityTitle(toAction(current), true)}
-        </span>}
       </summary>
       {expanded !== 'initial' && <div className="platform-body">
         <div className="flex items-start justify-between gap-2">

@@ -35,7 +35,9 @@ export function projectTimelineEvents(
       content: [], status: 'streaming',
     };
     if (event.type === 'message.started' && !existing) {
-      message = { ...message, content: content(event.payload.content) };
+      const source = event.payload.agent_role;
+      message = { ...message, content: content(event.payload.content),
+        ...(message.role === 'assistant' && (source === 'main' || source === 'platform') ? {agent_role: source} : {}) };
     } else if (event.type === 'message.delta' && message.status === 'streaming') {
       const text = typeof event.payload.text === 'string' ? event.payload.text : '';
       const blocks = text ? [...message.content] : message.content;
