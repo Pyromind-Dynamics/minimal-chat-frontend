@@ -181,7 +181,7 @@ test('workflow cards match both edges of Main Agent replies at wide and narrow w
     const frame = await page.locator('.main-agent-messages').boundingBox();
     assert.ok(frame);
     assert.deepEqual([frame.x, frame.width], [input.x, input.width]);
-    assert.equal(a.x - frame.x, width === 390 ? 13 : 17);
+    assert.equal(a.x - frame.x, width === 390 ? 12 : 16);
     assert.ok(await log.evaluate(el => el.scrollWidth <= el.clientWidth));
   }
   assert.deepEqual(errors, []);
@@ -212,7 +212,15 @@ test('Main Agent shows each tool, duration and state in order with one disclosur
   assert.equal(await toggles.count(), 2);
   assert.equal(await log.getByText('Main Agent', {exact: true}).count(), 0);
   assert.equal(await log.locator('[data-platform-card]').count(), 0);
-  assert.equal(await page.locator('.main-agent-messages').evaluate(el => getComputedStyle(el).borderWidth), '1px');
+  assert.deepEqual(await page.locator('.main-agent-messages').evaluate(el => {
+    const style = getComputedStyle(el);
+    return [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth];
+  }), ['1px', '0px', '0px', '0px']);
+  assert.equal(await page.locator('.main-agent-header').evaluate(el => getComputedStyle(el).borderBottomWidth), '0px');
+  assert.equal(await page.locator('.project-chat-composer').evaluate(el => getComputedStyle(el).borderTopWidth), '0px');
+  assert.equal(await toggles.first().evaluate(el => getComputedStyle(el).fontWeight), '400');
+  assert.ok(await toggles.first().evaluate(el =>
+    getComputedStyle(el).color === getComputedStyle(el.querySelector('svg')!).color));
   assert.equal(await toggles.first().locator('../..').evaluate(el => getComputedStyle(el).borderWidth), '0px');
   assert.doesNotMatch(await log.innerText(), /核对训练样本|确认检查结果|检查可用资源/);
   assert.equal(await log.locator('[data-tool-activity]').count(), 0);

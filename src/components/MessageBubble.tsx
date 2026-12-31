@@ -88,7 +88,7 @@ export function ActivityTimeline<T>({ items, eventFor, toolsFor, children }: {
 
 export const ReasoningText = memo(function ReasoningText({ text }: { text: string }) {
   const literal = ({ node }: ExtraProps) => text.slice(node?.position?.start.offset, node?.position?.end.offset);
-  return <div className="ml-2 mt-1 mb-3 border-l-2 border-violet-200 pl-4 text-sm leading-6 text-slate-600 whitespace-pre-wrap wrap-anywhere">
+  return <div className="ml-2 mt-1 mb-3 border-l-2 border-slate-200 pl-3.5 text-[13px] leading-6 text-gray-500 whitespace-pre-wrap wrap-anywhere">
     <Markdown components={{
       a: literal,
       img: literal,
@@ -105,19 +105,19 @@ export const ReasoningBlock = memo(function ReasoningBlock({ children }: { child
   const open = group?.thinking ?? localOpen;
   return (
     <details data-message-reasoning open={open}
-      className="group/reasoning mb-1 min-w-0 text-slate-600">
+      className="group/reasoning mb-1 min-w-0 text-gray-500">
       <summary onClick={event => {
         event.preventDefault();
         if (group) group.toggleThinking();
         else setLocalOpen(v => !v);
-      }} className="flex min-h-8 max-w-full w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 pr-2 text-sm font-semibold text-slate-800 hover:text-violet-700 focus-visible:outline-2 focus-visible:outline-violet-600 [&::-webkit-details-marker]:hidden">
-        <svg aria-hidden="true" viewBox="0 0 24 24" className="size-4 shrink-0 text-violet-600" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      }} className="flex min-h-8 max-w-full w-fit cursor-pointer list-none items-center gap-1.5 rounded-sm py-1 pr-2 text-[13px] font-normal hover:text-gray-700 focus-visible:outline-2 focus-visible:outline-slate-500 [&::-webkit-details-marker]:hidden">
+        <svg aria-hidden="true" viewBox="0 0 24 24" className="mr-0.5 h-3.5 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
           <path d="M9 18H15 M10 21H14 M9 15C9 12 5.5 12 5.5 8A6.5 6.5 0 1 1 18.5 8C18.5 12 15 12 15 15Z"/>
         </svg>
         思考
         <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5"
           strokeLinecap="round" strokeLinejoin="round"
-          className="size-3 transition-transform group-open/reasoning:rotate-90 motion-reduce:transition-none">
+          className="size-3 text-gray-400 transition-transform group-open/reasoning:rotate-90 motion-reduce:transition-none">
           <path d="m6 4 4 4-4 4" />
         </svg>
       </summary>
