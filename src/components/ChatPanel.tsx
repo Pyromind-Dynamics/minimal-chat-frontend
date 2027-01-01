@@ -82,6 +82,7 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const followRef = useRef(true);
+  const lastFollow = useRef<{ element: HTMLDivElement; top: number; conversation?: string | null } | null>(null);
   const [following, setFollowing] = useState(true);
   const bottomRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -97,9 +98,19 @@ export function ChatPanel({
 
   useLayoutEffect(() => {
     if (autoScroll === 'follow' && active && !pendingInputIds && followRef.current && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      const element = scrollRef.current;
+      const last = lastFollow.current;
+      // A stream update can commit after the user scrolled up but before the scroll event fires.
+      if (last?.element === element && last.conversation === conversationId
+        && element.scrollTop < last.top - 1 && element.scrollHeight - element.clientHeight - element.scrollTop >= 40) {
+        followRef.current = false;
+        setFollowing(false);
+        return;
+      }
+      element.scrollTop = element.scrollHeight;
+      lastFollow.current = { element, top: element.scrollTop, conversation: conversationId };
     }
-  }, [active, visibleEvents, isCondensing, pendingOutboundMessages.length, textLength, pendingInputIds, contentKey, autoScroll, timeline]);
+  }, [active, conversationId, visibleEvents, isCondensing, pendingOutboundMessages.length, textLength, pendingInputIds, contentKey, autoScroll, timeline]);
 
   useEffect(() => {
     if (!active || pendingInputIds || autoScroll === 'follow') return;
@@ -147,6 +158,7 @@ export function ChatPanel({
       const element = scrollRef.current;
       if (!active || !element) return;
       const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 40;
+      lastFollow.current = atBottom ? { element, top: element.scrollTop, conversation: conversationId } : null;
       followRef.current = atBottom;
       setFollowing(atBottom);
     } : undefined} className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain p-4">
@@ -208,6 +220,7 @@ export function ChatPanel({
       <div ref={bottomRef} />
     </div>
     {autoScroll === 'follow' && !following && <button type="button" className="shrink-0 border-t bg-violet-50 py-2 text-xs text-violet-700" onClick={() => {
+      lastFollow.current = null;
       followRef.current = true; setFollowing(true);
       if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }}>查看最新消息 ↓</button>}
