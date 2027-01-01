@@ -90,7 +90,7 @@ export function ToolCallBlock({ action, observation: summaryObservation, request
 
   const title = activityTitle(action, running);
   const terminal = toolName === 'terminal' || toolName === 'bash';
-  const target = main || toolName.startsWith('handoff_to_') || terminal ? '' : getToolPreview(toolName, args);
+  const target = main || toolName === 'read' || toolName.startsWith('handoff_to_') || terminal ? '' : getToolPreview(toolName, args);
   const state = interruption?.label ?? (cancelled ? '已取消' : isError ? '失败' : running ? '执行中' : '已成功');
   const showDetails = isExpanded || (!compact && running);
   const obsText = !awaitingDetail && (!compact || showDetails)
