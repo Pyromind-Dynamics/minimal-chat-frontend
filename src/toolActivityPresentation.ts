@@ -110,32 +110,16 @@ function activityLabel(event: ActionEvent): string {
   return Object.hasOwn(toolActivities, name) ? toolActivities[name] : '调用工具';
 }
 
-function readTitle(args: Record<string, unknown>) {
-  const path = args.path ?? args.file_path;
-  if (typeof path !== 'string' || isPrivatePreview(path)
-    || /[\p{Cc}\p{Cf}?#]|:\/\//u.test(path)) return;
-  const parts = path.split(/[/\\]/);
-  const file = parts.at(-1);
-  const safeName = (name?: string) => name && /^[\p{L}\p{N}_][\p{L}\p{N}_. +()-]*$/u.test(name)
-    && !/^(?:id_rsa|id_ed25519|credentials)(?:\.|$)|\.(?:pem|key|p12)$/i.test(name);
-  if (!file || !safeName(file)) return;
-  const skill = parts.at(-2);
-  const target = file === 'SKILL.md' && safeName(skill) ? skill + '/' + file : file;
-  return '读取文件 · ' + (target.length > 72 ? target.slice(0, 45) + '…' + target.slice(-24) : target);
-}
-
 export function activityTitle(action: ActionEvent, active: boolean) {
   const { name, arguments: raw } = action.tool_call;
   if (name === 'terminal' || name === 'bash' || name === 'read') {
     const args = parseToolArgs(raw);
-    const nested = name !== 'read' && args.mode === 'functions.terminal' && args.parameters;
+    const nested = args.mode === (name === 'read' ? 'functions.read' : 'functions.terminal') && args.parameters;
     const value = args.activity_title ?? (nested && typeof nested === 'object' && 'activity_title' in nested
       ? nested.activity_title : undefined);
-    if (typeof value === 'string' && value.trim() && value.length <= 80 && !isPrivatePreview(value) && !/[\p{Cc}\p{Cf}`<>]/u.test(value)
-      && (name !== 'read' || !/[/\\]/.test(value))) {
+    if (typeof value === 'string' && value.trim() && value.length <= 80 && !isPrivatePreview(value) && !/[\p{Cc}\p{Cf}`<>]/u.test(value)) {
       return value.trim();
     }
-    if (name === 'read') return readTitle(args) ?? activityLabel(action);
   }
   if (name === 'ask_user' && active) return '等待用户回复';
   const label = activityLabel(action);

@@ -756,7 +756,7 @@ test('one collapsed Platform card spans progress replies until control is handed
   await page.route(snapshotUrl('available'), route => route.fulfill({json: {
     ...snapshot('available'), through_seq: 24, timeline: [
       {...message(1, '检查数据'), role: 'user'}, tool(2, 'handoff_to_platform'),
-      message(4, '开始预览。', '检查样本。'), tool(5, 'read'),
+      message(4, '开始预览。', '检查样本。'), {...tool(5, 'read'), arguments: {path:'private/demo.json', activity_title:'核对验证集'}},
       message(7, '', '核对资源。'), tool(8, 'get_available_gpu'),
       message(10, '样本已核对。', '检查配置。'), tool(11, 'terminal'),
       message(13, '配置已核对。'), tool(14, 'read'), tool(16, 'handoff_to_main'),
@@ -777,8 +777,8 @@ test('one collapsed Platform card spans progress replies until control is handed
   await quotes.last().locator(':scope > summary').click();
   assert.equal(await first.getByText('Platform Agent', {exact: true}).count(), 1);
   assert.equal(await first.locator('.platform-call').count(), 4);
-  assert.match(await first.innerText(), /已回传.*工具调用 4 次.*开始预览。.*读取文件.*查询可用算力.*样本已核对。.*运行命令.*配置已核对。.*读取文件/s);
-  assert.doesNotMatch(await first.innerText(), /结果已交还 Main Agent|准备下一项|正在评测|检查样本/);
+  assert.match(await first.innerText(), /已回传.*工具调用 4 次.*开始预览。.*核对验证集.*查询可用算力.*样本已核对。.*运行命令.*配置已核对。.*读取文件/s);
+  assert.doesNotMatch(await first.innerText(), /结果已交还 Main Agent|准备下一项|正在评测|检查样本|demo\.json/);
   await first.locator('[data-message-reasoning] summary').click();
   assert.match(await first.innerText(), /检查样本。.*核对资源。.*检查配置。/s);
   assert.equal(await first.locator('.platform-call button').count(), 4);

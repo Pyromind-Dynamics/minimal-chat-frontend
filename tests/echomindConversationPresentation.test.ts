@@ -203,19 +203,21 @@ test('the activity heading falls back to the tool label for private or multiline
   }
 });
 
-test('read labels identify the file for both agents while keeping paths out of summaries', () => {
-  const title = (args: Record<string, string>, platform = false) => toolActivityHeading(snapshotToChatEvents(snapshot([
-    operation('read', 1, 'run', { name: 'read', arguments: platform ? JSON.stringify(args) : args,
-      status: platform ? 'completed' : 'running', agent_role: platform ? 'platform' : 'main' }),
-  ])))?.title;
-  assert.equal(title({path: 'knowledge/studio/sft-training.mdx'}), '读取文件 · sft-training.mdx');
-  assert.equal(title({path: 'public_data/init/runs/uuid/workflow.py'}, true), '读取文件 · workflow.py');
-  assert.equal(title({file_path: 'C:\\data\\结果.json'}), '读取文件 · 结果.json');
-  assert.equal(title({path: '.agents/skills/research-methodology/SKILL.md'}), '读取文件 · research-methodology/SKILL.md');
-  assert.equal(title({path: 'file.py', activity_title: '核对评测实现'}), '核对评测实现');
-  assert.equal(title({path: 'file.py', activity_title: 'token=value'}), '读取文件 · file.py');
-  for (const path of ['.env', 'a/.env.local', 'https://host/a.txt', 'a?signature=value', 'a\nb', 'a/\u202eb', '/.ssh/id_rsa', 'private.pem', '']) {
-    assert.equal(title({path}), '读取文件');
+test('read and terminal share activity titles and never derive aliases from arguments', () => {
+  for (const name of ['read', 'terminal']) {
+    const fallback = name === 'read' ? '读取文件' : '运行命令';
+    for (const platform of [false, true]) {
+      const title = (args: Record<string, unknown>) => toolActivityHeading(snapshotToChatEvents(snapshot([
+        operation('call', 1, 'run', { name, arguments: platform ? JSON.stringify(args) : args,
+          status: platform ? 'completed' : 'running', agent_role: platform ? 'platform' : 'main' }),
+      ])))?.title;
+      const path = 'knowledge/studio/sft-training.mdx';
+      assert.equal(title({path, activity_title: ' 核对 SFT/GRPO 参数 '}), '核对 SFT/GRPO 参数');
+      assert.equal(title({mode: 'functions.' + name, parameters: {path, activity_title: '核对评测实现'}}), '核对评测实现');
+      for (const activity_title of [undefined, '', 'token=value', 'a\nb', 'a\u202eb', 'x'.repeat(81), 2]) {
+        assert.equal(title({path, activity_title}), fallback);
+      }
+    }
   }
 });
 

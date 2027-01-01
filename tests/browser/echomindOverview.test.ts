@@ -201,7 +201,7 @@ test('Main Agent shows each tool, duration and state in order with one disclosur
   const {page, errors} = await setupOverview(t, {timeline: [
     {...message(1, ''), role: 'user', content: [{type: 'text', text: '检查这批数据。'}]},
     tool(2, 'ls'), message(3, '', '已找到数据目录。'),
-    message(4, '核对训练样本'), tool(5, 'read'), tool(6, 'read'),
+    message(4, '核对训练样本'), {...tool(5, 'read'), arguments: {path: 'private_dir/sample.json', activity_title: '检查样本字段'}}, tool(6, 'read'),
     message(7, '检查工作流'), tool(8, 'write', 'failed'), tool(9, 'validate_workflow_dsl'), tool(10, 'search'),
     message(11, '确认检查结果'), message(12, '', '配置检查完成。'),
     message(13, '检查可用资源'), tool(14, 'get_available_gpu'),
@@ -234,10 +234,11 @@ test('Main Agent shows each tool, duration and state in order with one disclosur
   assert.equal(await log.locator('[data-main-tools] button[aria-expanded=true]').count(), 0);
   assert.ok(await calls.nth(3).getByText('失败', {exact:true}).isVisible());
   assert.doesNotMatch(await log.innerText(), /工具调用|全部成功|private_dir|未提供可展示的错误摘要/);
-  assert.equal(await calls.getByText('读取文件 · sample.json', {exact: true}).count(), 2);
+  assert.match(await calls.nth(1).innerText(), /检查样本字段/);
+  assert.doesNotMatch(await log.innerText(), /sample\.json/);
   await toggles.first().click();
   await toggles.last().click();
-  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*读取文件.*读取文件.*检查工作流.*写入文件.*失败.*检查工作流配置.*搜索.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
+  assert.match(await log.innerText(), /查看目录.*已找到数据目录.*核对训练样本.*检查样本字段.*读取文件.*检查工作流.*写入文件.*失败.*检查工作流配置.*搜索.*确认检查结果.*配置检查完成.*检查可用资源.*查询可用算力/s);
   await calls.nth(1).click();
   assert.equal(await log.locator('[data-main-tools] button[aria-expanded=true]').count(), 1);
   const details = log.getByRole('region', {name:'工具参数与输出'});
